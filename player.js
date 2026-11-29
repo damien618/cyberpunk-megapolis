@@ -158,17 +158,6 @@ const SWIM_SHORTS_HEM = 0.68;
 // the thigh. Anything higher and the crop runs into the crotch geometry, where
 // the trousers stop being two tubes and there is no hem line left to sew.
 const DENIM_SHORTS_HEM = 0.83;
-// Pyjama bottoms stop at the ankle bone, not on the foot. The pack's trousers
-// run down to y = 0.113, a couple of centimetres above the sole, and their hem
-// then sits across the ankle: the cloth's own dark underside shows in the gap,
-// the foot reads as a pale block hung under a dark band, and from the front —
-// where a splayed foot is foreshortened to almost nothing — that block looks
-// like a heel pointing at the camera. Cropping to the ankle bone puts the whole
-// foot in clear view and the leg fills the hem.
-const PYJAMA_ANKLE_HEM = 0.175;
-// Slippers: the pack's shoe last, pushed out a few millimetres and dressed in
-// the pyjama's own fleece.
-const PYJAMA_SLIPPER_LOFT = 0.005;
 // The sleeveless cut, as a fraction of the shirt's own half-width. The pack's
 // tee reaches its widest at the cuff, so a little under three quarters of that
 // lands the cut on the shoulder seam where an armhole belongs.
@@ -441,35 +430,6 @@ function legAxisX(geometry) {
 }
 
 /**
- * Draws a pair of trousers in towards each leg's own axis, the pull growing
- * towards the hem. The pack's trousers are cut with a combat silhouette and
- * read as baggy on a sleep set, where the line should taper. Nothing moves
- * above `from`, so the seat and the waistband keep their shape, and the pull
- * is capped at a fraction of the distance to the axis so a narrow ankle can
- * never be turned inside out.
- */
-function taperedLegs(geometry, { from = 0.58, to = 0.0, amount = 0.02 } = {}) {
-  const axisX = legAxisX(geometry);
-  const position = geometry.attributes.position;
-  const { min, max } = geometry.boundingBox;
-  const span = (max.y - min.y) || 1;
-  for (let i = 0; i < position.count; i++) {
-    const y = position.getY(i);
-    const k = THREE.MathUtils.clamp((from - (y - min.y) / span) / (from - to), 0, 1);
-    if (k <= 0) continue;
-    const x = position.getX(i), z = position.getZ(i);
-    const dx = x - Math.sign(x || 1) * axisX;
-    const d = Math.hypot(dx, z);
-    if (d < 1e-4) continue;
-    const pull = Math.min(amount * k, d * 0.4);
-    position.setXYZ(i, x - (dx / d) * pull, y, z - (z / d) * pull);
-  }
-  position.needsUpdate = true;
-  geometry.computeBoundingSphere();
-  return geometry;
-}
-
-/**
  * Takes the combat cut out of the back of the pack trousers. Its seat is
  * deliberately very loose in the bind pose; once both thighs turn through a
  * right angle that spare cloth fans out behind the pelvis like a separate
@@ -540,38 +500,6 @@ function tuckedSleeveCap(geometry, { above = 0.84, amount = 0.011 } = {}) {
   }
   position.needsUpdate = true;
   geometry.computeBoundingSphere();
-  return geometry;
-}
-
-/**
- * The button placket: the strip of doubled cloth down the centre front of a
- * pyjama top, in the piping colour. Painted from each vertex's own angle
- * around the body and blended into whatever bandedGeometry already laid down,
- * because the weave tiles seventeen times across the garment — a strip drawn
- * into the texture would repeat all the way round it.
- */
-function plackedGeometry(geometry, colour, { halfWidth = 0.026, radius = 0.155, upTo = 0.93 } = {}) {
-  const position = geometry.attributes.position;
-  const colours = geometry.attributes.color;
-  if (!colours) return geometry;
-  geometry.computeBoundingBox();
-  const { min, max } = geometry.boundingBox;
-  const span = (max.y - min.y) || 1;
-  const trim = new THREE.Color(colour);
-  const tmp = new THREE.Color();
-  for (let i = 0; i < position.count; i++) {
-    const f = (position.getY(i) - min.y) / span;
-    if (f > upTo) continue;                       // stop under the collar band
-    // Arc length from the centre front, so the strip keeps one width whatever
-    // the body does underneath it.
-    const arc = Math.abs(Math.atan2(position.getX(i), position.getZ(i))) * radius;
-    const k = (1 - THREE.MathUtils.smoothstep(arc, halfWidth, halfWidth + 0.012))
-      * (1 - THREE.MathUtils.smoothstep(f, upTo - 0.05, upTo));
-    if (k <= 0.001) continue;
-    tmp.fromBufferAttribute(colours, i).lerp(trim, k);
-    colours.setXYZ(i, tmp.r, tmp.g, tmp.b);
-  }
-  colours.needsUpdate = true;
   return geometry;
 }
 
@@ -707,38 +635,133 @@ function knitMaps(seed) {
   return { map, normalMap, roughnessMap };
 }
 
-// The shirt UV starts at the centre front and mirrors around each side to
-// the back. Paint half the Henley placket so the buttons meet on that seam.
-function stripedHenleyMap(geometry, radius) {
-  const size = 512;
-  const canvas = Object.assign(document.createElement('canvas'), { width: size, height: size });
-  const ctx = canvas.getContext('2d');
-  ctx.fillStyle = '#fffdf6';
-  ctx.fillRect(0, 0, size, size);
-  for (let y = 119; y < 445; y += 52) {
-    ctx.fillStyle = '#779d99';
-    ctx.fillRect(0, y, size, 10);
-    ctx.fillStyle = '#acc2b5';
-    ctx.fillRect(0, y + 15, size, 4);
+// Transfer the adjacent skin's atlas onto a reconstructed patch. Pick one
+// donor triangle per face so its three UVs stay on the same atlas island.
+function skinPatchGeometry(shell, donor) {
+  const patch = shell.toNonIndexed();
+  const pos = patch.attributes.position, uv = patch.attributes.uv;
+  const source = donor.attributes.position, atlas = donor.attributes.uv;
+  const faces = [];
+  const triangleCount = (donor.index?.count ?? source.count) / 3;
+  for (let face = 0; face < triangleCount; face++) {
+    const indices = [0, 1, 2].map(c => donor.index?.getX(face * 3 + c) ?? face * 3 + c);
+    const triangle = new THREE.Triangle(...indices.map(i => new THREE.Vector3().fromBufferAttribute(source, i)));
+    if (triangle.getArea() > 1e-12) {
+      faces.push({ triangle, indices, center: triangle.getMidpoint(new THREE.Vector3()) });
+    }
   }
-  ctx.fillStyle = '#dce7dc';
-  ctx.fillRect(0, 0, 13, 145);
-  ctx.fillStyle = '#9aada6';
-  ctx.fillRect(12, 0, 1, 145);
-  ctx.fillRect(0, 144, 13, 1);
-  for (const y of [38, 82, 126]) {
-    ctx.beginPath();
-    ctx.arc(0, y, 4, 0, 2 * Math.PI);
-    ctx.fillStyle = '#436760';
-    ctx.fill();
+  if (!faces.length) return patch;
+  const points = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+  const center = new THREE.Vector3(), closest = new THREE.Vector3(), weights = new THREE.Vector3();
+  for (let i = 0; i < pos.count; i += 3) {
+    center.set(0, 0, 0);
+    for (let c = 0; c < 3; c++) center.add(points[c].fromBufferAttribute(pos, i + c));
+    center.multiplyScalar(1 / 3);
+    let donorFace = faces[0], distance = Infinity;
+    for (const face of faces) {
+      const d = center.distanceToSquared(face.center);
+      if (d < distance) { distance = d; donorFace = face; }
+    }
+    const { triangle, indices: [a, b, c] } = donorFace;
+    for (let k = 0; k < 3; k++) {
+      triangle.closestPointToPoint(points[k], closest);
+      triangle.getBarycoord(closest, weights);
+      uv.setXY(i + k,
+        weights.x * atlas.getX(a) + weights.y * atlas.getX(b) + weights.z * atlas.getX(c),
+        weights.x * atlas.getY(a) + weights.y * atlas.getY(b) + weights.z * atlas.getY(c));
+    }
   }
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = 8;
+  return patch;
+}
+
+// One full-height panel keeps the gingham, turned hem and stitching in the
+// same draw call. Use the bind-pose panel width across the seat and turn
+// the print down each side. The check spacing stays even at the crotch.
+function ginghamShortPanel(geometry) {
   geometry.computeBoundingBox();
   const { min, max } = geometry.boundingBox;
-  texture.repeat.set(1 / (Math.PI * radius), 1 / (max.y - min.y));
-  texture.offset.y = -min.y * texture.repeat.y;
+  const height = max.y - min.y;
+  const repeatWidth = 0.032;
+  const pos = geometry.attributes.position;
+  const uv = geometry.attributes.uv;
+  const halfWidth = Math.max(Math.abs(min.x), Math.abs(max.x));
+  const midZ = (min.z + max.z) / 2;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const side = THREE.MathUtils.smoothstep(Math.abs(x) / halfWidth, 0.55, 0.95);
+    const depth = (max.z - min.z) / 2 - Math.abs(pos.getZ(i) - midZ);
+    uv.setXY(i, x + Math.sign(x) * side * depth, pos.getY(i));
+  }
+  const canvas = Object.assign(document.createElement('canvas'), { width: 128, height: 768 });
+  const ctx = canvas.getContext('2d');
+  ctx.scale(canvas.width / repeatWidth, canvas.height / height);
+  ctx.fillStyle = '#e5e8d9';
+  ctx.fillRect(0, 0, repeatWidth, height);
+  ctx.fillStyle = 'rgba(81, 132, 115, 0.42)';
+  ctx.fillRect(repeatWidth / 4, 0, repeatWidth / 2, height);
+  for (let y = 0; y < height; y += repeatWidth) {
+    ctx.fillRect(0, y, repeatWidth, repeatWidth / 2);
+  }
+  ctx.fillStyle = '#cddbc9';
+  ctx.fillRect(0, height - 0.010, repeatWidth, 0.010);
+  ctx.fillStyle = '#839f90';
+  ctx.fillRect(0, height - 0.011, repeatWidth, 0.001);
+  for (let stitch = 0; stitch < 12; stitch++) {
+    ctx.fillRect(stitch * repeatWidth / 12, height - 0.004, 0.002, 0.0008);
+  }
+  const map = new THREE.CanvasTexture(canvas);
+  map.wrapS = THREE.RepeatWrapping;
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 8;
+  map.repeat.set(1 / repeatWidth, 1 / height);
+  map.offset.y = -min.y / height;
+  return map;
+}
+
+// Keep the leg continuous under each opening. Tuck only the hidden overlap
+// towards its own thigh bone so its cut edge stays inside during hip flexion.
+function pyjamaLegGeometry(mesh, hem) {
+  const overlap = 0.04;
+  const toLocal = mesh.bindMatrix.clone().invert();
+  const geometry = croppedGeometry(mesh.geometry, hem + overlap, { keep: -1, standoff: false });
+  const pos = geometry.attributes.position;
+  for (const side of ['l', 'r']) {
+    const hip = boneRestPoint(mesh, 'thigh_' + side).applyMatrix4(toLocal);
+    const knee = boneRestPoint(mesh, 'calf_' + side).applyMatrix4(toLocal);
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+      if (y <= hem || x * hip.x <= 0) continue;
+      const t = (y - knee.y) / (hip.y - knee.y);
+      const tuck = 0.52 * THREE.MathUtils.smoothstep(y, hem, hem + overlap);
+      pos.setXYZ(i, THREE.MathUtils.lerp(x, THREE.MathUtils.lerp(knee.x, hip.x, t), tuck), y,
+        THREE.MathUtils.lerp(z, THREE.MathUtils.lerp(knee.z, hip.z, t), tuck));
+    }
+  }
+  geometry.computeBoundingSphere();
+  return geometry;
+}
+
+// Paired eyelet stitches in a repeating diamond. Bake the motif into the
+// knit tile so it follows the skinning and the renderer can mipmap it.
+function pointelleMap(knit) {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = knit.image.width;
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(knit.image, 0, 0);
+  const tile = canvas.width;
+  ctx.scale(tile / 100, tile / 100);
+  for (const x of [25, 75]) {
+    for (const [dx, dy, lean] of [[0,-13,0], [-6,0,-0.45], [6,0,0.45], [0,13,0]]) {
+      ctx.beginPath();
+      ctx.ellipse(x + dx, x + dy, 1.9, 4.0, lean, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(110, 117, 98, 0.45)';
+      ctx.fill();
+    }
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = knit.anisotropy;
   return texture;
 }
 
@@ -1436,10 +1459,10 @@ export class Player {
       : null;
 
     // --- Level 07 bedroom sleep set: brushed-jersey pyjamas -----------------
-    const henley = gender === 'girl';
-    const PYJAMA_CLOTH = henley ? 0xe4ecdf : 0xe6c6c4;
-    const PYJAMA_CLOTH_LOWER = henley ? 0x668a88 : 0xdbb8b7;
-    const PYJAMA_PIPING = henley ? 0x94b4a8 : 0xfffaf2;
+    const tankSet = gender === 'girl';
+    const PYJAMA_CLOTH = tankSet ? 0xf1e5cf : 0xe6c6c4;
+
+    const PYJAMA_PIPING = tankSet ? 0x94b4a8 : 0xfffaf2;
     const pyjamaKnit = knitMaps(20913);
     /**
      * One knit material per piece. They cannot share a material because the
@@ -1448,10 +1471,14 @@ export class Player {
      * is how much fabric that piece's 0..1 UV square covers — 1 for anything
      * already projected in metres.
      */
-    const pyjamaKnitMaterial = (metresU, metresV = metresU) => {
+    const pyjamaKnitMaterial = (metresU, metresV = metresU, pointelle = false, panelMap = null) => {
       const maps = {};
       for (const [slot, source] of Object.entries(pyjamaKnit)) {
-        const texture = source.clone();
+        if (slot === 'map' && panelMap) {
+          maps.map = panelMap;
+          continue;
+        }
+        const texture = pointelle && slot === 'map' ? pointelleMap(source) : source.clone();
         texture.needsUpdate = true;
         texture.repeat.set(metresU / KNIT_TILE_M, metresV / KNIT_TILE_M);
         maps[slot] = texture;
@@ -1465,48 +1492,16 @@ export class Player {
         // map carve the rest.
         roughness: 0.88,
         metalness: 0.0,
-        normalScale: new THREE.Vector2(0.85, 0.85),
+        normalScale: new THREE.Vector2().setScalar(pointelle ? 0.48 : 0.85),
         side: THREE.DoubleSide,
       });
     };
 
-    // Long sleeves and full-length trousers, which is exactly what separates a
-    // pyjama from the silk sleep set above. The top is the tee shell pushed out
-    // at the hem only, by more than the trousers' own standoff below: left flush
-    // it sank under the inflated waistband and showed a bright wedge of its
-    // inside face at the hip. The ramp is back to zero well under the armpit,
-    // because a shell inflated all over puts the tee's short sleeve out through
-    // the lofted long sleeve that covers it.
-    const pyjamaTop = tshirt
-      ? this.createSkinnedClone(
-        tshirt,
-        bandedGeometry(
-          cylindricalGarmentUv(
-            fittedShirtRear(
-              hemInflatedGeometry(tshirt.geometry.clone(), VEST_STANDOFF),
-            ),
-            { radius: 0.155 },
-          ),
-          PYJAMA_CLOTH,
-          [
-            { t0: 0.938, t1: 1.0, color: PYJAMA_PIPING, feather: 0.016 },  // collar
-            { t0: 0.0, t1: 0.05, color: PYJAMA_PIPING, feather: 0.018 },   // hem
-          ],
-        ),
-        pyjamaKnitMaterial(1),
-        'Wardrobe_PyjamaTop'
-      )
-      : null;
-    if (pyjamaTop) {
-      if (henley) {
-        pyjamaTop.material.map.dispose();
-        pyjamaTop.material.map = stripedHenleyMap(pyjamaTop.geometry, 0.155);
-      } else {
-        plackedGeometry(pyjamaTop.geometry, PYJAMA_PIPING, { radius: 0.155, halfWidth: 0.033 });
-      }
-    }
-
-    const pyjamaSleeves = buildSleeves(this.model, pyjamaKnitMaterial(0.13, 0.55));
+    let pyjamaTop = null;
+    let pyjamaUpperSkin = null;
+    let pyjamaBareArms = null;
+    let pyjamaShoulders = null;
+    const pyjamaSleeves = !tankSet && buildSleeves(this.model, pyjamaKnitMaterial(0.13, 0.55));
     if (pyjamaSleeves) {
       // buildSleeves names every pair it makes 'Wardrobe_Sleeves'; this one has
       // to be tellable from the tee's pair when reading the scene graph.
@@ -1520,90 +1515,37 @@ export class Player {
         [{ t0: 0.0, t1: 0.07, color: PYJAMA_PIPING, feather: 0.025 }]);
     }
 
-    // Only the feet and a small overlap inside the cuffs are exposed. The
-    // full bare-leg mesh can cross the fitted seat when the hips rotate.
-    const pyjamaFeet = swimLegs && pants
+    // Leave a few centimetres of skin inside each opening as the hips flex.
+    // Skin above that overlap can otherwise break through the tailored seat.
+    const pyjamaLegs = swimLegs && pants
       ? this.createSkinnedClone(
         swimLegs,
-        croppedGeometry(swimLegs.geometry, PYJAMA_ANKLE_HEM + 0.04, { keep: -1, standoff: false }),
+        pyjamaLegGeometry(swimLegs, NIGHT_SHORTS_HEM),
         skinMaterial,
-        'Wardrobe_PyjamaFeet'
+        'Wardrobe_PyjamaLegs'
       )
       : null;
 
-    // Plush slippers, worn with the set.
-    //
-    // They also settle the bare foot: the rig is driven from the pelvis, so the
-    // idle's knee bend pushes the feet DOWN rather than lowering the hips, and
-    // the lofted foot ends up two to three centimetres under the floor. The
-    // floor then cuts the toes off and what is left reads as a stump — which is
-    // what made the bare foot look like it was on backwards from the front.
-    // A slipper puts a plush upper over the whole of that, so what meets the
-    // floor is a sole, which is what a sole is for.
-    //
-    // Built on the pack's own shoe. Cutting the bare foot off below the ankle
-    // and inflating it was the obvious route and it failed: the foot carries
-    // five separately lofted toes, and pushing them out along their normals
-    // makes neighbours cross, which showed as a thin blade of geometry sticking
-    // out of each toe box. The shoe is a single closed last — no toes to
-    // intersect — already skinned to the same bones and already fitted.
-    const packShoes = this.clothing.shoes.mesh;
-    const pyjamaSlippers = packShoes
-      ? this.createSkinnedClone(
-        packShoes,
-        bandedGeometry(
-          // A few millimetres out, so the lofted bare foot inside — graded to a
-          // real circumference, unlike the pack's own — stays under it.
-          inflatedGeometry(packShoes.geometry.clone(), PYJAMA_SLIPPER_LOFT),
-          PYJAMA_CLOTH_LOWER,
-          [
-            { t0: 0.78, t1: 1.0, color: PYJAMA_PIPING, feather: 0.07 },  // fleece collar
-            { t0: 0.0, t1: 0.14, color: henley ? 0x475f61 : 0xc9a59d, feather: 0.05 },       // sole
-          ],
-        ),
-        pyjamaKnitMaterial(0.9),
-        'Wardrobe_PyjamaSlippers'
-      )
-      : null;
-
-    // The trousers take the zoo's standoff for the zoo's reason: the lofted
-    // bare legs are underneath — they are what puts bare feet under the hem —
-    // and the pack's trousers only clear the knee by a couple of millimetres.
-    const pyjamaPants = pants
-      ? this.createSkinnedClone(
-        pants,
-        bandedGeometry(
-          cylindricalGarmentUv(
-            // Tapered first, then projected, so the coordinates describe the
-            // surface the cloth ends up on. The taper starts BELOW the knee and
-            // the standoff stays at its full value: the kneecap and the
-            // condyles stand about 4 mm proud of the lofted leg's profile on
-            // their own, and a first pass that slimmed from mid-thigh with a
-            // 10 mm standoff put bare skin through both knees. Everything a
-            // baggy trouser shows is in the calf and the ankle anyway.
-            taperedLegs(
-              tailoredTrouserSeat(inflatedGeometry(
-                croppedGeometry(pants.geometry, PYJAMA_ANKLE_HEM),
-                TROUSER_STANDOFF,
-              )),
-              // Fractions are of the shell's own height, and cropping the hem
-              // at the ankle raised its floor — 0.4 used to land below the knee
-              // and now lands on it, which pulled the cloth inside the lofted
-              // leg and put a patch of bare skin through the trouser.
-              { from: 0.30, amount: 0.028 },
-            ),
-            { radius: 0.105, splitLegs: true },
-          ),
-          PYJAMA_CLOTH_LOWER,
-          [
-            { t0: 0.928, t1: 1.0, color: PYJAMA_PIPING, feather: 0.014 },  // waistband
-            { t0: 0.0, t1: 0.055, color: PYJAMA_PIPING, feather: 0.016 },  // ankle hems
-          ],
-        ),
-        pyjamaKnitMaterial(1),
-        'Wardrobe_PyjamaPants'
-      )
-      : null;
+    // Fit the seat before cutting the shorts. The tailoring uses the full
+    // trouser height to locate the pelvis and the back of the thighs.
+    let pyjamaShorts = null;
+    if (pants) {
+      const shell = croppedGeometry(tailoredTrouserSeat(pants.geometry.clone()),
+        NIGHT_SHORTS_HEM, { standoff: false });
+      const panelMap = tankSet ? ginghamShortPanel(shell) : null;
+      const material = pyjamaKnitMaterial(1, 1, false, panelMap);
+      if (panelMap) {
+        material.vertexColors = false;
+        material.normalScale.setScalar(0.19);
+      } else {
+        cylindricalGarmentUv(shell, { radius: 0.105, splitLegs: true });
+        bandedGeometry(shell, 0xdbb8b7, [
+          { t0: 0.92, t1: 1.0, color: PYJAMA_PIPING, feather: 0.012 },
+          { t0: 0, t1: 0.025, color: PYJAMA_PIPING, feather: 0.008 },
+        ]);
+      }
+      pyjamaShorts = this.createSkinnedClone(pants, shell, material, 'Wardrobe_PyjamaShorts');
+    }
 
     // --- Black One-Piece Swimsuit (Maillot de bain une pièce noir) ----------
     const blackSwimMaterial = new THREE.MeshStandardMaterial({
@@ -1844,6 +1786,41 @@ export class Player {
         swimStripeMaterial,
         'Wardrobe_SwimsuitTop');
 
+      if (tankSet) {
+        // A shallow U at the back and a lower U at the front leave broad
+        // straps over the clavicles. Both cuts keep the tee's joint weights.
+        const neck = (x, y, z) => y - (1.45 + 0.035 * (1 - THREE.MathUtils.smoothstep(z, -0.04, 0.04))
+          + 9 * x * x);
+        const tank = croppedGeometry(armholed(), 0, { axis: neck, keep: -1, standoff: false });
+        const arm = weightsOf(tank);
+        onto(tank, arm, SUIT_ARM_CLEARANCE + 0.002);
+        fittedShirtRear(hemInflatedGeometry(tank, VEST_STANDOFF));
+        cylindricalGarmentUv(tank, { radius: 0.155 });
+        bandedGeometry(tank, PYJAMA_CLOTH, [
+          { t0: 0, t1: 0.027, color: PYJAMA_PIPING, feather: 0.007 },
+        ]);
+        const pos = tank.attributes.position, colors = tank.attributes.color;
+        const trim = new THREE.Color(PYJAMA_PIPING), dyed = new THREE.Color();
+        for (let i = 0; i < pos.count; i++) {
+          const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+          const neckGap = -neck(x, y, z) / Math.hypot(1, 18 * x);
+          const collar = 1 - THREE.MathUtils.smoothstep(neckGap, 0.005, 0.012);
+          const armEdge = arm ? THREE.MathUtils.smoothstep(arm(i), 0.40, ARMHOLE_WEIGHT) : 0;
+          dyed.fromBufferAttribute(colors, i).lerp(trim, Math.max(collar, armEdge));
+          colors.setXYZ(i, dyed.r, dyed.g, dyed.b);
+        }
+        pyjamaTop = this.createSkinnedClone(tshirt, tank, pyjamaKnitMaterial(1, 1, true), 'Wardrobe_PyjamaTop');
+        if (this.armsMesh) {
+          // The everyday tee trims the upper arm after wardrobe creation.
+          // Keep the full authored arm for the exposed shoulder.
+          const arms = this.armsMesh.geometry.clone();
+          if (onArm) huggedToArm(arms, armSides, -0.014,
+            i => THREE.MathUtils.smoothstep(arms.attributes.position.getY(i), 1.345, 1.395), true);
+          pyjamaBareArms = this.createSkinnedClone(this.armsMesh, arms,
+            this.armsMesh.material, 'Wardrobe_PyjamaBareArms');
+        }
+      }
+
       // The skin under the suit: the same shell with the scoop NOT taken out
       // of it, which is what shows through the scooped back.
       //
@@ -1871,6 +1848,12 @@ export class Player {
           SWIMSUIT_SKIN_GAP, axisZ, HUG_ALWAYS), linerBound, LINER_ARM_INSET),
         swimBackSkinMaterial, 'Wardrobe_SwimsuitBack');
 
+      if (pyjamaTop && this.decolleteMesh) {
+        pyjamaUpperSkin = this.createSkinnedClone(tshirt,
+          skinPatchGeometry(croppedGeometry(swimsuitBack.geometry, 1.36, { standoff: false }),
+            this.decolleteMesh.geometry), this.decolleteMesh.material, 'Wardrobe_PyjamaUpperSkin');
+      }
+
       // The deltoid cap: skin for the shoulder the armhole opens onto. The
       // pack's arm mesh stops about 8 cm down the upperarm — under the shirt it
       // ships with, the sleeve covers everything above that — so cutting the
@@ -1897,6 +1880,11 @@ export class Player {
           tshirt,
           huggedToArm(capShell, armSides, capOffset ?? -ARM_CAP_INSET, null, true),
           swimBackSkinMaterial, 'Wardrobe_SwimsuitArms');
+        if (pyjamaBareArms) {
+          pyjamaShoulders = this.createSkinnedClone(tshirt,
+            skinPatchGeometry(swimsuitArms.geometry, this.armsMesh.geometry),
+            this.armsMesh.material, 'Wardrobe_PyjamaShoulders');
+        }
       }
     }
 
@@ -2087,7 +2075,7 @@ export class Player {
 
     this.wardrobe = {
       sleeves, swimLegs, swimShorts, nightTop, nightShorts,
-      pyjamaTop, pyjamaSleeves, pyjamaPants, pyjamaFeet, pyjamaSlippers,
+      pyjamaTop, pyjamaUpperSkin, pyjamaBareArms, pyjamaShoulders, pyjamaSleeves, pyjamaShorts, pyjamaLegs,
       denimShorts, flipFlops, vest, zooTrousers, hairCrown: null,
       swimsuitTop, swimsuitBottom, swimsuitBack, swimsuitArms,
       kimonoParts,
@@ -2204,9 +2192,9 @@ export class Player {
     this.setPartVisible('shoes', outfit.shoes && !legs && !outfit.casino);
     if (this.wardrobe.sleeves) this.wardrobe.sleeves.visible = outfit.longSleeves && dressed;
     if (this.armsMesh) this.armsMesh.visible = !((outfit.longSleeves && dressed) || outfit.kimono || outfit.pyjama || (outfit.casino && this.wardrobe.casinoSleeves));
-    const pyjamaFeet = this.wardrobe.pyjamaFeet;
-    if (pyjamaFeet) pyjamaFeet.visible = outfit.pyjama;
-    if (this.wardrobe.swimLegs) this.wardrobe.swimLegs.visible = legs && !pyjamaFeet?.visible;
+    const pyjamaLegs = this.wardrobe.pyjamaLegs;
+    if (pyjamaLegs) pyjamaLegs.visible = outfit.pyjama;
+    if (this.wardrobe.swimLegs) this.wardrobe.swimLegs.visible = legs && !pyjamaLegs?.visible;
     if (this.wardrobe.swimShorts) this.wardrobe.swimShorts.visible = outfit.swim && !outfit.swimsuit && dressed;
     if (this.wardrobe.swimsuitTop) this.wardrobe.swimsuitTop.visible = outfit.swimsuit;
     if (this.wardrobe.swimsuitBottom) this.wardrobe.swimsuitBottom.visible = outfit.swimsuit;
@@ -2214,10 +2202,12 @@ export class Player {
     if (this.wardrobe.swimsuitArms) this.wardrobe.swimsuitArms.visible = outfit.swimsuit;
     if (this.wardrobe.nightTop) this.wardrobe.nightTop.visible = outfit.night;
     if (this.wardrobe.nightShorts) this.wardrobe.nightShorts.visible = outfit.night;
+    if (this.wardrobe.pyjamaShoulders) this.wardrobe.pyjamaShoulders.visible = outfit.pyjama;
+    if (this.wardrobe.pyjamaUpperSkin) this.wardrobe.pyjamaUpperSkin.visible = outfit.pyjama;
+    if (this.wardrobe.pyjamaBareArms) this.wardrobe.pyjamaBareArms.visible = outfit.pyjama;
     if (this.wardrobe.pyjamaTop) this.wardrobe.pyjamaTop.visible = outfit.pyjama;
     if (this.wardrobe.pyjamaSleeves) this.wardrobe.pyjamaSleeves.visible = outfit.pyjama;
-    if (this.wardrobe.pyjamaPants) this.wardrobe.pyjamaPants.visible = outfit.pyjama;
-    if (this.wardrobe.pyjamaSlippers) this.wardrobe.pyjamaSlippers.visible = outfit.pyjama;
+    if (this.wardrobe.pyjamaShorts) this.wardrobe.pyjamaShorts.visible = outfit.pyjama;
     if (this.wardrobe.denimShorts) this.wardrobe.denimShorts.visible = false;
     if (this.wardrobe.zooTrousers) this.wardrobe.zooTrousers.visible = outfit.zoo;
     if (this.wardrobe.vest) this.wardrobe.vest.visible = outfit.zoo;
@@ -2884,6 +2874,42 @@ export class Player {
     }
   }
 
+  // Sample the underside of each foot at rest, including the heel, toe and
+  // both edges. During a stride any one of them can be the first to land.
+  groundBareFeet(floorY) {
+    const legs = this.wardrobe?.pyjamaLegs;
+    if (!legs) return;
+    if (!this.soleContacts) {
+      const pos = legs.geometry.attributes.position;
+      const contacts = new Set();
+      for (const side of [-1, 1]) {
+        for (const [tiltX, tiltZ] of [[0, 0], [-0.5, 0], [0.5, 0], [0, -1], [0, 1]]) {
+          let lowest = Infinity, index = -1;
+          for (let i = 0; i < pos.count; i++) {
+            const x = pos.getX(i), y = pos.getY(i);
+            if (Math.sign(x) !== side || y > this.restAnkleY) continue;
+            const height = y + x * tiltX + pos.getZ(i) * tiltZ;
+            if (height < lowest) { lowest = height; index = i; }
+          }
+          if (index >= 0) contacts.add(index);
+        }
+      }
+      this.soleContacts = [...contacts];
+      this.solePoint = new THREE.Vector3();
+    }
+    // Refresh the two animated leg chains before the renderer updates the scene.
+    this.bones.ball_l.updateWorldMatrix(true, false);
+    this.bones.ball_r.updateWorldMatrix(true, false);
+    legs.updateWorldMatrix(true, false);
+    legs.updateMatrixWorld(true);
+    let lowest = Infinity;
+    for (const i of this.soleContacts) {
+      legs.getVertexPosition(i, this.solePoint).applyMatrix4(legs.matrixWorld);
+      lowest = Math.min(lowest, this.solePoint.y);
+    }
+    this.poseRoot.position.y += Math.max(0, floorY + 0.004 - lowest);
+  }
+
   // ---------- visual update driven by controller ----------
   update(ctx) {
     const { dt, mode, pos, vel, posture, facingYaw } = ctx;
@@ -2922,12 +2948,11 @@ export class Player {
       this.play('fall', 0.3);   // wallrun / zip
     }
     this.mixer.update(dt);
+    if (this.outfit?.pyjama && mode === 'ground' && !posture) this.groundBareFeet(pos.y);
     if (this.outfit?.kimono && posture !== 'sit' && posture !== 'lie' && posture !== 'kneel') {
       this.dampKimonoStride();
     }
     this.setEyesClosed(posture === 'lie' || posture === 'kneel');
-    if (this.wardrobe?.pyjamaSlippers)
-      this.wardrobe.pyjamaSlippers.visible = this.outfit?.pyjama === true && posture !== 'lie';
     this.sleepPlush.visible = posture === 'lie' && ctx.sleepPlush === true;
     if (posture === 'sit') {
       this.applySeatedPose(ctx.floorY, ctx.seatPose);

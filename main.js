@@ -21,7 +21,7 @@ import {
 import * as BufferGeometryUtils from 'three/addons/utils/BufferGeometryUtils.js';
 import { Player } from './player.js?v=20260922-plush-hug6';
 import { buildCar, carBounds } from './cars.js?v=8-optics';
-import { buildLevel7Interior } from './level7Apartment.js?v=20260923-noxmit';
+import { buildLevel7Interior } from './level7Apartment.js?v=704-door';
 import { buildNeonMarket } from './neonMarket.js?v=konbini-street';
 
 // build stamp: shown in the HUD + console so a stale-cache session is
@@ -1932,7 +1932,6 @@ const ctrl = new Controller(bw, groundAt, castRay, {
   onThwip: () => {},
   onReset: () => doDive(true, 'KeyR'),
 });
-const rig = new CameraRig(camera, bw);
 const input = new Input(renderer.domElement);
 function requestGamePointerLock() {
   try {
@@ -1968,6 +1967,7 @@ const megapolisArrivalPoint = new THREE.Vector3(
 const level7 = buildLevel7Interior({
   THREE, scene, world, bw, MAXANISO, ctrl, input,
 });
+const rig = new CameraRig(camera, bw, level7.bathroom.contains);
 interiorCollisionMeshes.push(...level7.collisionMeshes);
 level7.interiorGroup.updateMatrixWorld(true);
 const level7CollisionSet = new Set(level7.collisionMeshes);
@@ -2240,6 +2240,10 @@ function leaveApartmentFurniture() {
 function updateTravelInteraction(dt = 0.016) {
   furnitureInteractionCooldown = Math.max(0, furnitureInteractionCooldown - dt);
 
+  const bathroom = level7.bathroom;
+  const door = bathroom.door;
+  if (phase === 'play') door.update(dt, ctrl.pos);
+
   if (activeFurnitureInteraction) {
     setTravelPrompt(false);
     const moved = input.pressed('KeyW') || input.pressed('KeyS') || input.pressed('KeyA') ||
@@ -2257,8 +2261,24 @@ function updateTravelInteraction(dt = 0.016) {
     return false;
   }
 
+  if (door.inReach(ctrl.pos)) {
+    if (door.moving()) {
+      setTravelPrompt(false);
+    } else {
+      const verb = door.isOpen() ? 'Fermer' : 'Ouvrir';
+      setTravelPrompt(true, `E · ${verb} la porte de la salle de bain`);
+      if (travelActionRequested || input.pressed('KeyE') || input.pressed('Enter') || input.pressed('LMB')) {
+        travelActionRequested = false;
+        if (!door.toggle(ctrl.pos)) showMsg('Éloignez-vous du seuil pour fermer la porte.', 1.5);
+        setTravelPrompt(false);
+        return true;
+      }
+    }
+    return false;
+  }
+
   // Check apartment furniture interactions first
-  if (level7?.apartmentFurniture) {
+  if (!bathroom.contains(ctrl.pos)) {
     for (const spot of level7.apartmentFurniture) {
       if (Math.abs(ctrl.pos.y - spot.approachY) < 0.8) {
         const dx = Math.max(0, Math.abs(ctrl.pos.x - spot.x) - (spot.footprintHalfX ?? 0));
@@ -2567,6 +2587,7 @@ function animate() {
   updateLightZones();
   updateStreetLights();
   csm.update();
+  level7.bathroom.updateMirror(camera);
   if (PERF.has('nopost')) renderer.render(scene, camera); else postProcessing.render(dt);
   frames++;
   const now = performance.now();
@@ -2630,6 +2651,7 @@ registerWorldLifecycle('city', {
   extraDisposables: [
     ...Object.values(players).map(p => p.group).filter(Boolean),
     envPMREMTarget,
+    level7.bathroom.mirror.getRenderTarget(),
   ],
   onDispose: () => {
     worldDisposed = true;

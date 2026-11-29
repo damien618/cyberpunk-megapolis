@@ -16,8 +16,12 @@ const _lat = new THREE.Vector3();
 // runs the other way, so the keys feel backwards. Pull in close instead.
 const CAMERA_YAW_OFFSETS = [0, 0.4, -0.4, 0.85, -0.85];
 
+// Inside a narrow room the only clear sightline can run alongside the avatar.
+const SIDE_VIEW_OFFSETS = [...CAMERA_YAW_OFFSETS, 1.2, -1.2, 1.48, -1.48];
+
 export class CameraRig {
-  constructor(camera, boxWorld) {
+  constructor(camera, boxWorld, sideViewArea = null) {
+    this.sideViewArea = sideViewArea;
     this.camera = camera;
     this.bw = boxWorld;
     this.smoothLook = new THREE.Vector3();
@@ -176,7 +180,8 @@ export class CameraRig {
       // the camera cannot swap sides on every small step.
       let bestAngle = 0;
       let bestBoom = -1;
-      for (const angle of CAMERA_YAW_OFFSETS) {
+      const offsets = this.sideViewArea?.(ctrl.pos) ? SIDE_VIEW_OFFSETS : CAMERA_YAW_OFFSETS;
+      for (const angle of offsets) {
         rotatedDirection(angle, _camDir);
         const available = this.dist * collisionT(_camDir) * 0.97;
         if (available > bestBoom) { bestBoom = available; bestAngle = angle; }

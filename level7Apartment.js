@@ -1,5 +1,6 @@
 // level7Apartment.js — Interior building entrance, cyberpunk stairwell,
 // upper hallway, and hyper-realistic cozy pink gamer apartment inside LEVEL 07.
+import { buildBathroom } from './level7Bathroom.js';
 import * as THREE from 'three';
 import * as BufferGeometryUtils from 'three/addons/utils/BufferGeometryUtils.js';
 
@@ -1685,34 +1686,29 @@ export function buildLevel7Interior({ THREE, scene, world, bw, MAXANISO = 8, ctr
     }
   });
   slatPanelTex.wrapS = slatPanelTex.wrapT = THREE.RepeatWrapping;
-  slatPanelTex.repeat.set(2, 1);
+  slatPanelTex.repeat.set(2 * (BED_X + 1.3 - APT_X0) / 2.6, 1);
 
-  createBox(
-    BED_X - 1.3, BED_X + 1.3,
-    APT_FLOOR_Y, APT_CEIL_Y,
-    PANEL_Z0, PANEL_Z1,
+  const panelEnd = BED_X + 1.3;
+  createBox(APT_X0, panelEnd, APT_FLOOR_Y, APT_CEIL_Y, PANEL_Z0, PANEL_Z1,
     new THREE.MeshStandardMaterial({
       map: slatPanelTex, color: 0xffffff, roughness: 0.74, metalness: 0.12,
-    }),
-    { collide: true, prop: true },
-  );
-  // Painted skin on the door side: the slats belong to the bed nook, and the
-  // bare panel read as a black slab from the entrance.
-  createBox(
-    BED_X - 1.3, BED_X + 1.3,
-    APT_FLOOR_Y, APT_CEIL_Y,
-    PANEL_Z1, PANEL_Z1 + 0.03,
-    M.apartmentWall,
-    { collide: false },
-  );
+    }));
+  createBox(APT_X0, panelEnd, APT_FLOOR_Y, APT_CEIL_Y, PANEL_Z1, PANEL_Z1 + 0.03,
+    M.apartmentWall, { collide: false });
   // Pink reveal where the partition meets the ceiling, matching the cove strips
   createBox(
-    BED_X - 1.3, BED_X + 1.3,
+    APT_X0, BED_X + 1.3,
     APT_CEIL_Y - 0.05, APT_CEIL_Y,
     PANEL_Z1 + 0.03, PANEL_Z1 + 0.06,
     M.neonPink,
     { collide: false },
   );
+
+  const bathroom = buildBathroom({
+    group: interiorGroup, createBox, makeCanvas, seededNoise, materials: M,
+    floor: APT_FLOOR_Y, west: APT_X0, north: APT_Z1, partition: PANEL_Z1,
+    entry: panelEnd, ceiling: APT_CEIL_Y, bw, collisionMeshes,
+  });
 
   // Wall Above Bed: Framed Cyberpunk Poster ("NIGHT BIGGER DREAMS")
   // Both frames hang in the 1.6 m band between the headboard top and the
@@ -2535,6 +2531,7 @@ export function buildLevel7Interior({ THREE, scene, world, bw, MAXANISO = 8, ctr
 
   return {
     interiorGroup,
+    bathroom,
     collisionMeshes,
     apartmentFurniture,
     ENT_X,

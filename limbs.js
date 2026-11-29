@@ -258,7 +258,7 @@ function ringParams(from, to, stepAt) {
  * winding — hence the flip on triangle emission rather than a normals fixup.
  */
 function loft({ points, pathU, profile, scale, rings, weights, lateral, floorY, floorFrom, warp,
-  radial = RADIAL, anterior0 = null }, out) {
+  radial = RADIAL, anterior0 = null, footAcross = null }, out) {
   const path = new THREE.CatmullRomCurve3(points, false, 'centripetal');
   const segs = pathU.length - 1;
   const curveT = u => {
@@ -277,6 +277,7 @@ function loft({ points, pathU, profile, scale, rings, weights, lateral, floorY, 
   // sweeps horizontally along the foot and needs +Y instead, or the very first
   // reprojection collapses to zero and every ring after it is garbage.
   const anterior = anterior0 ? anterior0.clone().normalize() : new THREE.Vector3(0, 0, 1);
+  const dorsal = new THREE.Vector3();
   const tangent = new THREE.Vector3(), side3 = new THREE.Vector3(), p = new THREE.Vector3();
   let firstCentre = null, lastCentre = null;
 
@@ -287,6 +288,12 @@ function loft({ points, pathU, profile, scale, rings, weights, lateral, floorY, 
     // Parallel transport: reproject the previous anterior reference rather than
     // rebuild it, so the frame does not spin as the loft turns at the ankle.
     anterior.addScaledVector(tangent, -anterior.dot(tangent)).normalize();
+    // As the sweep turns from the shin onto the instep, align the sole
+    // across the metatarsals. Parallel transport alone can roll it sideways.
+    if (footAcross && u > 1.8) {
+      dorsal.crossVectors(tangent, footAcross).normalize();
+      anterior.lerp(dorsal, THREE.MathUtils.smoothstep(u, 1.8, 2.35)).normalize();
+    }
     side3.crossVectors(anterior, tangent).normalize().multiplyScalar(lateral);
     if (!firstCentre) firstCentre = c.clone();
     lastCentre = c.clone();
@@ -368,7 +375,7 @@ function finish(out, rig, material, name, opts = {}) {
   mesh.quaternion.copy(rig.quaternion);
   mesh.scale.copy(rig.scale);
   mesh.bindMode = rig.bindMode;
-  mesh.bind(rig.skeleton, rig.bindMatrix);
+  mesh.bind(opts.skeleton ?? rig.skeleton, rig.bindMatrix);
   mesh.bindMatrixInverse.copy(rig.bindMatrixInverse);
   mesh.castShadow = rig.castShadow;
   mesh.receiveShadow = rig.receiveShadow;
@@ -395,13 +402,13 @@ function findRig(root, bones) {
 }
 
 // Rest-pose bone positions, in the geometry space the rig's vertices live in.
-function restReader(rig) {
+function restReader(rig, skeleton = rig.skeleton) {
   const toLocal = new THREE.Matrix4().copy(rig.bindMatrix).invert();
-  const indexOf = name => rig.skeleton.bones.findIndex(b => b.name === name);
+  const indexOf = name => skeleton.bones.findIndex(b => b.name === name);
   return {
     indexOf,
     pos: name => new THREE.Vector3().setFromMatrixPosition(
-      new THREE.Matrix4().copy(rig.skeleton.boneInverses[indexOf(name)])
+      new THREE.Matrix4().copy(skeleton.boneInverses[indexOf(name)])
         .invert().premultiply(toLocal)),
   };
 }
@@ -764,9 +771,23 @@ function legWarp(u, cs, sn, p, scale, side3, anterior, centre) {
 }
 
 export function buildBareLegs(root, material) {
-  const rig = findRig(root, [...LEG_BONES('l'), ...LEG_BONES('r')]);
+  const required = [...new Set([...LEG_BONES('l'), ...LEG_BONES('r')])];
+  const rig = findRig(root, required) ?? findRig(root, required.filter(name => !name.startsWith('ball_')));
   if (!rig) return null;
-  const { indexOf, pos } = restReader(rig);
+  // The male trousers omit the right toe joint from their skin palette.
+  // Borrow its original inverse bind from the shoe on the same armature.
+  let skeleton = rig.skeleton;
+  const missing = required.filter(name => !skeleton.getBoneByName(name));
+  if (missing.length) {
+    const donor = findRig(root, missing);
+    if (!donor) return null;
+    const indices = missing.map(name => donor.skeleton.bones.indexOf(donor.skeleton.getBoneByName(name)));
+    skeleton = new THREE.Skeleton(
+      skeleton.bones.concat(indices.map(i => donor.skeleton.bones[i])),
+      skeleton.boneInverses.concat(indices.map(i => donor.skeleton.boneInverses[i])),
+    );
+  }
+  const { indexOf, pos } = restReader(rig, skeleton);
   const out = { pos: [], tri: [], idx: [], wgt: [] };
 
   for (const side of ['l', 'r']) {
@@ -787,7 +808,7 @@ export function buildBareLegs(root, material) {
     loft({
       points: [
         hip, knee, ankle,
-        along(ankle, 0.02, ankle.y - 0.36 * L),   // rounds the back of the heel
+        along(ankle, 0.10, ankle.y - 0.25 * L),   // rounds the back of the heel
         along(ankle, 0.42, soleY + 0.13 * L),     // arch
         along(flatBall, 0, soleY + 0.10 * L),
         along(flatBall, 0.05, soleY + 0.082 * L),
@@ -813,12 +834,20 @@ export function buildBareLegs(root, material) {
       lateral: Math.sign(hip.x) || 1,
       floorY: soleY,
       floorFrom: 2,
-      warp: legWarp,
+      warp: (u, cs, sn, p, scale, side3, anterior, centre) => {
+        legWarp(u, cs, sn, p, scale, side3, anterior, centre);
+        // The ball line runs diagonally from the big toe to the little toe.
+        // Carry the web onto the toe bases and taper its top into the pads.
+        const web = THREE.MathUtils.smoothstep(u, 2.93, LEG_END);
+        p.addScaledVector(fwd, web * L * (0.03 - 0.13 * cs));
+        p.y -= web * Math.max(0, sn) * 0.005 * scale;
+      },
       radial: LEG_RADIAL,
+      footAcross: new THREE.Vector3(fwd.z, 0, -fwd.x),
     }, out);
     buildToes({ out, bone, fwd, hip, flatBall, soleY, L });
   }
-  return finish(out, rig, material, 'Wardrobe_BareLegs');
+  return finish(out, rig, material, 'Wardrobe_BareLegs', { skeleton });
 }
 
 // Where the authored lower body is cut away, and where the lofted leg starts,
@@ -1010,11 +1039,15 @@ function buildToes({ out, bone, fwd, hip, flatBall, soleY, L }) {
       ],
       pathU: [0, 0.55, 1],
       profile: TOE_PROFILE,
+      anterior0: new THREE.Vector3(0, 1, 0),
       scale: r,
       rings: ringParams(0, 1, u => u < 0.55 ? 0.18 : 0.07),
       weights: u => {
-        const t = ss(u, 0, 0.40);
-        return { idx: [bone.ball, bone.foot, 0, 0], wgt: [0.5 + 0.5 * t, 0.5 - 0.5 * t, 0, 0] };
+        // Match the pad's roll at the base of each toe. The two meshes
+        // overlap here and share the same ankle and ball bones.
+        const forward = -0.22 + u * (0.22 + length);
+        const ballWeight = 0.9 * ss(3 + forward, 2.8, 3.32);
+        return { idx: [bone.ball, bone.foot, 0, 0], wgt: [ballWeight, 1 - ballWeight, 0, 0] };
       },
       lateral,
       floorY: soleY,

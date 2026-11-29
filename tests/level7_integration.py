@@ -31,7 +31,7 @@ Thread(target=server.serve_forever, daemon=True).start()
 PORT = os.environ.get('CYBERPUNK_PORT', str(server.server_port))
 
 with sync_playwright() as p:
-    browser = p.chromium.launch(headless=True, args=['--ignore-gpu-blocklist', '--enable-webgl'])
+    browser = p.chromium.launch(channel=os.environ.get('PLAYWRIGHT_CHANNEL'), headless=True, args=['--ignore-gpu-blocklist', '--enable-webgl'])
     page = browser.new_page(viewport={'width': 1280, 'height': 800})
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
@@ -39,7 +39,11 @@ with sync_playwright() as p:
 
     def instrument(route):
         source = (ROOT / 'main.js').read_text().replace('  animate();', '  /* Manual render in regression test. */')
-        source += '''\nwindow.__level7Test = {THREE, scene, world, bw, level7, ctrl, rig, input, camera, renderer,
+        # Keep named furniture for mesh-clearance probes before render batching.
+        source = source.replace('mergeStaticAssembly(level7.interiorGroup, {',
+            'const furnitureGeometry = level7.interiorGroup.clone(true);\n'
+            'furnitureGeometry.updateMatrixWorld(true);\nmergeStaticAssembly(level7.interiorGroup, {')
+        source += '''\nwindow.__level7Test = {THREE, scene, world, bw, level7, furnitureGeometry, ctrl, rig, input, camera, renderer,
           groundAt, castRay, players, updateTravelInteraction, leaveApartmentFurniture,
           get chosen(){return chosen}, get phase(){return phase},
           get activeFurnitureInteraction(){return activeFurnitureInteraction}};'''
@@ -82,6 +86,78 @@ with sync_playwright() as p:
         ['back to the landing', [-48,4.22,15.05]],
         ['down the stairs', [-48,.02,7.7]],
       ]) check(name, walk(target), c.ctrl.pos.toArray());
+
+      // Full route through the bathroom mouth, past the WC and around the
+      // glass screen, then back out. All points share the original floor.
+      reset([-54.45,4.22,12.9]);
+      const door=c.level7.bathroom.door;
+      const doorPrompt=document.getElementById('furniturePrompt');
+      const tickDoor=()=>{ for(let i=0;i<36;i++) c.updateTravelInteraction(1/60); };
+      const useDoor=(method)=>{
+        c.updateTravelInteraction(1/60);
+        if(method==='click') doorPrompt.click(); else c.input.justPressed.add('KeyE');
+        c.updateTravelInteraction(1/60);
+        c.input.endFrame();
+        tickDoor();
+      };
+      const throughDoor=()=>c.castRay(new T.Vector3(-54.85,5.3,12.88),new T.Vector3(-1,0,0),1.0);
+      check('closed door blocks the opening',!!throughDoor(),throughDoor()?.point.toArray());
+      const wallHit=c.castRay(new T.Vector3(-58.65,5.3,11.5),new T.Vector3(0,0,1),1.3);
+      check('bed partition reaches the west wall',wallHit && Math.abs(wallHit.point.z-12.08)<.01,
+        wallHit?.point.toArray());
+      walk([-56.2,4.22,12.88]);
+      check('closed door blocks walking',c.ctrl.pos.x> -55.12,c.ctrl.pos.toArray());
+      reset([-54.45,4.22,12.9]);useDoor('click');
+      check('open door clears the passage',door.isOpen() && !throughDoor(),throughDoor()?.distance);
+      reset([-55.5,4.22,12.88]);useDoor('key');
+      check('closing waits for a clear threshold',door.isOpen(),c.ctrl.pos.toArray());
+      check('walk inside through the open door',walk([-56.17,4.22,12.87]),c.ctrl.pos.toArray());
+      useDoor('key');
+      check('door closes from inside',!door.isOpen() && !!throughDoor(),doorPrompt.textContent);
+      useDoor('key');
+      check('door reopens from inside',door.isOpen() && !throughDoor(),doorPrompt.textContent);
+      reset([-54.45,4.22,12.9]);
+      for (const [x,z] of [[-55.6,12.85],[-57.26,12.972],[-57.26,13.46],[-58.68,13.46],
+                           [-57.26,13.46],[-57.26,12.972],[-55.6,12.85],[-54.45,12.9]]) {
+        check(`bathroom walk to ${x}, ${z}`,walk([x,4.22,z]),c.ctrl.pos.toArray());
+      }
+      useDoor('click');
+      check('door closes again after exit',!door.isOpen() && !!throughDoor(),doorPrompt.textContent);
+      reset([-57.25,4.22,12.84]);c.updateTravelInteraction(1/60);
+      check('bed prompt stays on bedroom side',!doorPrompt.classList.contains('show'),doorPrompt.textContent);
+      for (const [name,start,dir,blocked] of [
+        ['shower screen',[-58.68,4.22,12.80],[1,0,0],p=>p.x<=-58.39 && p.x> -58.48],
+        ['washbasin',[-57.64,4.22,13.40],[0,0,-1],p=>p.z>=12.95 && p.z<12.99],
+        ['wall-hung WC',[-56.60,4.22,12.78],[0,0,1],p=>p.z<=13.01 && p.z>12.90],
+      ]) {
+        reset(start); direction.set(...dir);
+        for(let i=0;i<60;i++)step(1/30);
+        check(name+' stops the player',blocked(c.ctrl.pos),c.ctrl.pos.toArray());
+      }
+      reset([-57.48,4.22,12.86]);
+      c.rig.initialized=false;c.rig.collT=1;c.rig.blendT=0;
+      const screen=c.level7.collisionMeshes.find(m=>m.name==='Level7_ShowerScreen');
+      const wc=c.level7.collisionMeshes.find(m=>m.name==='Level7_WC_Collision');
+      const solids=[screen,wc].map(m=>new T.Box3().setFromObject(m));
+      const clearances=[13.99-solids[0].max.z, solids[1].min.z-12.30, solids[1].min.x-solids[0].max.x];
+      check('1.05 m clear at shower, WC and turn',Math.min(...clearances)>=1.05,clearances);
+      const basinBounds=new T.Box3().setFromObject(c.level7.collisionMeshes.find(m=>m.name==='Level7_Washbasin_Collision'));
+      // The two fixtures are staggered on opposite walls. The narrowest
+      // point between their physical footprints is now corner to corner.
+      const wcGap=Math.hypot(solids[1].min.x-basinBounds.max.x,solids[1].min.z-basinBounds.max.z);
+      const bowl=new T.Box3().setFromObject(c.furnitureGeometry.getObjectByName('Level7_Washbasin'));
+      check('entire ceramic bowl projects from finished tile',bowl.min.z>=12.296 &&
+        bowl.max.z-12.296>0.24,{back:bowl.min.z,front:bowl.max.z});
+      check('basin and mirror clear entrance, WC and shower screen',
+        wcGap>=1.05 && -55.58-basinBounds.max.x>=1.05 &&
+        basinBounds.min.x>solids[0].max.x && Math.abs(bowl.getCenter(new T.Vector3()).x-
+          c.level7.bathroom.mirror.position.x)<0.001,{wcGap});
+      let cameraClear=true;
+      for(let i=0;i<=240;i++){
+        c.rig.update(1/60,{yaw:2*Math.PI*i/240,pitch:-.06},c.ctrl);
+        cameraClear &&= solids.every(b=>!b.containsPoint(c.camera.position));
+      }
+      check('camera turns in bathroom clear of fixtures',cameraClear,c.camera.position.toArray());
 
       // Walk/sprint into the end wall at normal and worst supported frame times.
       for (const dt of [1/60, 1/30, .05]) for (const running of [false,true]) {
@@ -215,12 +291,12 @@ with sync_playwright() as p:
         c.ctrl.furnitureCamera?.distance>=2.7 && c.ctrl.furnitureCamera?.lookHeight<.9 &&
         Math.abs(c.input.yaw-chair.camera.yaw)<1e-6 && Math.abs(c.input.pitch-chair.camera.pitch)<1e-6,
         {camera:c.ctrl.furnitureCamera,yaw:c.input.yaw,pitch:c.input.pitch});
-      const cushion=c.level7.interiorGroup.getObjectByName('Level7_GamerSeat');
+      const cushion=c.furnitureGeometry.getObjectByName('Level7_GamerSeat');
       const cushionBounds=new T.Box3().setFromObject(cushion);
-      const backBounds=new T.Box3().setFromObject(c.level7.interiorGroup.getObjectByName('Level7_GamerBackrest'));
+      const backBounds=new T.Box3().setFromObject(c.furnitureGeometry.getObjectByName('Level7_GamerBackrest'));
       // The keyboard has no name of its own; it is the one 0.46 x 0.22 plane.
       let keyboard=null;
-      c.level7.interiorGroup.traverse(o=>{ const pr=o.isMesh&&o.geometry?.parameters;
+      c.furnitureGeometry.traverse(o=>{ const pr=o.isMesh&&o.geometry?.parameters;
         if(!keyboard&&pr&&Math.abs((pr.width??0)-.46)<1e-6&&Math.abs((pr.height??0)-.22)<1e-6) keyboard=o; });
       const kbBounds=new T.Box3().setFromObject(keyboard);
       check('gamer seat uses the visible cushion surface',
@@ -229,6 +305,30 @@ with sync_playwright() as p:
       for(const [gender,player] of Object.entries(c.players)) {
         const scale=player.group.scale.clone();
         player.setOutfit({pyjama:true});
+        if(gender==='girl'){
+          const w=player.wardrobe;
+          check('tank top exposes both arms with its shoulder skin',
+            w.pyjamaTop?.visible && w.pyjamaBareArms?.visible && w.pyjamaShoulders?.visible
+            && w.pyjamaUpperSkin?.visible && !w.pyjamaSleeves?.visible && !w.swimsuitTop.visible);
+          player.setOutfit({});
+          check('changing back to street clothes removes the tank and skin patches',
+            [w.pyjamaTop,w.pyjamaBareArms,w.pyjamaShoulders,w.pyjamaUpperSkin].every(m=>!m.visible));
+          player.setOutfit({pyjama:true});
+        }
+        const legs=player.wardrobe.pyjamaLegs;
+        check(`${gender} wears shorts and bare feet`, legs?.visible && player.wardrobe.pyjamaShorts?.visible
+          && !player.wardrobe.swimLegs.visible && player.clothing.shoes.materials.every(m=>!m.visible));
+        const stand=new T.Vector3(-54.5,4.22,11.2), still=new T.Vector3();
+        for(let i=0;i<45;i++)player.update({dt:1/60,mode:'ground',pos:stand,vel:still});
+        player.group.updateMatrixWorld(true);
+        let sole=Infinity;
+        const vertex=new T.Vector3();
+        for(let i=0;i<legs.geometry.attributes.position.count;i++) {
+          if(legs.geometry.attributes.position.getY(i)>.16)continue;
+          legs.getVertexPosition(i,vertex);legs.localToWorld(vertex);
+          sole=Math.min(sole,vertex.y-stand.y);
+        }
+        check(`${gender} bare soles reach the floor at rest`,sole>-.008 && sole<.012,{sole});
         for(let i=0;i<4;i++)player.update({dt:1/60,mode:'sit',pos:c.ctrl.pos,vel:c.ctrl.vel,
           posture:'sit',facingYaw:c.activeFurnitureInteraction.yaw,floorY:chair.approachY,
           seatPose:chair.pose});
@@ -266,12 +366,12 @@ with sync_playwright() as p:
         // The source combat trousers have a deliberately loose rear panel.
         // At a 90-degree hip bend it used to fan out behind the chair like a
         // second pelvis, making the seated avatar look cut in half.
-        const pyjamaPants=player.wardrobe.pyjamaPants;
+        const pyjamaShorts=player.wardrobe.pyjamaShorts;
         let trouserRear=Infinity;
-        if(pyjamaPants){
-          const p=new T.Vector3(),pos=pyjamaPants.geometry.attributes.position;
+        if(pyjamaShorts){
+          const p=new T.Vector3(),pos=pyjamaShorts.geometry.attributes.position;
           for(let i=0;i<pos.count;i++){
-            pyjamaPants.getVertexPosition(i,p);pyjamaPants.localToWorld(p);
+            pyjamaShorts.getVertexPosition(i,p);pyjamaShorts.localToWorld(p);
             if(p.y>cushionBounds.max.y-.04&&p.y<cushionBounds.max.y+.42)
               trouserRear=Math.min(trouserRear,p.x);
           }
@@ -310,7 +410,7 @@ with sync_playwright() as p:
         // deepest entry with the part it entered.
         let deepest={depth:0,what:null,at:null};
         const vtx=new T.Vector3(), chairParts=[];
-        c.level7.interiorGroup.getObjectByName('Level7_GamerChair')
+        c.furnitureGeometry.getObjectByName('Level7_GamerChair')
           .traverse(o=>{ if(o.isMesh) chairParts.push({name:o.name||o.geometry.type,
             box:new T.Box3().setFromObject(o)}); });
         player.model.traverse(mesh=>{
@@ -347,11 +447,67 @@ with sync_playwright() as p:
 
       return results;
     }''')
+    mirror_report = page.evaluate("""() => {
+      const c=window.__level7Test, {mirror,updateMirror}=c.level7.bathroom;
+      const r=c.renderer, original=r.render;
+      let passes=0;
+      r.render=function(scene,camera) {
+        if(camera===mirror.camera) passes++;
+        return original.call(this,scene,camera);
+      };
+      const results=[];
+      const configure=(position,target)=>{
+        c.camera.position.set(...position);c.camera.lookAt(...target);
+        c.camera.updateMatrixWorld(true);updateMirror(c.camera);
+      };
+      const mx=mirror.position.x;
+      const look=[mx,5.79,12.32], near=[mx+0.12,5.85,13.85];
+      const avatar=c.chosen.group;
+      const oldPos=avatar.position.clone();
+      avatar.position.set(mx-0.13,4.22,13.1);
+      const rt=mirror.getRenderTarget();
+      const read=()=>{
+        const pixels=new Uint16Array(rt.width*rt.height*4);
+        r.readRenderTargetPixels(rt,0,0,rt.width,rt.height,pixels);
+        return pixels;
+      };
+      const changed=(a,b)=>a.reduce((n,v,i)=>n+(i%4!==3 && v!==b[i]),0);
+      try {
+        for(const post of [false,true]) {
+          for(const [label,pos,target,expected] of [
+            ['near',near,look,1],
+            ['behind closed door',[-54.60,5.8,13.0],look,0],
+            ['out of view',near,[mx+0.12,5.85,15.5],0],
+            ['bedroom',[-54.5,5.8,11.2],[-53.0,5.7,8.1],0],
+            ['beyond 3.5 m',[-52.5,5.8,13.4],look,0],
+            ['street',[-48,1.7,4],look,0],
+          ]) {
+            configure(pos,target);passes=0;
+            if(post) window.__postProcessing.render(1/60); else r.render(c.scene,c.camera);
+            results.push({name:`mirror passes ${label}, post=${post}`,ok:passes===expected,detail:passes});
+          }
+        }
+        configure(near,look);r.render(c.scene,c.camera);const still=read();
+        avatar.position.x+=.56;r.render(c.scene,c.camera);const moved=read();
+        configure([mx+0.46,5.74,13.65],look);r.render(c.scene,c.camera);
+        for(const [name,count] of [['avatar',changed(still,moved)],['camera',changed(moved,read())]]) {
+          results.push({name:'mirror follows '+name,ok:count>256,detail:count});
+        }
+      } finally {
+        avatar.position.copy(oldPos);r.render=original;
+        updateMirror(c.camera);
+      }
+      return results;
+    }""")
+    report.extend(mirror_report)
     (OUT / 'level7-integration.json').write_text(json.dumps(report, indent=2))
     for result in report:
         if not result['ok']:
             print('FAIL', result, flush=True)
     print(f"{sum(r['ok'] for r in report)}/{len(report)} checks passed", flush=True)
+
+    # The manual renderer does not tick the HUD message fade.
+    page.evaluate("document.getElementById('msg').style.opacity='0'")
 
     if os.environ.get('LEVEL7_SEAT_VISUAL') == '1':
         def save_canvas(name):
@@ -396,7 +552,7 @@ with sync_playwright() as p:
         save_canvas('level7-gamer-seated-side.png')
         page.evaluate('''() => {
           const c=window.__level7Test;
-          if(c.chosen.wardrobe?.pyjamaPants)c.chosen.wardrobe.pyjamaPants.visible=false;
+          if(c.chosen.wardrobe?.pyjamaShorts)c.chosen.wardrobe.pyjamaShorts.visible=false;
           c.renderer.render(c.scene,c.camera);
         }''')
         save_canvas('level7-gamer-seated-side-no-pants.png')
@@ -420,6 +576,11 @@ with sync_playwright() as p:
         page.screenshot(path=str(OUT / 'level7-player-camera.png'),timeout=120000)
 
     for name, cam, target in [
+        ('bathroom-partition', [-58.55,5.72,9.08], [-58.48,5.60,12.3]),
+        ('bathroom-door', [-53.30,5.69,12.64], [-55.5,5.50,13.11]),
+        ('bathroom', [-56.03,5.73,13.06], [-59.12,5.34,13.12]),
+        ('vasque', [-56.10,5.65,13.72], [-57.63,5.37,12.43]),
+        ('mirror', [-57.52,5.85,13.85], [-57.64,5.79,12.32]),
         ('rear-wall', [-54.7,5.9,10.7], [-58.4,5.6,14]),
         ('landing', [-48,5.8,13.5], [-49.2,5.5,15.95]),
         ('door', [-54.2,5.8,12.5], [-53.9,5.5,15.5]),
@@ -431,6 +592,7 @@ with sync_playwright() as p:
         page.evaluate('''a => {const c=window.__level7Test;
           c.renderer.setPixelRatio(1);c.renderer.shadowMap.enabled=false;
           c.camera.position.set(...a.cam);c.camera.lookAt(...a.target);
+          c.level7.bathroom.updateMirror(c.camera);
           c.renderer.render(c.scene,c.camera);
           document.getElementById('loader').style.display='none';
           document.getElementById('menu')?.classList.remove('show');
