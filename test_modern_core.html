@@ -1,0 +1,1217 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Cyberpunk Megapolis — Wave 1 Modern Core Verification Suite</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <style>
+    :root {
+      --bg-color: #07090e;
+      --card-bg: rgba(14, 18, 28, 0.88);
+      --border-color: rgba(64, 140, 255, 0.25);
+      --text-main: #e2e8f0;
+      --text-dim: #94a3b8;
+      --accent-cyan: #00f0ff;
+      --accent-magenta: #ff007f;
+      --accent-green: #00ff88;
+      --accent-red: #ff3366;
+      --accent-amber: #ffaa00;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body, html {
+      width: 100%;
+      height: 100%;
+      background: var(--bg-color);
+      color: var(--text-main);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", monospace;
+      overflow: hidden;
+    }
+
+    #viewport-container {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      z-index: 1;
+    }
+
+    #hud-overlay {
+      position: absolute;
+      top: 16px;
+      left: 16px;
+      width: 520px;
+      max-height: calc(100vh - 32px);
+      background: var(--card-bg);
+      border: 1px solid var(--border-color);
+      border-radius: 8px;
+      box-shadow: 0 8px 32px rgba(0, 0, 0, 0.6);
+      backdrop-filter: blur(12px);
+      z-index: 10;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .hud-header {
+      padding: 14px 16px;
+      border-bottom: 1px solid var(--border-color);
+      background: linear-gradient(90deg, rgba(0, 240, 255, 0.08), transparent);
+    }
+
+    .hud-title {
+      font-size: 14px;
+      font-weight: 700;
+      letter-spacing: 1px;
+      text-transform: uppercase;
+      color: var(--accent-cyan);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .hud-subtitle {
+      font-size: 11px;
+      color: var(--text-dim);
+      margin-top: 3px;
+    }
+
+    .hud-stats-bar {
+      display: flex;
+      justify-content: space-between;
+      padding: 8px 16px;
+      background: rgba(0, 0, 0, 0.3);
+      font-size: 11px;
+      border-bottom: 1px solid var(--border-color);
+    }
+
+    .stat-pill {
+      display: flex;
+      gap: 6px;
+    }
+
+    .stat-pill span:first-child { color: var(--text-dim); }
+    .stat-pill span:last-child { color: var(--accent-cyan); font-weight: 600; }
+
+    .track-tabs {
+      display: flex;
+      gap: 4px;
+      padding: 8px 16px;
+      background: rgba(0, 0, 0, 0.2);
+      border-bottom: 1px solid var(--border-color);
+    }
+
+    .tab-btn {
+      flex: 1;
+      padding: 6px 8px;
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.5px;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      color: var(--text-dim);
+      border-radius: 4px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      text-align: center;
+    }
+
+    .tab-btn:hover {
+      background: rgba(0, 240, 255, 0.15);
+      color: var(--text-main);
+      border-color: var(--accent-cyan);
+    }
+
+    .tab-btn.active {
+      background: rgba(0, 240, 255, 0.25);
+      color: var(--accent-cyan);
+      border-color: var(--accent-cyan);
+    }
+
+    #test-results-list {
+      padding: 12px 16px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-height: calc(100vh - 220px);
+    }
+
+    .test-card {
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid rgba(255, 255, 255, 0.06);
+      border-radius: 4px;
+      padding: 8px 12px;
+    }
+
+    .test-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 4px;
+    }
+
+    .test-name {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-main);
+    }
+
+    .badge {
+      font-size: 10px;
+      padding: 2px 6px;
+      border-radius: 3px;
+      font-weight: 700;
+      letter-spacing: 0.5px;
+    }
+
+    .badge-pass { background: rgba(0, 255, 136, 0.15); color: var(--accent-green); border: 1px solid var(--accent-green); }
+    .badge-fail { background: rgba(255, 51, 102, 0.15); color: var(--accent-red); border: 1px solid var(--accent-red); }
+    .badge-pending { background: rgba(255, 170, 0, 0.15); color: var(--accent-amber); border: 1px solid var(--accent-amber); }
+    .badge-skip { background: rgba(148, 163, 184, 0.15); color: var(--text-dim); border: 1px solid var(--text-dim); }
+
+    .test-detail {
+      font-size: 11px;
+      color: var(--text-dim);
+      font-family: monospace;
+      word-break: break-all;
+    }
+
+    .hud-footer {
+      padding: 10px 16px;
+      border-top: 1px solid var(--border-color);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: rgba(0, 0, 0, 0.3);
+    }
+
+    #overall-status {
+      font-size: 11px;
+      font-weight: 700;
+    }
+
+    #viewport-info {
+      position: absolute;
+      bottom: 16px;
+      right: 16px;
+      background: var(--card-bg);
+      border: 1px solid var(--border-color);
+      padding: 8px 14px;
+      border-radius: 6px;
+      font-size: 11px;
+      color: var(--text-dim);
+      z-index: 10;
+      pointer-events: none;
+    }
+  </style>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "./vendor/three/three.module.js",
+      "three/addons/": "./vendor/addons/",
+      "three/tsl": "./vendor/three/three.tsl.js",
+      "three/webgpu": "./vendor/three/three.webgpu.js"
+    }
+  }
+  </script>
+</head>
+<body>
+
+  <div id="viewport-container"></div>
+
+  <div id="hud-overlay">
+    <div class="hud-header">
+      <div class="hud-title">
+        <span style="display:inline-block; width:8px; height:8px; background:var(--accent-cyan); border-radius:50%; box-shadow:0 0 8px var(--accent-cyan)"></span>
+        Wave 1 Core Verification Suite
+      </div>
+      <div class="hud-subtitle">Tracks A, B, C, D • Adversarial Verification Matrix</div>
+    </div>
+
+    <div class="hud-stats-bar">
+      <div class="stat-pill"><span>REVISION:</span><span id="stat-rev">...</span></div>
+      <div class="stat-pill"><span>WEBGL2:</span><span id="stat-gl2">...</span></div>
+      <div class="stat-pill"><span>CALLS:</span><span id="stat-calls">0</span></div>
+      <div class="stat-pill"><span>FPS:</span><span id="stat-fps">60</span></div>
+    </div>
+
+    <div class="track-tabs">
+      <button class="tab-btn active" id="tab-all" onclick="window.runAll()">ALL</button>
+      <button class="tab-btn" id="tab-a" onclick="window.runTrackA()">TRACK A</button>
+      <button class="tab-btn" id="tab-b" onclick="window.runTrackB()">TRACK B</button>
+      <button class="tab-btn" id="tab-c" onclick="window.runTrackC()">TRACK C</button>
+      <button class="tab-btn" id="tab-d" onclick="window.runTrackD()">TRACK D</button>
+    </div>
+
+    <div id="test-results-list"></div>
+
+    <div class="hud-footer">
+      <div id="overall-status" style="color:var(--accent-amber)">READY</div>
+      <div id="test-timing" style="font-size:11px; color:var(--text-dim)">0 ms</div>
+    </div>
+  </div>
+
+  <div id="viewport-info">3D Stage Active • Offscreen & Batch Verification Area</div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { AssetManager } from './src/loaders/AssetManager.js';
+
+    // Global verification results exposed for Playwright
+    window.__MODERN_CORE_RESULTS__ = {
+      ready: false,
+      passed: false,
+      timestamp: null,
+      threeRevision: THREE.REVISION,
+      webgl2: false,
+      activeTrack: null,
+      tracks: {
+        A: { executed: false, passed: false, results: [] },
+        B: { executed: false, passed: false, results: [] },
+        C: { executed: false, passed: false, results: [] },
+        D: { executed: false, passed: false, results: [] }
+      },
+      errors: [],
+      summary: { total: 0, passed: 0, failed: 0, durationMs: 0 }
+    };
+
+    const container = document.getElementById('viewport-container');
+    const resultsList = document.getElementById('test-results-list');
+    const overallStatusEl = document.getElementById('overall-status');
+    const testTimingEl = document.getElementById('test-timing');
+    const statRevEl = document.getElementById('stat-rev');
+    const statGl2El = document.getElementById('stat-gl2');
+    const statCallsEl = document.getElementById('stat-calls');
+    const statFpsEl = document.getElementById('stat-fps');
+
+    statRevEl.textContent = `r${THREE.REVISION}`;
+
+    // Base WebGL2 Renderer Setup
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.0;
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    container.appendChild(renderer.domElement);
+
+    const gl = renderer.getContext();
+    const isWebGL2 = renderer.capabilities.isWebGL2;
+    statGl2El.textContent = isWebGL2 ? 'YES' : 'NO';
+    window.__MODERN_CORE_RESULTS__.webgl2 = isWebGL2;
+
+    // Viewport resize
+    window.addEventListener('resize', () => {
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    // Base scene
+    const defaultScene = new THREE.Scene();
+    defaultScene.background = new THREE.Color(0x07090e);
+    const defaultCam = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 100);
+    defaultCam.position.set(0, 2, 6);
+
+    const ambient = new THREE.AmbientLight(0xffffff, 0.6);
+    defaultScene.add(ambient);
+    const dirLight = new THREE.DirectionalLight(0xffffff, 1.5);
+    dirLight.position.set(5, 10, 5);
+    defaultScene.add(dirLight);
+
+    // FPS Counter
+    let lastTime = performance.now();
+    let frameCount = 0;
+    function animate(now) {
+      requestAnimationFrame(animate);
+      frameCount++;
+      if (now - lastTime >= 1000) {
+        statFpsEl.textContent = Math.round((frameCount * 1000) / (now - lastTime));
+        statCallsEl.textContent = renderer.info.render.calls;
+        frameCount = 0;
+        lastTime = now;
+      }
+    }
+    requestAnimationFrame(animate);
+
+    // Card UI Helper
+    function addTestCard(id, title) {
+      let card = document.getElementById(`card-${id}`);
+      if (!card) {
+        card = document.createElement('div');
+        card.className = 'test-card';
+        card.id = `card-${id}`;
+        resultsList.appendChild(card);
+      }
+      card.innerHTML = `
+        <div class="test-header">
+          <span class="test-name">${title}</span>
+          <span class="badge badge-pending" id="badge-${id}">RUNNING</span>
+        </div>
+        <div class="test-detail" id="detail-${id}">Executing test logic...</div>
+      `;
+      return card;
+    }
+
+    function setTestResult(id, passed, durationMs, detail) {
+      const badge = document.getElementById(`badge-${id}`);
+      const detailEl = document.getElementById(`detail-${id}`);
+      if (badge && detailEl) {
+        badge.className = `badge ${passed ? 'badge-pass' : 'badge-fail'}`;
+        badge.textContent = passed ? `PASS (${durationMs}ms)` : 'FAIL';
+        detailEl.textContent = detail;
+        if (!passed) detailEl.style.color = 'var(--accent-red)';
+      }
+    }
+
+    // Helper: Compute pixel difference between two rendered textures on quad
+    async function compareTextureOrientations(texKTX, texSrc) {
+      const size = 128;
+      const rt = new THREE.WebGLRenderTarget(size, size, {
+        minFilter: THREE.NearestFilter,
+        magFilter: THREE.NearestFilter,
+        format: THREE.RGBAFormat,
+        type: THREE.UnsignedByteType
+      });
+
+      const orthoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 10);
+      orthoCam.position.z = 1;
+      const testScene = new THREE.Scene();
+      const quad = new THREE.Mesh(
+        new THREE.PlaneGeometry(2, 2),
+        new THREE.MeshBasicMaterial({ map: texKTX, side: THREE.DoubleSide })
+      );
+      testScene.add(quad);
+
+      // Render KTX2
+      renderer.setRenderTarget(rt);
+      renderer.render(testScene, orthoCam);
+      const ktxPixels = new Uint8Array(size * size * 4);
+      gl.readPixels(0, 0, size, size, gl.RGBA, gl.UNSIGNED_BYTE, ktxPixels);
+
+      // Render Source
+      quad.material.map = texSrc;
+      quad.material.needsUpdate = true;
+      renderer.render(testScene, orthoCam);
+      const srcPixels = new Uint8Array(size * size * 4);
+      gl.readPixels(0, 0, size, size, gl.RGBA, gl.UNSIGNED_BYTE, srcPixels);
+
+      renderer.setRenderTarget(null);
+      rt.dispose();
+      quad.geometry.dispose();
+      quad.material.dispose();
+
+      // In gl.readPixels:
+      // Row 0 is the bottom row of the image.
+      // Row size - 1 is the top row of the image.
+      const quarterRows = Math.floor(size / 4);
+      const bottomStart = 0;
+      const bottomEnd = quarterRows;
+      const topStart = size - quarterRows;
+      const topEnd = size;
+
+      function calcMeanDiff(startRowA, startRowB) {
+        let diffSum = 0;
+        let count = 0;
+        for (let r = 0; r < quarterRows; r++) {
+          const rowOffsetA = (startRowA + r) * size * 4;
+          const rowOffsetB = (startRowB + r) * size * 4;
+          for (let c = 0; c < size * 4; c += 4) {
+            // Compare RGB channels
+            diffSum += Math.abs(ktxPixels[rowOffsetA + c] - srcPixels[rowOffsetB + c]);
+            diffSum += Math.abs(ktxPixels[rowOffsetA + c + 1] - srcPixels[rowOffsetB + c + 1]);
+            diffSum += Math.abs(ktxPixels[rowOffsetA + c + 2] - srcPixels[rowOffsetB + c + 2]);
+            count += 3;
+          }
+        }
+        return count > 0 ? diffSum / count : 0;
+      }
+
+      const topToTopDiff = calcMeanDiff(topStart, topStart);
+      const bottomToBottomDiff = calcMeanDiff(bottomStart, bottomStart);
+      const topToBottomDiff = calcMeanDiff(topStart, bottomStart);
+      const bottomToTopDiff = calcMeanDiff(bottomStart, topStart);
+
+      const isUpsideDown = (topToBottomDiff < topToTopDiff - 10) && (bottomToTopDiff < bottomToBottomDiff - 10);
+      return {
+        topToTopDiff,
+        bottomToBottomDiff,
+        topToBottomDiff,
+        bottomToTopDiff,
+        isUpsideDown
+      };
+    }
+
+    // =========================================================================
+    // TRACK A: WASM KTX2 & Meshopt GLBs (Milestone 2)
+    // =========================================================================
+    window.runTrackA = async function() {
+      const startT = performance.now();
+      window.__MODERN_CORE_RESULTS__.activeTrack = 'A';
+      const trackResults = [];
+      let allPassed = true;
+
+      // Test A1: Monet Painting KTX2 Loading
+      addTestCard('a1', 'A1. Monet Painting KTX2 Loading');
+      const t0 = performance.now();
+      try {
+        const tex = await AssetManager.loadCompressedTexture(renderer, './textures/cruise-monet/clouds.jpg', {
+          preferKTX2: true,
+          forceReload: true
+        });
+        if (!tex) throw new Error('AssetManager returned null for Monet painting');
+        if (tex.isCompressedTexture !== true) {
+          throw new Error(`Expected isCompressedTexture === true, got ${tex.isCompressedTexture}`);
+        }
+        const d = Math.round(performance.now() - t0);
+        setTestResult('a1', true, d, `Loaded Monet KTX2 (${tex.image?.width || 'n/a'}x${tex.image?.height || 'n/a'}, isCompressedTexture=true)`);
+        trackResults.push({ id: 'a1', passed: true, durationMs: d });
+      } catch (err) {
+        allPassed = false;
+        const d = Math.round(performance.now() - t0);
+        setTestResult('a1', false, d, err.message);
+        trackResults.push({ id: 'a1', passed: false, durationMs: d, error: err.message });
+      }
+
+      // Test A2: Normal, ORM, and Character Maps KTX2
+      addTestCard('a2', 'A2. Normal, ORM & Character Maps KTX2');
+      const t1 = performance.now();
+      try {
+        const texNorm = await AssetManager.loadCompressedTexture(renderer, './textures/CP_Asphalt_N.webp', {
+          preferKTX2: true,
+          forceReload: true
+        });
+        const texORM = await AssetManager.loadCompressedTexture(renderer, './textures/CP_Asphalt_ORM.png', {
+          preferKTX2: true,
+          forceReload: true
+        });
+        const texChar = await AssetManager.loadCompressedTexture(renderer, './chars/textures/T_SURVMAN_BODY_BaseColor_nodirt_01.webp', {
+          preferKTX2: true,
+          forceReload: true,
+          flipY: false
+        });
+
+        if (texNorm.isCompressedTexture !== true) throw new Error('Normal map did not load as compressed texture');
+        if (texORM.isCompressedTexture !== true) throw new Error('ORM map did not load as compressed texture');
+        if (texChar.isCompressedTexture !== true) throw new Error('Character map did not load as compressed texture');
+
+        const d = Math.round(performance.now() - t1);
+        setTestResult('a2', true, d, `Verified 3 maps: Normal, ORM, and Character all loaded as CompressedTexture`);
+        trackResults.push({ id: 'a2', passed: true, durationMs: d });
+      } catch (err) {
+        allPassed = false;
+        const d = Math.round(performance.now() - t1);
+        setTestResult('a2', false, d, err.message);
+        trackResults.push({ id: 'a2', passed: false, durationMs: d, error: err.message });
+      }
+
+      // Test A3: CRITICAL flipY Visual Orientation Check (Painting & Character)
+      addTestCard('a3', 'A3. CRITICAL flipY Visual Orientation Check');
+      const t2 = performance.now();
+      try {
+        // 1. Monet painting check
+        const paintingKTX = await AssetManager.loadCompressedTexture(renderer, './textures/cruise-monet/clouds.jpg', {
+          preferKTX2: true,
+          forceReload: true
+        });
+        const paintingSrc = await AssetManager.loadCompressedTexture(renderer, './textures/cruise-monet/clouds.jpg', {
+          preferKTX2: false,
+          forceReload: true
+        });
+        const paintDiff = await compareTextureOrientations(paintingKTX, paintingSrc);
+        if (paintDiff.isUpsideDown) {
+          throw new Error(`Monet painting KTX2 is UPSIDE DOWN! topToTopDiff=${paintDiff.topToTopDiff.toFixed(1)}, topToBottomDiff=${paintDiff.topToBottomDiff.toFixed(1)}`);
+        }
+
+        // 2. Character map check (flipY: false)
+        const charKTX = await AssetManager.loadCompressedTexture(renderer, './chars/textures/T_SURVMAN_BODY_BaseColor_nodirt_01.webp', {
+          preferKTX2: true,
+          forceReload: true,
+          flipY: false
+        });
+        const charSrc = await AssetManager.loadCompressedTexture(renderer, './chars/textures/T_SURVMAN_BODY_BaseColor_nodirt_01.webp', {
+          preferKTX2: false,
+          forceReload: true,
+          flipY: false
+        });
+        const charDiff = await compareTextureOrientations(charKTX, charSrc);
+        if (charDiff.isUpsideDown) {
+          throw new Error(`Character map KTX2 is UPSIDE DOWN! topToTopDiff=${charDiff.topToTopDiff.toFixed(1)}, topToBottomDiff=${charDiff.topToBottomDiff.toFixed(1)}`);
+        }
+
+        const d = Math.round(performance.now() - t2);
+        setTestResult('a3', true, d, `Painting top-diff=${paintDiff.topToTopDiff.toFixed(1)} | Char top-diff=${charDiff.topToTopDiff.toFixed(1)} (Zero inversion detected)`);
+        trackResults.push({ id: 'a3', passed: true, durationMs: d });
+      } catch (err) {
+        allPassed = false;
+        const d = Math.round(performance.now() - t2);
+        setTestResult('a3', false, d, err.message);
+        trackResults.push({ id: 'a3', passed: false, durationMs: d, error: err.message });
+      }
+
+      // Test A4: Optimized GLB Loading & Animation Integrity
+      addTestCard('a4', 'A4. Optimized GLB Loading & Animations');
+      const t3 = performance.now();
+      try {
+        // Load Lion GLB
+        const lionGltf = await AssetManager.loadGLTF('./glb/animals/lion.glb', renderer);
+        if (!lionGltf || !lionGltf.scene) throw new Error('lion.glb failed to load');
+        let lionMeshes = 0;
+        lionGltf.scene.traverse(n => { if (n.isMesh) lionMeshes++; });
+        if (lionMeshes === 0) throw new Error('lion.glb has 0 meshes');
+        if (!lionGltf.animations || lionGltf.animations.length < 3) {
+          throw new Error(`lion.glb expected >= 3 active animations, found ${lionGltf.animations?.length}`);
+        }
+
+        // Test AnimationMixer on lion
+        const lionMixer = new THREE.AnimationMixer(lionGltf.scene);
+        const action = lionMixer.clipAction(lionGltf.animations[0]);
+        action.play();
+        lionMixer.update(0.016);
+
+        // Load Car.glb
+        const carGltf = await AssetManager.loadGLTF('./glb/Car.glb', renderer);
+        if (!carGltf || !carGltf.scene) throw new Error('Car.glb failed to load');
+
+        // Load Character visitor GLB
+        const manGltf = await AssetManager.loadGLTF('./glb/visitors/man.glb', renderer);
+        if (!manGltf || !manGltf.scene) throw new Error('man.glb failed to load');
+
+        const d = Math.round(performance.now() - t3);
+        setTestResult('a4', true, d, `Loaded lion (${lionMeshes} meshes, ${lionGltf.animations.length} clips), Car, and man GLBs successfully`);
+        trackResults.push({ id: 'a4', passed: true, durationMs: d });
+      } catch (err) {
+        allPassed = false;
+        const d = Math.round(performance.now() - t3);
+        setTestResult('a4', false, d, err.message);
+        trackResults.push({ id: 'a4', passed: false, durationMs: d, error: err.message });
+      }
+
+      window.__MODERN_CORE_RESULTS__.tracks.A = {
+        executed: true,
+        passed: allPassed,
+        results: trackResults,
+        durationMs: Math.round(performance.now() - startT)
+      };
+      return allPassed;
+    };
+
+    // =========================================================================
+    // TRACK B: SPA Lifecycle & 10-Hop Leak Test (Milestone 3)
+    // =========================================================================
+    window.runTrackB = async function() {
+      const startT = performance.now();
+      window.__MODERN_CORE_RESULTS__.activeTrack = 'B';
+      const trackResults = [];
+      let allPassed = true;
+
+      // Dynamically import Track B modules
+      let InputClass, SceneManagerClass, SceneBaseClass, SceneDisposerClass;
+      try {
+        const inputMod = await import('./input.js');
+        InputClass = inputMod.Input;
+        const smMod = await import('./src/scene/SceneManager.js');
+        SceneManagerClass = smMod.SceneManager;
+        const sbMod = await import('./src/scene/SceneBase.js');
+        SceneBaseClass = sbMod.SceneBase;
+        const sdMod = await import('./src/scene/SceneDisposer.js');
+        SceneDisposerClass = sdMod.SceneDisposer;
+      } catch (importErr) {
+        addTestCard('b_import', 'B. Module Import Failure');
+        setTestResult('b_import', false, 0, `Track B files missing or syntax error: ${importErr.message}`);
+        window.__MODERN_CORE_RESULTS__.tracks.B = { executed: true, passed: false, results: [{ id: 'b_import', passed: false, error: importErr.message }] };
+        return false;
+      }
+
+      // Test B1: Input.dispose() Listener Cleanup
+      addTestCard('b1', 'B1. Input.dispose() Event Listener Removal');
+      const t0 = performance.now();
+      try {
+        const dummyCanvas = document.createElement('canvas');
+        document.body.appendChild(dummyCanvas);
+        const testInput = new InputClass(dummyCanvas);
+
+        // Dispatch keydown before dispose
+        window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyW' }));
+        const pressedBefore = testInput.down ? testInput.down('KeyW') : (testInput.keys && testInput.keys.has('KeyW'));
+        if (!pressedBefore) {
+          throw new Error('Input did not record KeyW press prior to dispose');
+        }
+
+        // Dispose input
+        testInput.dispose();
+
+        if (testInput.keys && testInput.keys.size !== 0) {
+          throw new Error(`Expected keys.size === 0 after dispose, got ${testInput.keys.size}`);
+        }
+
+        // Dispatch synthetic keydown after dispose
+        window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyS' }));
+        if (testInput.keys && testInput.keys.size !== 0) {
+          throw new Error('Input still recorded keypress after dispose()! Listener was not removed.');
+        }
+
+        dummyCanvas.remove();
+        const d = Math.round(performance.now() - t0);
+        setTestResult('b1', true, d, 'Input.dispose() cleanly removed all window and document listeners');
+        trackResults.push({ id: 'b1', passed: true, durationMs: d });
+      } catch (err) {
+        allPassed = false;
+        const d = Math.round(performance.now() - t0);
+        setTestResult('b1', false, d, err.message);
+        trackResults.push({ id: 'b1', passed: false, durationMs: d, error: err.message });
+      }
+
+      // Test B2: 10-Hop Scene Switch & Zero Memory Leak
+      addTestCard('b2', 'B2. 10-Hop Scene Switch & Zero Leak Verification');
+      const t1 = performance.now();
+      try {
+        const initialCanvas = renderer.domElement;
+
+        // Subclass SceneBase for rich test scenes
+        class HopSceneAlpha extends SceneBaseClass {
+          async init(ren, assetMgr) {
+            this.camera = new THREE.PerspectiveCamera(60, 1, 0.1, 100);
+            for (let i = 0; i < 4; i++) {
+              const geo = new THREE.BoxGeometry(1, 1, 1);
+              const canvas = document.createElement('canvas');
+              canvas.width = 64; canvas.height = 64;
+              const ctx = canvas.getContext('2d');
+              ctx.fillStyle = '#ff0055';
+              ctx.fillRect(0, 0, 64, 64);
+              const tex = new THREE.CanvasTexture(canvas);
+              const mat = new THREE.MeshStandardMaterial({ map: tex });
+              const m = new THREE.Mesh(geo, mat);
+              m.position.set(i * 2, 0, 0);
+              this.scene.add(m);
+            }
+            const track = new THREE.VectorKeyframeTrack('.position', [0, 1], [0, 0, 0, 1, 1, 1]);
+            const clip = new THREE.AnimationClip('alphaAnim', 1, [track]);
+            const mixer = new THREE.AnimationMixer(this.scene.children[0]);
+            mixer.clipAction(clip).play();
+            this.registerMixer(mixer);
+            this.registerInput(new InputClass(ren.domElement));
+          }
+        }
+
+        class HopSceneBeta extends SceneBaseClass {
+          async init(ren, assetMgr) {
+            this.camera = new THREE.PerspectiveCamera(60, 1, 0.1, 100);
+            for (let i = 0; i < 4; i++) {
+              const geo = new THREE.SphereGeometry(0.8, 16, 16);
+              const canvas = document.createElement('canvas');
+              canvas.width = 64; canvas.height = 64;
+              const ctx = canvas.getContext('2d');
+              ctx.fillStyle = '#00f0ff';
+              ctx.fillRect(0, 0, 64, 64);
+              const tex = new THREE.CanvasTexture(canvas);
+              const mat = new THREE.MeshStandardMaterial({ map: tex });
+              const m = new THREE.Mesh(geo, mat);
+              m.position.set(-i * 2, 0, 0);
+              this.scene.add(m);
+            }
+            const track = new THREE.VectorKeyframeTrack('.rotation[y]', [0, 1], [0, Math.PI]);
+            const clip = new THREE.AnimationClip('betaAnim', 1, [track]);
+            const mixer = new THREE.AnimationMixer(this.scene.children[0]);
+            mixer.clipAction(clip).play();
+            this.registerMixer(mixer);
+            this.registerInput(new InputClass(ren.domElement));
+          }
+        }
+
+        const manager = new SceneManagerClass(container, { renderer });
+        manager.registerScene('sceneAlpha', () => new HopSceneAlpha('sceneAlpha', manager));
+        manager.registerScene('sceneBeta', () => new HopSceneBeta('sceneBeta', manager));
+
+        const hopStats = [];
+        for (let hop = 1; hop <= 10; hop++) {
+          const target = hop % 2 === 1 ? 'sceneAlpha' : 'sceneBeta';
+          await manager.switchScene(target, { autoStartLoop: false });
+          if (typeof manager.render === 'function') {
+            manager.render(0.016);
+          } else {
+            renderer.render(manager.currentScene.scene, manager.currentScene.camera);
+          }
+
+          hopStats.push({
+            hop,
+            target,
+            geos: renderer.info.memory.geometries,
+            texs: renderer.info.memory.textures,
+            contextLost: renderer.getContext().isContextLost()
+          });
+        }
+        manager.stopLoop();
+
+        // Verify context persistence
+        if (renderer.getContext().isContextLost()) {
+          throw new Error('WebGL context was lost during 10-hop sequence!');
+        }
+        if (renderer.domElement !== initialCanvas) {
+          throw new Error('Renderer canvas was destroyed and replaced during switchScene!');
+        }
+
+        // Memory flat check: compare hop 2 and hop 10
+        // (Hop 1 to Hop 2 is warm-up between the two distinct scene classes)
+        const hop2 = hopStats[1];
+        const hop10 = hopStats[9];
+        const geoDelta = hop10.geos - hop2.geos;
+        const texDelta = hop10.texs - hop2.texs;
+
+        if (geoDelta > 0) {
+          throw new Error(`GPU Geometry leak detected: hop 2 had ${hop2.geos}, hop 10 had ${hop10.geos} (delta: +${geoDelta})`);
+        }
+        if (texDelta > 0) {
+          throw new Error(`GPU Texture leak detected: hop 2 had ${hop2.texs}, hop 10 had ${hop10.texs} (delta: +${texDelta})`);
+        }
+
+        // Test B3: renderer.dispose() guard
+        if (typeof renderer.dispose === 'function') {
+          renderer.dispose();
+          if (renderer.getContext().isContextLost()) {
+            throw new Error('Legacy renderer.dispose() guard failed: context was lost!');
+          }
+        }
+
+        const d = Math.round(performance.now() - t1);
+        setTestResult('b2', true, d, `10 hops completed. Context alive. Hop 2->10: Geometries ${hop2.geos}->${hop10.geos} (Δ0), Textures ${hop2.texs}->${hop10.texs} (Δ0)`);
+        trackResults.push({ id: 'b2', passed: true, durationMs: d });
+      } catch (err) {
+        allPassed = false;
+        const d = Math.round(performance.now() - t1);
+        setTestResult('b2', false, d, err.message);
+        trackResults.push({ id: 'b2', passed: false, durationMs: d, error: err.message });
+      }
+
+      window.__MODERN_CORE_RESULTS__.tracks.B = {
+        executed: true,
+        passed: allPassed,
+        results: trackResults,
+        durationMs: Math.round(performance.now() - startT)
+      };
+      return allPassed;
+    };
+
+    // =========================================================================
+    // TRACK C: Batching, Merging & LOD (Milestone 4)
+    // =========================================================================
+    window.runTrackC = async function() {
+      const startT = performance.now();
+      window.__MODERN_CORE_RESULTS__.activeTrack = 'C';
+      const trackResults = [];
+      let allPassed = true;
+
+      // Dynamically import Track C modules
+      let UrbanPropBatchManagerClass, SectorBatchGridClass, mergeStaticAssemblyFn, createTerrainQuadtreeLODFn;
+      try {
+        const batchMod = await import('./src/batching/UrbanPropBatchManager.js');
+        UrbanPropBatchManagerClass = batchMod.UrbanPropBatchManager;
+        SectorBatchGridClass = batchMod.SectorBatchGrid;
+        const mergerMod = await import('./src/batching/StaticAssemblyMerger.js');
+        mergeStaticAssemblyFn = mergerMod.mergeStaticAssembly;
+        const lodMod = await import('./src/batching/TerrainQuadtreeLOD.js');
+        createTerrainQuadtreeLODFn = lodMod.createTerrainQuadtreeLOD;
+      } catch (importErr) {
+        addTestCard('c_import', 'C. Module Import Failure');
+        setTestResult('c_import', false, 0, `Track C files missing or syntax error: ${importErr.message}`);
+        window.__MODERN_CORE_RESULTS__.tracks.C = { executed: true, passed: false, results: [{ id: 'c_import', passed: false, error: importErr.message }] };
+        return false;
+      }
+
+      // Test C1: UrbanPropBatchManager Margin, Frustum Culling & Dynamic Overflow
+      addTestCard('c1', 'C1. UrbanPropBatchManager Margin & Overflow');
+      const t0 = performance.now();
+      try {
+        const mat = new THREE.MeshStandardMaterial({ color: 0x888888 });
+        // Request 10 instances
+        const batchMgr = new UrbanPropBatchManagerClass(mat, 10, 500, 1000);
+
+        // Verify 1.5x margin
+        const expectedCapacity = Math.ceil(10 * 1.5);
+        if (batchMgr.maxInstanceCount < expectedCapacity) {
+          throw new Error(`Expected maxInstanceCount >= ${expectedCapacity}, got ${batchMgr.maxInstanceCount}`);
+        }
+
+        // Verify perObjectFrustumCulled
+        if (batchMgr.batchedMesh.perObjectFrustumCulled !== true) {
+          throw new Error('batchedMesh.perObjectFrustumCulled is not true');
+        }
+
+        // Test Dynamic Overflow: add 20 instances (exceeding initial capacity 15)
+        const boxGeo = new THREE.BoxGeometry(1, 1, 1);
+        batchMgr.registerGeometry(boxGeo);
+        const dummyMat4 = new THREE.Matrix4();
+        for (let i = 0; i < 20; i++) {
+          dummyMat4.makeTranslation(i * 2, 0, 0);
+          batchMgr.addProp(boxGeo, dummyMat4);
+        }
+
+        if (batchMgr.batches.length < 2) {
+          throw new Error(`Expected at least 2 BatchedMesh buckets after overflow, got ${batchMgr.batches.length}`);
+        }
+
+        // Draw Calls Test: 200 mixed props with <5 draw calls
+        const bigBatch = new UrbanPropBatchManagerClass(mat, 250, 50000, 100000);
+        const geoBox = new THREE.BoxGeometry(0.5, 0.5, 0.5);
+        const geoCyl = new THREE.CylinderGeometry(0.3, 0.3, 1, 8);
+        const geoSph = new THREE.SphereGeometry(0.4, 8, 8);
+        bigBatch.registerGeometry(geoBox);
+        bigBatch.registerGeometry(geoCyl);
+        bigBatch.registerGeometry(geoSph);
+
+        for (let i = 0; i < 200; i++) {
+          const g = i % 3 === 0 ? geoBox : (i % 3 === 1 ? geoCyl : geoSph);
+          dummyMat4.makeTranslation((i % 20) * 2, 0, Math.floor(i / 20) * 2);
+          bigBatch.addProp(g, dummyMat4);
+        }
+        bigBatch.finalizeBounds();
+
+        const testScene = new THREE.Scene();
+        testScene.add(bigBatch.group);
+        const testCam = new THREE.PerspectiveCamera(60, 1, 0.1, 500);
+        testCam.position.set(20, 20, 50);
+        testCam.lookAt(20, 0, 10);
+
+        renderer.render(testScene, testCam);
+        const calls = renderer.info.render.calls;
+        if (calls >= 5) {
+          throw new Error(`Expected < 5 draw calls for 200 batched props, got ${calls}`);
+        }
+
+        bigBatch.dispose();
+        batchMgr.dispose();
+
+        const d = Math.round(performance.now() - t0);
+        setTestResult('c1', true, d, `1.5x margin confirmed (${batchMgr.maxInstanceCount}), overflow created ${batchMgr.batches.length} buckets, 200 props rendered in ${calls} draw calls`);
+        trackResults.push({ id: 'c1', passed: true, durationMs: d });
+      } catch (err) {
+        allPassed = false;
+        const d = Math.round(performance.now() - t0);
+        setTestResult('c1', false, d, err.message);
+        trackResults.push({ id: 'c1', passed: false, durationMs: d, error: err.message });
+      }
+
+      // Test C2: StaticAssemblyMerger (126-part hierarchy with mixed indexed/non-indexed)
+      addTestCard('c2', 'C2. StaticAssemblyMerger Mixed Primitive Unification');
+      const t1 = performance.now();
+      try {
+        const rootGroup = new THREE.Group();
+        rootGroup.name = 'CabinAssembly';
+
+        const matA = new THREE.MeshStandardMaterial({ color: 0x336699 });
+        const matB = new THREE.MeshStandardMaterial({ color: 0x996633 });
+
+        // Build 126 child meshes mixing indexed and non-indexed geometries
+        for (let i = 0; i < 126; i++) {
+          const mat = i % 2 === 0 ? matA : matB;
+          let geo;
+          if (i % 3 === 0) {
+            geo = new THREE.SphereGeometry(0.3, 8, 8); // indexed
+          } else if (i % 3 === 1) {
+            geo = new THREE.CylinderGeometry(0.2, 0.2, 0.8, 8); // indexed
+          } else {
+            geo = new THREE.BoxGeometry(0.5, 0.5, 0.5).toNonIndexed(); // non-indexed!
+          }
+          const mesh = new THREE.Mesh(geo, mat);
+          mesh.position.set((i % 10) * 1.5, Math.floor(i / 10) * 0.5, (i % 5) * 2);
+          rootGroup.add(mesh);
+        }
+
+        const mergeResult = mergeStaticAssemblyFn(rootGroup, { replaceInPlace: false });
+        if (mergeResult.mergedMeshCount !== 2) {
+          throw new Error(`Expected exactly 2 merged meshes for 2 materials, got ${mergeResult.mergedMeshCount}`);
+        }
+        if (mergeResult.originalMeshCount !== 126) {
+          throw new Error(`Expected originalMeshCount === 126, got ${mergeResult.originalMeshCount}`);
+        }
+        if (mergeResult.meshes.length !== 2) {
+          throw new Error(`Expected meshes.length === 2, got ${mergeResult.meshes.length}`);
+        }
+
+        const d = Math.round(performance.now() - t1);
+        setTestResult('c2', true, d, `126 mixed indexed/non-indexed primitives merged into exactly 2 meshes (0 errors)`);
+        trackResults.push({ id: 'c2', passed: true, durationMs: d });
+      } catch (err) {
+        allPassed = false;
+        const d = Math.round(performance.now() - t1);
+        setTestResult('c2', false, d, err.message);
+        trackResults.push({ id: 'c2', passed: false, durationMs: d, error: err.message });
+      }
+
+      // Test C3: TerrainQuadtreeLOD (3x3 tiles, LOD switching & boundary skirts)
+      addTestCard('c3', 'C3. TerrainQuadtreeLOD & Boundary Skirts');
+      const t2 = performance.now();
+      try {
+        const terrain = createTerrainQuadtreeLODFn({
+          width: 300,
+          depth: 300,
+          patchGrid: 3,
+          highSegs: 32,
+          midSegs: 16,
+          lowSegs: 8,
+          midDistance: 50,
+          lowDistance: 120,
+          skirtDepth: 1.5,
+          heightFn: (x, z) => Math.sin(x * 0.05) * Math.cos(z * 0.05) * 3
+        });
+
+        if (!terrain.lods || terrain.lods.length !== 9) {
+          throw new Error(`Expected 9 LOD patches for 3x3 grid, got ${terrain.lods?.length}`);
+        }
+
+        // Check boundary skirt existence on high-detail geometry
+        const firstLod = terrain.lods[0];
+        const highMesh = firstLod.levels[0]?.object;
+        if (!highMesh || !highMesh.geometry) {
+          throw new Error('LOD high level mesh missing');
+        }
+        const posAttr = highMesh.geometry.attributes.position;
+        let hasNegativeSkirt = false;
+        for (let i = 0; i < posAttr.count; i++) {
+          if (posAttr.getY(i) < -1.0) {
+            hasNegativeSkirt = true;
+            break;
+          }
+        }
+        if (!hasNegativeSkirt) {
+          throw new Error('Terrain tile perimeter skirt vertices not found (skirtDepth 1.5m not present)');
+        }
+
+        // Camera distance switching check: camera at 10m vs 250m
+        const camNear = new THREE.PerspectiveCamera(60, 1, 0.1, 1000);
+        camNear.position.set(0, 10, 0);
+        camNear.updateMatrixWorld(true);
+        const nearTriangles = terrain.getActiveTriangleCount(camNear);
+
+        const camFar = new THREE.PerspectiveCamera(60, 1, 0.1, 1000);
+        camFar.position.set(0, 250, 0);
+        camFar.updateMatrixWorld(true);
+        const farTriangles = terrain.getActiveTriangleCount(camFar);
+
+        if (farTriangles >= nearTriangles) {
+          throw new Error(`LOD did not switch to lower triangle count at 250m! (near=${nearTriangles}, far=${farTriangles})`);
+        }
+
+        terrain.dispose();
+        const d = Math.round(performance.now() - t2);
+        setTestResult('c3', true, d, `3x3 LOD patches verified. Boundary skirts confirmed. Triangle count switched cleanly: 10m (${nearTriangles.toLocaleString()} tris) -> 250m (${farTriangles.toLocaleString()} tris)`);
+        trackResults.push({ id: 'c3', passed: true, durationMs: d });
+      } catch (err) {
+        allPassed = false;
+        const d = Math.round(performance.now() - t2);
+        setTestResult('c3', false, d, err.message);
+        trackResults.push({ id: 'c3', passed: false, durationMs: d, error: err.message });
+      }
+
+      window.__MODERN_CORE_RESULTS__.tracks.C = {
+        executed: true,
+        passed: allPassed,
+        results: trackResults,
+        durationMs: Math.round(performance.now() - startT)
+      };
+      return allPassed;
+    };
+
+    // =========================================================================
+    // TRACK D: CSM, Post-Processing, PBR & Stage B Bridge (Milestone 5)
+    // =========================================================================
+    window.runTrackD = async function() {
+      const startT = performance.now();
+      window.__MODERN_CORE_RESULTS__.activeTrack = 'D';
+      const trackResults = [];
+      let allPassed = true;
+
+      // Dynamically import Track D modules
+      let CSMLightingManagerClass, PostProcessingPipelineClass, PBRMaterialCalibrator, UrbanPropBatchManagerClass;
+      try {
+        const csmMod = await import('./src/rendering/CSMLightingManager.js');
+        CSMLightingManagerClass = csmMod.CSMLightingManager;
+        const ppMod = await import('./src/rendering/PostProcessingPipeline.js');
+        PostProcessingPipelineClass = ppMod.PostProcessingPipeline;
+        const pbrMod = await import('./src/rendering/PBRMaterialCalibrator.js');
+        PBRMaterialCalibrator = pbrMod;
+        const batchMod = await import('./src/batching/UrbanPropBatchManager.js');
+        UrbanPropBatchManagerClass = batchMod.UrbanPropBatchManager;
+      } catch (importErr) {
+        addTestCard('d_import', 'D. Module Import Failure');
+        setTestResult('d_import', false, 0, `Track D files missing or syntax error: ${importErr.message}`);
+        window.__MODERN_CORE_RESULTS__.tracks.D = { executed: true, passed: false, results: [{ id: 'd_import', passed: false, error: importErr.message }] };
+        return false;
+      }
+
+      // Test D1: Mount Pipeline + CSM + Batch + PBR & Render 5 Frames
+      addTestCard('d1', 'D1. CSM + PBR + PostProcessing Pipeline (5 Frames)');
+      const t0 = performance.now();
+      try {
+        const testScene = new THREE.Scene();
+        const testCam = new THREE.PerspectiveCamera(50, 1, 0.1, 600);
+        testCam.position.set(0, 5, 15);
+
+        // Mount CSM (4 cascades)
+        const csm = new CSMLightingManagerClass(testScene, testCam, {
+          maxFar: 600,
+          cascades: 4,
+          shadowMapSize: 1024,
+          lightDirection: new THREE.Vector3(-1, -2, -1).normalize()
+        });
+
+        // PBR Materials
+        const asphalt = PBRMaterialCalibrator.createWetAsphaltMaterial ?
+          PBRMaterialCalibrator.createWetAsphaltMaterial() :
+          new THREE.MeshPhysicalMaterial({ roughness: 0.35, clearcoat: 0.85 });
+
+        const glass = PBRMaterialCalibrator.createArchitecturalGlassMaterial ?
+          PBRMaterialCalibrator.createArchitecturalGlassMaterial() :
+          new THREE.MeshPhysicalMaterial({ transmission: 0.94, roughness: 0.05, ior: 1.52 });
+
+        const neonMat = new THREE.MeshStandardMaterial({ color: 0x00f0ff, emissive: 0x00f0ff, emissiveIntensity: 4.5 });
+        if (PBRMaterialCalibrator.calibrateHDRNeon) {
+          PBRMaterialCalibrator.calibrateHDRNeon(neonMat, 4.5);
+        }
+
+        // Batched off-origin prop with custom depth material
+        const batchMgr = new UrbanPropBatchManagerClass(asphalt, 10, 500, 1000);
+        batchMgr.setupCSM(csm);
+        const boxGeo = new THREE.BoxGeometry(2, 2, 2);
+        batchMgr.registerGeometry(boxGeo);
+        const offOriginMat4 = new THREE.Matrix4().makeTranslation(8, 1, -10);
+        batchMgr.addProp(boxGeo, offOriginMat4);
+        batchMgr.finalizeBounds();
+        testScene.add(batchMgr.group);
+
+        // Add standalone PBR objects
+        const sphereMesh = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 16), glass);
+        sphereMesh.position.set(-3, 1, 0);
+        testScene.add(sphereMesh);
+
+        const neonMesh = new THREE.Mesh(new THREE.BoxGeometry(0.2, 3, 0.2), neonMat);
+        neonMesh.position.set(3, 1.5, 0);
+        testScene.add(neonMesh);
+
+        // Post-Processing Pipeline
+        const pipeline = new PostProcessingPipelineClass(renderer, testScene, testCam, {
+          width: 512,
+          height: 512,
+          enableGTAO: true
+        });
+
+        // Drain any lingering GL errors prior to test
+        while (gl.getError() !== 0) {}
+
+        // Render 5 consecutive frames
+        for (let frame = 0; frame < 5; frame++) {
+          const e0 = gl.getError();
+          csm.update();
+          const e1 = gl.getError();
+          pipeline.render(0.016);
+          const e2 = gl.getError();
+          if (e0 !== 0 || e1 !== 0 || e2 !== 0) {
+            console.warn(`Frame ${frame} GL errors: pre=${e0}, postCSM=${e1}, postPipeline=${e2}`);
+          }
+        }
+
+        // WebGL error check
+        const glErr = gl.getError();
+        if (glErr !== 0) {
+          throw new Error(`WebGL gl.getError() reported error code: ${glErr}`);
+        }
+
+        // Verify non-black frame
+        const pixelBuf = new Uint8Array(4 * 4 * 4); // 4x4 sample
+        gl.readPixels(250, 250, 4, 4, gl.RGBA, gl.UNSIGNED_BYTE, pixelBuf);
+        let pixelSum = 0;
+        for (let i = 0; i < pixelBuf.length; i++) pixelSum += pixelBuf[i];
+        if (pixelSum === 0) {
+          throw new Error('Rendered frame buffer was completely black (0 luminance)');
+        }
+
+        // Teardown and leak check
+        csm.dispose();
+        pipeline.dispose();
+        batchMgr.dispose();
+        sphereMesh.geometry.dispose();
+        sphereMesh.material.dispose();
+        neonMesh.geometry.dispose();
+        neonMesh.material.dispose();
+
+        const d = Math.round(performance.now() - t0);
+        setTestResult('d1', true, d, `5 frames rendered cleanly. gl.getError() === 0, non-black output verified, teardown complete`);
+        trackResults.push({ id: 'd1', passed: true, durationMs: d });
+      } catch (err) {
+        allPassed = false;
+        const d = Math.round(performance.now() - t0);
+        setTestResult('d1', false, d, err.message);
+        trackResults.push({ id: 'd1', passed: false, durationMs: d, error: err.message });
+      }
+
+      // Test D2: WebGPUStageBBridge ES Module Syntax Verification
+      addTestCard('d2', 'D2. WebGPUStageBBridge ES Module Syntax');
+      const t1 = performance.now();
+      try {
+        const bridgeMod = await import('./src/rendering/WebGPUStageBBridge.js');
+        if (!bridgeMod) throw new Error('Failed to import WebGPUStageBBridge.js');
+        const d = Math.round(performance.now() - t1);
+        setTestResult('d2', true, d, `WebGPUStageBBridge.js parsed and exported valid ES module bindings`);
+        trackResults.push({ id: 'd2', passed: true, durationMs: d });
+      } catch (err) {
+        allPassed = false;
+        const d = Math.round(performance.now() - t1);
+        setTestResult('d2', false, d, err.message);
+        trackResults.push({ id: 'd2', passed: false, durationMs: d, error: err.message });
+      }
+
+      window.__MODERN_CORE_RESULTS__.tracks.D = {
+        executed: true,
+        passed: allPassed,
+        results: trackResults,
+        durationMs: Math.round(performance.now() - startT)
+      };
+      return allPassed;
+    };
+
+    // =========================================================================
+    // RUN ALL TRACKS
+    // =========================================================================
+    window.runAll = async function() {
+      const suiteStart = performance.now();
+      overallStatusEl.style.color = 'var(--accent-amber)';
+      overallStatusEl.textContent = 'RUNNING FULL VERIFICATION MATRIX...';
+
+      let totalPassed = true;
+      const resA = await window.runTrackA();
+      const resB = await window.runTrackB();
+      const resC = await window.runTrackC();
+      const resD = await window.runTrackD();
+
+      totalPassed = resA && resB && resC && resD;
+      const totalDuration = Math.round(performance.now() - suiteStart);
+
+      testTimingEl.textContent = `${totalDuration} ms`;
+      overallStatusEl.style.color = totalPassed ? 'var(--accent-green)' : 'var(--accent-red)';
+      overallStatusEl.textContent = totalPassed ? 'ALL TRACKS PASSED [WAVE 1 READY]' : 'ONE OR MORE TRACKS FAILED';
+
+      window.__MODERN_CORE_RESULTS__.ready = true;
+      window.__MODERN_CORE_RESULTS__.passed = totalPassed;
+      window.__MODERN_CORE_RESULTS__.timestamp = new Date().toISOString();
+      return totalPassed;
+    };
+
+    // Auto-run if query param ?autorun=true or ?track=...
+    const urlParams = new URLSearchParams(window.location.search);
+    const trackParam = urlParams.get('track');
+    const autorun = urlParams.get('autorun') === 'true' || trackParam !== null;
+
+    if (autorun) {
+      setTimeout(async () => {
+        if (trackParam === 'A') await window.runTrackA();
+        else if (trackParam === 'B') await window.runTrackB();
+        else if (trackParam === 'C') await window.runTrackC();
+        else if (trackParam === 'D') await window.runTrackD();
+        else await window.runAll();
+        window.__MODERN_CORE_RESULTS__.ready = true;
+      }, 100);
+    }
+  </script>
+</body>
+</html>

@@ -1,0 +1,581 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Cyberpunk Megapolis — Milestone 1 Loader Verification Suite</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <style>
+    :root {
+      --bg-color: #07090e;
+      --card-bg: rgba(14, 18, 28, 0.85);
+      --border-color: rgba(64, 140, 255, 0.25);
+      --text-main: #e2e8f0;
+      --text-dim: #94a3b8;
+      --accent-cyan: #00f0ff;
+      --accent-magenta: #ff007f;
+      --accent-green: #00ff88;
+      --accent-red: #ff3366;
+      --accent-amber: #ffaa00;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body, html {
+      width: 100%;
+      height: 100%;
+      background: var(--bg-color);
+      color: var(--text-main);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", monospace;
+      overflow: hidden;
+    }
+
+    #viewport-container {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      z-index: 1;
+    }
+
+    #hud-overlay {
+      position: absolute;
+      top: 16px;
+      left: 16px;
+      width: 440px;
+      max-height: calc(100vh - 32px);
+      background: var(--card-bg);
+      border: 1px solid var(--border-color);
+      border-radius: 8px;
+      box-shadow: 0 8px 32px rgba(0, 0, 0, 0.6);
+      backdrop-filter: blur(12px);
+      z-index: 10;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .hud-header {
+      padding: 16px;
+      border-bottom: 1px solid var(--border-color);
+      background: linear-gradient(90deg, rgba(0, 240, 255, 0.08), transparent);
+    }
+
+    .hud-title {
+      font-size: 15px;
+      font-weight: 700;
+      letter-spacing: 1px;
+      text-transform: uppercase;
+      color: var(--accent-cyan);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .hud-subtitle {
+      font-size: 11px;
+      color: var(--text-dim);
+      margin-top: 4px;
+    }
+
+    .hud-stats-bar {
+      display: flex;
+      justify-content: space-between;
+      padding: 10px 16px;
+      background: rgba(0, 0, 0, 0.3);
+      font-size: 11px;
+      border-bottom: 1px solid var(--border-color);
+    }
+
+    .stat-pill {
+      display: flex;
+      gap: 6px;
+    }
+
+    .stat-pill span:first-child { color: var(--text-dim); }
+    .stat-pill span:last-child { color: var(--accent-cyan); font-weight: 600; }
+
+    #test-results-list {
+      padding: 12px 16px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      flex: 1;
+    }
+
+    .test-card {
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 6px;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .test-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .test-name {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-main);
+    }
+
+    .badge {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 6px;
+      border-radius: 3px;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+
+    .badge-pending { background: rgba(255, 170, 0, 0.2); color: var(--accent-amber); border: 1px solid var(--accent-amber); }
+    .badge-pass { background: rgba(0, 255, 136, 0.2); color: var(--accent-green); border: 1px solid var(--accent-green); }
+    .badge-fail { background: rgba(255, 51, 102, 0.2); color: var(--accent-red); border: 1px solid var(--accent-red); }
+
+    .test-detail {
+      font-size: 11px;
+      color: var(--text-dim);
+      font-family: monospace;
+      word-break: break-all;
+    }
+
+    .hud-footer {
+      padding: 12px 16px;
+      border-top: 1px solid var(--border-color);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: rgba(0, 0, 0, 0.3);
+    }
+
+    #overall-status {
+      font-size: 12px;
+      font-weight: 700;
+    }
+
+    #viewport-info {
+      position: absolute;
+      bottom: 16px;
+      right: 16px;
+      background: var(--card-bg);
+      border: 1px solid var(--border-color);
+      padding: 8px 14px;
+      border-radius: 6px;
+      font-size: 11px;
+      color: var(--text-dim);
+      z-index: 10;
+      pointer-events: none;
+    }
+  </style>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "./vendor/three/three.module.js",
+      "three/addons/": "./vendor/addons/",
+      "three/tsl": "./vendor/three/three.tsl.js",
+      "three/webgpu": "./vendor/three/three.webgpu.js"
+    }
+  }
+  </script>
+</head>
+<body>
+
+  <div id="viewport-container"></div>
+
+  <div id="hud-overlay">
+    <div class="hud-header">
+      <div class="hud-title">
+        <span style="display:inline-block; width:8px; height:8px; background:var(--accent-cyan); border-radius:50%; box-shadow:0 0 8px var(--accent-cyan)"></span>
+        Loader Verification Suite
+      </div>
+      <div class="hud-subtitle">Phase 1 Modernization • Three.js r173+ Integration</div>
+    </div>
+
+    <div class="hud-stats-bar">
+      <div class="stat-pill"><span>REVISION:</span><span id="stat-rev">...</span></div>
+      <div class="stat-pill"><span>WEBGL2:</span><span id="stat-gl2">...</span></div>
+      <div class="stat-pill"><span>FPS:</span><span id="stat-fps">60</span></div>
+    </div>
+
+    <div id="test-results-list">
+      <!-- Injected test items -->
+    </div>
+
+    <div class="hud-footer">
+      <div id="overall-status" style="color:var(--accent-amber)">RUNNING TEST MATRIX...</div>
+      <div id="test-timing" style="font-size:11px; color:var(--text-dim)">0 ms</div>
+    </div>
+  </div>
+
+  <div id="viewport-info">3D Stage • Car.glb Draco Mesh • Cyberpunk Studio Lighting</div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+    import { getSharedDRACOLoader, disposeSharedDRACOLoader } from './src/loaders/DRACOLoaderSingleton.js';
+    import { getSharedKTX2Loader, disposeSharedKTX2Loader } from './src/loaders/KTX2LoaderSingleton.js';
+    import { AssetManager } from './src/loaders/AssetManager.js';
+
+    // Global test results accumulator for headless verification
+    window.__LOADER_TEST_RESULTS__ = {
+      ready: false,
+      passed: false,
+      timestamp: null,
+      threeRevision: THREE.REVISION,
+      webgl2: false,
+      gpu: {},
+      results: [],
+      summary: { total: 0, passed: 0, failed: 0, durationMs: 0 }
+    };
+
+    const container = document.getElementById('viewport-container');
+    const resultsList = document.getElementById('test-results-list');
+    const overallStatusEl = document.getElementById('overall-status');
+    const testTimingEl = document.getElementById('test-timing');
+    const statRevEl = document.getElementById('stat-rev');
+    const statGl2El = document.getElementById('stat-gl2');
+    const statFpsEl = document.getElementById('stat-fps');
+
+    statRevEl.textContent = `r${THREE.REVISION}`;
+
+    // 1. Setup Three.js WebGL2 Viewport
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x07090e);
+    scene.fog = new THREE.Fog(0x07090e, 10, 40);
+
+    const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 100);
+    camera.position.set(0, 2.5, 6.5);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.1;
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    container.appendChild(renderer.domElement);
+
+    const isWebGL2 = renderer.capabilities.isWebGL2;
+    statGl2El.textContent = isWebGL2 ? 'YES' : 'NO';
+    window.__LOADER_TEST_RESULTS__.webgl2 = isWebGL2;
+
+    // Lighting
+    const hemiLight = new THREE.HemisphereLight(0x1a2634, 0x05070a, 0.8);
+    scene.add(hemiLight);
+
+    const dirLight = new THREE.DirectionalLight(0xffffff, 2.0);
+    dirLight.position.set(4, 8, 4);
+    scene.add(dirLight);
+
+    const cyanRim = new THREE.PointLight(0x00f0ff, 4.0, 15);
+    cyanRim.position.set(-4, 2, -3);
+    scene.add(cyanRim);
+
+    const pinkRim = new THREE.PointLight(0xff007f, 4.0, 15);
+    pinkRim.position.set(4, 2, -3);
+    scene.add(pinkRim);
+
+    // Grid Floor
+    const gridHelper = new THREE.GridHelper(30, 30, 0x00f0ff, 0x1e293b);
+    gridHelper.position.y = -0.01;
+    scene.add(gridHelper);
+
+    // Model group for rotation
+    const stageGroup = new THREE.Group();
+    scene.add(stageGroup);
+
+    // Floating billboard for texture verification
+    const quadGeo = new THREE.PlaneGeometry(1.4, 1.4);
+    const quadMat = new THREE.MeshStandardMaterial({
+      color: 0xcccccc,
+      roughness: 0.3,
+      metalness: 0.1,
+      side: THREE.DoubleSide
+    });
+    const textureQuad = new THREE.Mesh(quadGeo, quadMat);
+    textureQuad.position.set(2.8, 1.2, 0);
+    textureQuad.rotation.y = -0.4;
+    scene.add(textureQuad);
+
+    // Handle Window Resizing
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    // Animation Loop
+    let lastTime = performance.now();
+    let frameCount = 0;
+    function animate(now) {
+      requestAnimationFrame(animate);
+      stageGroup.rotation.y += 0.008;
+
+      frameCount++;
+      if (now - lastTime >= 1000) {
+        statFpsEl.textContent = Math.round((frameCount * 1000) / (now - lastTime));
+        frameCount = 0;
+        lastTime = now;
+      }
+
+      renderer.render(scene, camera);
+    }
+    requestAnimationFrame(animate);
+
+    // UI Helper for rendering test cards
+    function renderTestCard(id, name) {
+      const card = document.createElement('div');
+      card.className = 'test-card';
+      card.id = `card-${id}`;
+      card.innerHTML = `
+        <div class="test-header">
+          <span class="test-name">${name}</span>
+          <span class="badge badge-pending" id="badge-${id}">RUNNING</span>
+        </div>
+        <div class="test-detail" id="detail-${id}">Executing test logic...</div>
+      `;
+      resultsList.appendChild(card);
+    }
+
+    function updateTestCard(id, passed, durationMs, detail) {
+      const badge = document.getElementById(`badge-${id}`);
+      const detailEl = document.getElementById(`detail-${id}`);
+      if (badge && detailEl) {
+        badge.className = `badge ${passed ? 'badge-pass' : 'badge-fail'}`;
+        badge.textContent = passed ? `PASS (${durationMs}ms)` : 'FAIL';
+        detailEl.textContent = detail;
+        if (!passed) detailEl.style.color = 'var(--accent-red)';
+      }
+    }
+
+    // TEST MATRIX EXECUTION
+    async function runTestMatrix() {
+      const suiteStart = performance.now();
+      const tests = [
+        {
+          id: 'webgl2',
+          name: '1. WebGL 2 Context & Capabilities',
+          run: async () => {
+            const gl = renderer.getContext();
+            const debugInfo = gl.getExtension('WEBGL_debug_renderer_info');
+            const unmaskedRenderer = debugInfo ? gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL) : 'Unknown';
+            const unmaskedVendor = debugInfo ? gl.getParameter(debugInfo.UNMASKED_VENDOR_WEBGL) : 'Unknown';
+
+            const extS3TC = !!gl.getExtension('WEBGL_compressed_texture_s3tc');
+            const extBPTC = !!gl.getExtension('EXT_texture_compression_bptc');
+            const extASTC = !!gl.getExtension('WEBGL_compressed_texture_astc');
+            const extETC = !!gl.getExtension('WEBGL_compressed_texture_etc');
+
+            const formats = [];
+            if (extS3TC) formats.push('S3TC/DXT');
+            if (extBPTC) formats.push('BPTC/BC7');
+            if (extASTC) formats.push('ASTC');
+            if (extETC) formats.push('ETC2');
+
+            window.__LOADER_TEST_RESULTS__.gpu = {
+              renderer: unmaskedRenderer,
+              vendor: unmaskedVendor,
+              compressedFormats: formats
+            };
+
+            if (!isWebGL2) {
+              throw new Error('WebGL 2 context unavailable in this environment');
+            }
+
+            return `Renderer: ${unmaskedRenderer.substring(0, 32)}... | Formats: [${formats.join(', ')}]`;
+          }
+        },
+        {
+          id: 'meshopt',
+          name: '2. MeshoptDecoder Initialization',
+          run: async () => {
+            if (typeof MeshoptDecoder === 'undefined') {
+              throw new Error('MeshoptDecoder export is undefined');
+            }
+            if (!MeshoptDecoder.supported) {
+              throw new Error('MeshoptDecoder reports supported === false');
+            }
+            if (MeshoptDecoder.ready) {
+              await MeshoptDecoder.ready;
+            }
+            const isSimd = MeshoptDecoder.useSimd !== undefined ? MeshoptDecoder.useSimd : 'auto';
+            return `WASM decoder compiled & ready (SIMD: ${isSimd})`;
+          }
+        },
+        {
+          id: 'draco',
+          name: '3. DRACOLoader glb/Car.glb Decompression',
+          run: async () => {
+            const dracoLoader = getSharedDRACOLoader();
+            if (!dracoLoader) {
+              throw new Error('getSharedDRACOLoader returned null');
+            }
+            if (dracoLoader.workerLimit > 4) {
+              throw new Error(`workerLimit exceeds 4 (got ${dracoLoader.workerLimit})`);
+            }
+
+            // Load Car.glb which strictly requires KHR_draco_mesh_compression
+            const gltf = await AssetManager.loadGLTF('./glb/Car.glb', renderer);
+            if (!gltf || !gltf.scene) {
+              throw new Error('Failed to load glb/Car.glb');
+            }
+
+            let meshCount = 0;
+            let totalVerts = 0;
+            gltf.scene.traverse(node => {
+              if (node.isMesh && node.geometry) {
+                meshCount++;
+                const pos = node.geometry.attributes.position;
+                if (!pos || pos.count === 0) {
+                  throw new Error(`Mesh ${node.name || meshCount} has empty position attribute`);
+                }
+                totalVerts += pos.count;
+              }
+            });
+
+            if (meshCount === 0) {
+              throw new Error('glb/Car.glb contained zero meshes');
+            }
+
+            // Position and add Car to 3D stage
+            gltf.scene.scale.set(0.8, 0.8, 0.8);
+            gltf.scene.position.set(-0.8, 0, 0);
+            stageGroup.add(gltf.scene);
+
+            return `Decoded ${meshCount} meshes (${totalVerts.toLocaleString()} vertices) with shared DRACO worker pool`;
+          }
+        },
+        {
+          id: 'ktx2',
+          name: '4. KTX2Loader Transcoder Detection',
+          run: async () => {
+            const ktx2Loader = getSharedKTX2Loader(renderer);
+            if (!ktx2Loader) {
+              throw new Error('getSharedKTX2Loader returned null');
+            }
+            if (ktx2Loader.transcoderPath !== './vendor/basis/') {
+              throw new Error(`Unexpected transcoderPath: ${ktx2Loader.transcoderPath}`);
+            }
+            return `Transcoder configured at ./vendor/basis/ with active GPU format profiles`;
+          }
+        },
+        {
+          id: 'asset_texture',
+          name: '5. AssetManager Texture Pipeline & Fallback',
+          run: async () => {
+            // Test automatic fallback: request .webp/.png texture.
+            // AssetManager checks .ktx2 candidate, handles 404 transparently, and returns source texture.
+            const tex = await AssetManager.loadCompressedTexture(renderer, './textures/city/road_asphalt.webp', {
+              colorSpace: THREE.SRGBColorSpace,
+              wrapS: THREE.RepeatWrapping,
+              wrapT: THREE.RepeatWrapping
+            });
+
+            if (!tex || !tex.image) {
+              throw new Error('Loaded texture has no valid image source');
+            }
+
+            // Assign to floating test quad
+            quadMat.map = tex;
+            quadMat.needsUpdate = true;
+
+            const w = tex.image.width || 'n/a';
+            const h = tex.image.height || 'n/a';
+            return `Source texture loaded (${w}x${h}) via fallback pipeline with SRGBColorSpace`;
+          }
+        },
+        {
+          id: 'orm',
+          name: '6. AssetManager applyORMMap Integration',
+          run: async () => {
+            const testMat = new THREE.MeshStandardMaterial();
+            const width = 4;
+            const height = 4;
+            const size = width * height * 4;
+            const data = new Uint8Array(size);
+            for (let i = 0; i < size; i += 4) {
+              data[i] = 255;     // R: Occlusion
+              data[i + 1] = 128; // G: Roughness (0.5)
+              data[i + 2] = 64;  // B: Metalness (0.25)
+              data[i + 3] = 255; // A: Unused
+            }
+            const ormTex = new THREE.DataTexture(data, width, height, THREE.RGBAFormat);
+            ormTex.needsUpdate = true;
+
+            AssetManager.applyORMMap(testMat, ormTex, { aoMapIntensity: 1.0 });
+
+            if (testMat.aoMap !== ormTex) throw new Error('aoMap was not assigned');
+            if (testMat.roughnessMap !== ormTex) throw new Error('roughnessMap was not assigned');
+            if (testMat.metalnessMap !== ormTex) throw new Error('metalnessMap was not assigned');
+            if (testMat.roughness !== 1.0) throw new Error(`roughness should be 1.0, got ${testMat.roughness}`);
+            if (testMat.metalness !== 1.0) throw new Error(`metalness should be 1.0, got ${testMat.metalness}`);
+            if (ormTex.colorSpace !== THREE.NoColorSpace) throw new Error('ormTex must have NoColorSpace (linear)');
+
+            return 'Correctly wired R(AO)/G(Roughness)/B(Metalness) with linear colorSpace';
+          }
+        }
+      ];
+
+      window.__LOADER_TEST_RESULTS__.summary.total = tests.length;
+      let allPassed = true;
+
+      for (const t of tests) {
+        renderTestCard(t.id, t.name);
+        const tStart = performance.now();
+        try {
+          const detail = await t.run();
+          const duration = Math.round(performance.now() - tStart);
+          updateTestCard(t.id, true, duration, detail);
+          window.__LOADER_TEST_RESULTS__.results.push({
+            name: t.name,
+            passed: true,
+            durationMs: duration,
+            details: detail
+          });
+          window.__LOADER_TEST_RESULTS__.summary.passed++;
+        } catch (err) {
+          allPassed = false;
+          const duration = Math.round(performance.now() - tStart);
+          const errMsg = err.message || String(err);
+          updateTestCard(t.id, false, duration, errMsg);
+          window.__LOADER_TEST_RESULTS__.results.push({
+            name: t.name,
+            passed: false,
+            durationMs: duration,
+            details: errMsg
+          });
+          window.__LOADER_TEST_RESULTS__.summary.failed++;
+          console.error(`[Test Failed] ${t.name}:`, err);
+        }
+      }
+
+      const totalDuration = Math.round(performance.now() - suiteStart);
+      window.__LOADER_TEST_RESULTS__.summary.durationMs = totalDuration;
+      window.__LOADER_TEST_RESULTS__.passed = allPassed;
+      window.__LOADER_TEST_RESULTS__.ready = true;
+      window.__LOADER_TEST_RESULTS__.timestamp = new Date().toISOString();
+
+      testTimingEl.textContent = `${totalDuration} ms`;
+      if (allPassed) {
+        overallStatusEl.textContent = 'ALL TESTS PASSED';
+        overallStatusEl.style.color = 'var(--accent-green)';
+      } else {
+        overallStatusEl.textContent = 'TEST FAILURES DETECTED';
+        overallStatusEl.style.color = 'var(--accent-red)';
+      }
+    }
+
+    // Run tests once DOM is fully mounted
+    window.addEventListener('DOMContentLoaded', () => {
+      // Small tick to ensure canvas layout and WebGL context are initialized
+      setTimeout(runTestMatrix, 50);
+    });
+  </script>
+</body>
+</html>

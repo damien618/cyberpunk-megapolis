@@ -1,0 +1,5 @@
+_test/
+.venv/
+_chtmp*/
+scratch/
+.DS_Store

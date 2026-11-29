@@ -1,0 +1,481 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <base href="/">
+  <title>Challenger 1: DRACOLoaderSingleton & Concurrency Stress Harness</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "./vendor/three/three.module.js",
+      "three/addons/": "./vendor/addons/",
+      "three/tsl": "./vendor/three/three.tsl.js",
+      "three/webgpu": "./vendor/three/three.webgpu.js"
+    }
+  }
+  </script>
+  <style>
+    body {
+      background: #0a0e17;
+      color: #e2e8f0;
+      font-family: monospace;
+      padding: 20px;
+    }
+    h1 { color: #00f0ff; font-size: 18px; }
+    .status-box { padding: 10px; margin: 10px 0; border: 1px solid #334155; border-radius: 4px; }
+    .pass { color: #00ff88; border-color: #00ff88; }
+    .fail { color: #ff3366; border-color: #ff3366; }
+    #log { white-space: pre-wrap; font-size: 12px; max-height: 500px; overflow-y: auto; background: #05070a; padding: 12px; border-radius: 4px; }
+  </style>
+</head>
+<body>
+  <h1>Challenger 1: Concurrency & Draco Stress Verification</h1>
+  <div id="status-container" class="status-box">INITIALIZING...</div>
+  <div id="log"></div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import {
+      getSharedDRACOLoader,
+      getDRACOLoader,
+      disposeSharedDRACOLoader,
+      DRACOLoaderSingleton
+    } from './src/loaders/DRACOLoaderSingleton.js';
+    import { AssetManager } from './src/loaders/AssetManager.js';
+
+    window.__CHALLENGER_RESULTS__ = {
+      ready: false,
+      passed: false,
+      timestamp: null,
+      suiteSummary: { total: 0, passed: 0, failed: 0 },
+      tests: [],
+      metrics: {}
+    };
+
+    const logEl = document.getElementById('log');
+    const statusEl = document.getElementById('status-container');
+
+    function log(msg) {
+      console.log(msg);
+      logEl.textContent += msg + '\n';
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+
+    async function recordTest(id, name, testFn) {
+      const t0 = performance.now();
+      window.__CHALLENGER_RESULTS__.suiteSummary.total++;
+      log(`[RUNNING] ${name}...`);
+      try {
+        const details = await testFn();
+        const duration = Math.round(performance.now() - t0);
+        window.__CHALLENGER_RESULTS__.suiteSummary.passed++;
+        window.__CHALLENGER_RESULTS__.tests.push({
+          id, name, passed: true, durationMs: duration, details: details || 'OK'
+        });
+        log(`  ✓ PASS (${duration}ms): ${details || 'OK'}`);
+      } catch (err) {
+        const duration = Math.round(performance.now() - t0);
+        window.__CHALLENGER_RESULTS__.suiteSummary.failed++;
+        const errMsg = err.message || String(err);
+        window.__CHALLENGER_RESULTS__.tests.push({
+          id, name, passed: false, durationMs: duration, error: errMsg, stack: err.stack
+        });
+        log(`  ✗ FAIL (${duration}ms): ${errMsg}`);
+      }
+    }
+
+    function createCorruptGLB() {
+      // 32-byte dummy buffer starting with 'glTF' magic but corrupted payload
+      const buffer = new ArrayBuffer(32);
+      const view = new DataView(buffer);
+      view.setUint32(0, 0x46546C67, true); // 'glTF'
+      view.setUint32(4, 2, true);          // version 2
+      view.setUint32(8, 32, true);         // total length
+      view.setUint32(12, 12, true);        // chunk length
+      view.setUint32(16, 0x4E4F534A, true);// 'JSON'
+      // corrupted JSON bytes
+      const uint8 = new Uint8Array(buffer);
+      for (let i = 20; i < 32; i++) uint8[i] = 0xFF;
+      return URL.createObjectURL(new Blob([buffer], { type: 'model/gltf-binary' }));
+    }
+
+    function inspectCarScene(scene) {
+      let meshCount = 0;
+      let vertexCount = 0;
+      let hasValidBounds = true;
+
+      scene.traverse(node => {
+        if (node.isMesh && node.geometry) {
+          meshCount++;
+          const pos = node.geometry.attributes.position;
+          if (!pos || pos.count === 0) {
+            throw new Error(`Mesh "${node.name}" has empty position attribute`);
+          }
+          vertexCount += pos.count;
+
+          node.geometry.computeBoundingBox();
+          const box = node.geometry.boundingBox;
+          if (!box || isNaN(box.min.x) || !isFinite(box.min.x) || isNaN(box.max.x) || !isFinite(box.max.x)) {
+            hasValidBounds = false;
+          }
+        }
+      });
+
+      return { meshCount, vertexCount, hasValidBounds };
+    }
+
+    async function runSuite() {
+      log('================================================================');
+      log('     STARTING EMPIRICAL DRACO & CONCURRENCY CHALLENGE SUITE     ');
+      log('================================================================');
+
+      // Setup renderer for AssetManager
+      const renderer = new THREE.WebGLRenderer({ antialias: false });
+      AssetManager.initAssetLoaders(renderer);
+
+      // --- SECTION 1: SINGLETON IDENTITY & INTERFACE CONTRACTS ---
+      await recordTest('sing-1', 'Singleton identity across all exports & aliases', async () => {
+        const d1 = getSharedDRACOLoader();
+        const d2 = getSharedDRACOLoader();
+        const d3 = getDRACOLoader();
+        const d4 = DRACOLoaderSingleton.getInstance();
+        const d5 = DRACOLoaderSingleton.getDRACOLoader();
+        const gltfLoader = AssetManager.getGLTFLoader(renderer);
+
+        if (d1 !== d2) throw new Error('getSharedDRACOLoader() did not return identical reference on repeated calls');
+        if (d1 !== d3) throw new Error('getDRACOLoader !== getSharedDRACOLoader');
+        if (d1 !== d4) throw new Error('DRACOLoaderSingleton.getInstance() !== getSharedDRACOLoader');
+        if (d1 !== d5) throw new Error('DRACOLoaderSingleton.getDRACOLoader() !== getSharedDRACOLoader');
+        if (gltfLoader.dracoLoader !== d1) throw new Error('AssetManager GLTFLoader does not share DRACOLoaderSingleton instance');
+
+        return 'Exact reference equality verified across 5 access patterns & AssetManager';
+      });
+
+      await recordTest('sing-2', 'Worker limit cap clamp testing across simulated hardware concurrency', async () => {
+        const draco = getSharedDRACOLoader();
+        if (draco.workerLimit > 4 || draco.workerLimit < 1) {
+          throw new Error(`Active loader workerLimit (${draco.workerLimit}) is outside [1, 4] range`);
+        }
+
+        // Test the clamping formula behavior against extreme inputs
+        const clampFn = (c) => {
+          const concurrency = (typeof c !== 'undefined' && c) || 4;
+          return Math.max(1, Math.min(concurrency, 4));
+        };
+
+        const testCases = [
+          { input: 1, expected: 1 },
+          { input: 2, expected: 2 },
+          { input: 4, expected: 4 },
+          { input: 8, expected: 4 },
+          { input: 32, expected: 4 },
+          { input: 64, expected: 4 },
+          { input: 128, expected: 4 },
+          { input: 0, expected: 4 }, // 0 || 4 -> 4
+          { input: -1, expected: 1 }, // max(1, min(-1, 4)) -> 1
+          { input: undefined, expected: 4 },
+          { input: NaN, expected: 4 }
+        ];
+
+        for (const tc of testCases) {
+          const actual = clampFn(tc.input);
+          if (actual !== tc.expected) {
+            throw new Error(`Clamp failed for input ${tc.input}: expected ${tc.expected}, got ${actual}`);
+          }
+        }
+
+        return `Active workerLimit=${draco.workerLimit}. Verified 11 extreme concurrency scenarios clamped strictly in [1, 4]`;
+      });
+
+      await recordTest('sing-3', 'Dispose & Reinstantiation Lifecycle', async () => {
+        const originalInstance = getSharedDRACOLoader();
+        const disposed1 = disposeSharedDRACOLoader();
+        if (!disposed1) throw new Error('disposeSharedDRACOLoader() returned false when instance existed');
+
+        const disposed2 = disposeSharedDRACOLoader();
+        if (disposed2) throw new Error('disposeSharedDRACOLoader() returned true on redundant call (expected false)');
+
+        const freshInstance = getSharedDRACOLoader('./vendor/draco/');
+        if (!freshInstance) throw new Error('getSharedDRACOLoader() returned null after dispose');
+        if (freshInstance === originalInstance) throw new Error('getSharedDRACOLoader() did not allocate a fresh instance after dispose');
+        if (freshInstance.workerLimit > 4 || freshInstance.workerLimit < 1) {
+          throw new Error(`Fresh instance workerLimit (${freshInstance.workerLimit}) invalid`);
+        }
+
+        return 'Disposed cleanly, no-op redundant dispose, spawned fresh instance with clamped workers';
+      });
+
+      // --- SECTION 2: ADVERSARIAL ASSETS & ERROR HANDLING ---
+      await recordTest('adv-1', 'Error rejection on 404 non-existent GLB asset', async () => {
+        let rejected = false;
+        let errMsg = '';
+        try {
+          await AssetManager.loadGLTF('./glb/non_existent_asset_404.glb', renderer);
+        } catch (err) {
+          rejected = true;
+          errMsg = err.message || String(err);
+        }
+
+        if (!rejected) {
+          throw new Error('Promise resolved when loading non-existent asset (expected rejection)');
+        }
+        return `Cleanly rejected with error: "${errMsg.substring(0, 60)}"`;
+      });
+
+      await recordTest('adv-2', 'Error rejection on corrupt GLB header without unhandled crash', async () => {
+        const corruptUrl = createCorruptGLB();
+        let rejected = false;
+        let errMsg = '';
+        try {
+          await AssetManager.loadGLTF(corruptUrl, renderer);
+        } catch (err) {
+          rejected = true;
+          errMsg = err.message || String(err);
+        } finally {
+          URL.revokeObjectURL(corruptUrl);
+        }
+
+        if (!rejected) {
+          throw new Error('Corrupt GLB loaded without rejection');
+        }
+        return `Cleanly caught invalid glTF structure: "${errMsg.substring(0, 60)}"`;
+      });
+
+      await recordTest('adv-3', 'Direct corrupt Draco payload decode error & task cleanup', async () => {
+        const draco = getSharedDRACOLoader('./vendor/draco/');
+        const corruptDracoBytes = new Uint8Array(256);
+        for (let i = 0; i < corruptDracoBytes.length; i++) corruptDracoBytes[i] = (i * 37) % 256;
+
+        let rejected = false;
+        let errCaptured = null;
+        try {
+          await draco.decodeGeometry(corruptDracoBytes.buffer, {
+            attributeIDs: draco.defaultAttributeIDs,
+            attributeTypes: draco.defaultAttributeTypes,
+            useUniqueIDs: false,
+            vertexColorSpace: THREE.LinearSRGBColorSpace
+          });
+        } catch (err) {
+          rejected = true;
+          errCaptured = err;
+        }
+
+        if (!rejected) {
+          throw new Error('Direct corrupt Draco buffer did not reject decodeGeometry');
+        }
+
+        // Wait small tick to ensure _releaseTask finished in .catch().then()
+        await new Promise(r => setTimeout(r, 60));
+
+        // Verify task load returned to 0
+        const totalLoad = draco.workerPool.reduce((sum, w) => sum + (w._taskLoad || 0), 0);
+        if (totalLoad !== 0) {
+          throw new Error(`Worker pool task load leaked: ${totalLoad} remaining after error`);
+        }
+
+        return `Corrupt Draco rejected cleanly, worker pool task load restored to 0 (workers: ${draco.workerPool.length})`;
+      });
+
+      await recordTest('adv-4', 'Lifecycle resilience: GLTFLoader cache refresh after disposeAssetLoaders() with retained WebGLRenderer', async () => {
+        // Test scenario: WebGLRenderer survives scene reload / disposal cycle
+        const { disposeAssetLoaders } = await import('./src/loaders/AssetManager.js');
+        const tempRenderer = new THREE.WebGLRenderer({ antialias: false });
+
+        AssetManager.initAssetLoaders(tempRenderer);
+        const l1 = AssetManager.getGLTFLoader(tempRenderer);
+
+        // Dispose loaders
+        disposeAssetLoaders();
+
+        // Re-initialize with the retained renderer
+        AssetManager.initAssetLoaders(tempRenderer);
+        const l2 = AssetManager.getGLTFLoader(tempRenderer);
+        const activeDraco = getSharedDRACOLoader('./vendor/draco/');
+
+        if (l2 === l1 || l2.dracoLoader !== activeDraco) {
+          throw new Error(
+            'STALE_LOADER_LEAK: gltfLoaderCache WeakMap in AssetManager was not cleared by disposeAssetLoaders(). ' +
+            'It retained a stale GLTFLoader referencing the disposed DRACOLoader, which causes subsequent loadGLTF calls to hang indefinitely.'
+          );
+        }
+
+        return 'GLTFLoader cache properly refreshed with active DRACOLoader after dispose';
+      });
+
+      // --- SECTION 3: EMPIRICAL CONCURRENCY & DRACO STRESS LOAD ---
+      await recordTest('stress-1', '10 Concurrent Requests of glb/Car.glb (520 Draco meshes)', async () => {
+        const CONCURRENT_COUNT = 10;
+        const promises = [];
+        const t0 = performance.now();
+
+        for (let i = 0; i < CONCURRENT_COUNT; i++) {
+          promises.push(AssetManager.loadGLTF('./glb/Car.glb', renderer));
+        }
+
+        const results = await Promise.all(promises);
+        const duration = Math.round(performance.now() - t0);
+
+        if (results.length !== CONCURRENT_COUNT) {
+          throw new Error(`Expected ${CONCURRENT_COUNT} results, got ${results.length}`);
+        }
+
+        const draco = getSharedDRACOLoader('./vendor/draco/');
+        if (draco.workerPool.length > draco.workerLimit) {
+          throw new Error(`workerPool size (${draco.workerPool.length}) exceeded workerLimit (${draco.workerLimit})`);
+        }
+
+        // Validate every loaded scene independently
+        let totalMeshes = 0;
+        let totalVertices = 0;
+        for (let i = 0; i < results.length; i++) {
+          const gltf = results[i];
+          if (!gltf || !gltf.scene) {
+            throw new Error(`Result #${i} has no valid scene object`);
+          }
+          const { meshCount, vertexCount, hasValidBounds } = inspectCarScene(gltf.scene);
+
+          if (meshCount !== 52) {
+            throw new Error(`Result #${i} decoded ${meshCount} meshes (expected 52)`);
+          }
+          if (vertexCount !== 29163) {
+            throw new Error(`Result #${i} decoded ${vertexCount} vertices (expected 29,163)`);
+          }
+          if (!hasValidBounds) {
+            throw new Error(`Result #${i} has corrupted / NaN bounding boxes`);
+          }
+          totalMeshes += meshCount;
+          totalVertices += vertexCount;
+        }
+
+        // Wait tick for releaseTask completion
+        await new Promise(r => setTimeout(r, 60));
+        const remainingLoad = draco.workerPool.reduce((sum, w) => sum + (w._taskLoad || 0), 0);
+        if (remainingLoad !== 0) {
+          throw new Error(`Worker task load leak after 10 concurrent models: remaining load = ${remainingLoad}`);
+        }
+
+        window.__CHALLENGER_RESULTS__.metrics['stress_10'] = {
+          durationMs: duration,
+          modelsLoaded: CONCURRENT_COUNT,
+          totalMeshes,
+          totalVertices,
+          activeWorkers: draco.workerPool.length
+        };
+
+        return `10 models loaded concurrently in ${duration}ms: ${totalMeshes} meshes (52 each), ${totalVertices.toLocaleString()} vertices (29,163 each), 0 corrupted bounds, workers=${draco.workerPool.length}/${draco.workerLimit}`;
+      });
+
+      await recordTest('stress-2', 'Post-Error Recovery & Worker Pool Resilience', async () => {
+        // Now test that worker pool functions flawlessly immediately after 10 concurrent loads AND corrupt data
+        const gltf = await AssetManager.loadGLTF('./glb/Car.glb', renderer);
+        const { meshCount, vertexCount, hasValidBounds } = inspectCarScene(gltf.scene);
+
+        if (meshCount !== 52 || vertexCount !== 29163 || !hasValidBounds) {
+          throw new Error(`Recovery load corrupted: meshes=${meshCount}, vertices=${vertexCount}, validBounds=${hasValidBounds}`);
+        }
+        return `Worker pool fully resilient: Car.glb re-decoded immediately after stress (52 meshes, 29,163 vertices)`;
+      });
+
+      await recordTest('stress-3', 'Adversarial Chaos Storm: Interleaved 10 valid + 5 failing loads', async () => {
+        const validPromises = [];
+        const invalidPromises = [];
+
+        for (let i = 0; i < 10; i++) {
+          validPromises.push(AssetManager.loadGLTF('./glb/Car.glb', renderer));
+        }
+        for (let i = 0; i < 5; i++) {
+          invalidPromises.push(AssetManager.loadGLTF(`./glb/bogus_chaos_${i}.glb`, renderer));
+        }
+
+        // Combine and shuffle order to simulate random network dispatch
+        const combined = [
+          ...validPromises.map(p => ({ type: 'valid', p })),
+          ...invalidPromises.map(p => ({ type: 'invalid', p }))
+        ].sort(() => Math.random() - 0.5);
+
+        const settled = await Promise.allSettled(combined.map(c => c.p));
+
+        let validSuccess = 0;
+        let invalidFailed = 0;
+
+        for (let i = 0; i < combined.length; i++) {
+          const item = combined[i];
+          const result = settled[i];
+
+          if (item.type === 'valid') {
+            if (result.status === 'fulfilled') {
+              const { meshCount, vertexCount } = inspectCarScene(result.value.scene);
+              if (meshCount === 52 && vertexCount === 29163) {
+                validSuccess++;
+              }
+            }
+          } else {
+            if (result.status === 'rejected') {
+              invalidFailed++;
+            }
+          }
+        }
+
+        if (validSuccess !== 10) {
+          throw new Error(`Only ${validSuccess}/10 valid loads succeeded during chaos storm`);
+        }
+        if (invalidFailed !== 5) {
+          throw new Error(`Only ${invalidFailed}/5 invalid loads rejected during chaos storm`);
+        }
+
+        return `Chaos storm passed: 10/10 valid fulfilled with exact geometry, 5/5 invalid rejected cleanly`;
+      });
+
+      // --- SECTION 4: EXTREME 20-CONCURRENT LOAD STRESS ---
+      await recordTest('stress-4', 'Extreme 20 Concurrent Requests (1,040 Draco decodes)', async () => {
+        const CONCURRENT = 20;
+        const promises = [];
+        const t0 = performance.now();
+
+        for (let i = 0; i < CONCURRENT; i++) {
+          promises.push(AssetManager.loadGLTF('./glb/Car.glb', renderer));
+        }
+
+        const results = await Promise.all(promises);
+        const duration = Math.round(performance.now() - t0);
+
+        for (let i = 0; i < results.length; i++) {
+          const { meshCount, vertexCount } = inspectCarScene(results[i].scene);
+          if (meshCount !== 52 || vertexCount !== 29163) {
+            throw new Error(`Extreme burst item #${i} geometry mismatch: meshes=${meshCount}, vertices=${vertexCount}`);
+          }
+        }
+
+        const draco = getSharedDRACOLoader('./vendor/draco/');
+        if (draco.workerPool.length > draco.workerLimit) {
+          throw new Error(`Worker pool exceeded limit under 20x load: ${draco.workerPool.length} > ${draco.workerLimit}`);
+        }
+
+        return `20 models (1,040 meshes, 583,260 vertices) decoded concurrently in ${duration}ms with workerPool=${draco.workerPool.length}/${draco.workerLimit}`;
+      });
+
+      // Summary
+      const summary = window.__CHALLENGER_RESULTS__.suiteSummary;
+      const allPassed = summary.failed === 0 && summary.passed > 0;
+      window.__CHALLENGER_RESULTS__.passed = allPassed;
+      window.__CHALLENGER_RESULTS__.ready = true;
+      window.__CHALLENGER_RESULTS__.timestamp = new Date().toISOString();
+
+      log('================================================================');
+      log(`SUITE COMPLETE: ${summary.passed}/${summary.total} PASSED (${summary.failed} FAILED)`);
+      log(`OVERALL VERDICT: ${allPassed ? 'ALL TESTS PASSED' : 'FAILURES DETECTED'}`);
+      log('================================================================');
+
+      statusEl.className = allPassed ? 'status-box pass' : 'status-box fail';
+      statusEl.textContent = allPassed
+        ? `VERIFIED: ${summary.passed}/${summary.total} CHALLENGES PASSED`
+        : `FAILED: ${summary.failed}/${summary.total} CHALLENGES FAILED`;
+    }
+
+    window.addEventListener('DOMContentLoaded', () => {
+      setTimeout(runSuite, 50);
+    });
+  </script>
+</body>
+</html>

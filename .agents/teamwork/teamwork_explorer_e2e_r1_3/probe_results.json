@@ -1,0 +1,609 @@
+{
+  "city": {
+    "url": "/index.html",
+    "start_clicked": true,
+    "render_info": {
+      "hasCanvas": true,
+      "width": 960,
+      "height": 540,
+      "hasGL": true,
+      "isContextLost": false,
+      "datasetMode": "menu",
+      "datasetEngine": "menu"
+    },
+    "raf_ticks_1s": 2,
+    "console_count": 13,
+    "console_errors": [
+      {
+        "type": "warning",
+        "text": "[.WebGL-0x10c004e9e00]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels"
+      },
+      {
+        "type": "warning",
+        "text": "[.WebGL-0x10c004e9e00]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels"
+      },
+      {
+        "type": "warning",
+        "text": "[.WebGL-0x10c004e9e00]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels"
+      },
+      {
+        "type": "warning",
+        "text": "[.WebGL-0x10c004e9e00]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels (this message will no longer repeat)"
+      },
+      {
+        "type": "warning",
+        "text": "THREE.WebGLRenderer: KHR_parallel_shader_compile extension not supported."
+      }
+    ],
+    "page_errors": [],
+    "req_failures": [
+      {
+        "url": "http://127.0.0.1:50343/glb/cars/sedan.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/glb/cars/suv.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/glb/Car.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/glb/Decals.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/glb/Background.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/glb/Combined_Building.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/glb/Facade_Details.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/glb/Metro.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/glb/Environment.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/glb/man.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/anims/Movement_Walk_Forward.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/anims/Movement_Jump_InPlace_Landing.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/anims/Movement_Run_Forward.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/anims/Movement_Idle.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/anims/Movement_Jump_InPlace_Loop.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/anims/Movement_Jump_fromRun_toRun.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/anims/Movement_Landing_Roll_toRun.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/anims/BarSwing_ForwardAcross_SwingLoop.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/glb/girl.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/anims/Movement_Jump_fromRun_toRun.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/anims/Movement_Run_Forward.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/anims/Movement_Walk_Forward.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/anims/Movement_Jump_InPlace_Loop.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/anims/Movement_Landing_Roll_toRun.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/anims/Movement_Jump_InPlace_Landing.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/anims/BarSwing_ForwardAcross_SwingJump_FallingLoop.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/anims/BarSwing_ForwardAcross_SwingLoop.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/anims/BarSwing_ForwardAcross_SwingJump.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/glb/visitors/ballroom/mixamo-clips.glb",
+        "error": "net::ERR_ABORTED"
+      }
+    ],
+    "http_errors": []
+  },
+  "airport": {
+    "url": "/index.html?map=airport",
+    "start_clicked": true,
+    "render_info": {
+      "hasCanvas": true,
+      "width": 960,
+      "height": 540,
+      "hasGL": true,
+      "isContextLost": false,
+      "datasetMode": "airport",
+      "datasetEngine": "world"
+    },
+    "raf_ticks_1s": 2,
+    "console_count": 0,
+    "console_errors": [],
+    "page_errors": [],
+    "req_failures": [
+      {
+        "url": "http://127.0.0.1:50343/glb/cars/sedan.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/glb/cars/suv.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/glb/girl.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/anims/Movement_Run_Forward.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/anims/Movement_Jump_fromRun_toRun.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/anims/Movement_Walk_Forward.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/anims/Movement_Jump_InPlace_Loop.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/anims/Movement_Idle.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/anims/BarSwing_ForwardAcross_SwingLoop.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/glb/visitors/walk.glb?v=1",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/glb/visitors/idle.glb?v=1",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/glb/visitors/man.glb?v=1",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/glb/visitors/walk_m.glb?v=1",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/glb/visitors/idle_m.glb?v=1",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/glb/man.glb",
+        "error": "net::ERR_ABORTED"
+      }
+    ],
+    "http_errors": []
+  },
+  "beach": {
+    "url": "/index.html?map=beach",
+    "start_clicked": true,
+    "render_info": {
+      "hasCanvas": true,
+      "width": 960,
+      "height": 540,
+      "hasGL": true,
+      "isContextLost": false,
+      "datasetMode": "beach",
+      "datasetEngine": "world"
+    },
+    "raf_ticks_1s": 3,
+    "console_count": 1,
+    "console_errors": [],
+    "page_errors": [],
+    "req_failures": [
+      {
+        "url": "http://127.0.0.1:50343/glb/cars/sedan.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/glb/cars/suv.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/glb/girl.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/anims/Movement_Run_Forward.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/anims/Movement_Walk_Forward.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/anims/Movement_Jump_InPlace_Loop.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/anims/Movement_Idle.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/anims/Movement_Jump_InPlace_Landing.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/anims/Movement_Jump_fromRun_toRun.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/glb/visitors/woman.glb?v=1",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/glb/visitors/idle.glb?v=1",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/glb/visitors/man.glb?v=1",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/glb/visitors/walk_m.glb?v=1",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/glb/visitors/idle_m.glb?v=1",
+        "error": "net::ERR_ABORTED"
+      }
+    ],
+    "http_errors": []
+  },
+  "cruise": {
+    "url": "/index.html?map=cruise",
+    "start_clicked": true,
+    "render_info": {
+      "hasCanvas": true,
+      "width": 960,
+      "height": 540,
+      "hasGL": true,
+      "isContextLost": false,
+      "datasetMode": "cruise",
+      "datasetEngine": "world"
+    },
+    "raf_ticks_1s": 2,
+    "console_count": 11,
+    "console_errors": [],
+    "page_errors": [],
+    "req_failures": [
+      {
+        "url": "http://127.0.0.1:50343/chars/glb/girl.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/glb/visitors/woman.glb?v=1",
+        "error": "net::ERR_ABORTED"
+      }
+    ],
+    "http_errors": []
+  },
+  "jungle": {
+    "url": "/index.html?map=jungle",
+    "start_clicked": true,
+    "render_info": {
+      "hasCanvas": true,
+      "width": 960,
+      "height": 540,
+      "hasGL": true,
+      "isContextLost": false,
+      "datasetMode": "jungle",
+      "datasetEngine": "world"
+    },
+    "raf_ticks_1s": 2,
+    "console_count": 0,
+    "console_errors": [],
+    "page_errors": [],
+    "req_failures": [],
+    "http_errors": []
+  },
+  "la": {
+    "url": "/index.html?map=la",
+    "start_clicked": true,
+    "render_info": {
+      "hasCanvas": true,
+      "width": 960,
+      "height": 540,
+      "hasGL": true,
+      "isContextLost": false,
+      "datasetMode": "la",
+      "datasetEngine": "world"
+    },
+    "raf_ticks_1s": 3,
+    "console_count": 0,
+    "console_errors": [],
+    "page_errors": [],
+    "req_failures": [
+      {
+        "url": "http://127.0.0.1:50343/glb/cars/sedan.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/glb/cars/suv.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/glb/animals/cat.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/glb/girl.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/vendor/draco/draco_wasm_wrapper.js",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/anims/Movement_Run_Forward.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/anims/Movement_Idle.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/anims/Movement_Jump_fromRun_toRun.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/anims/Movement_Jump_InPlace_Landing.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/anims/Movement_Jump_InPlace_Loop.glb",
+        "error": "net::ERR_ABORTED"
+      }
+    ],
+    "http_errors": []
+  },
+  "resort": {
+    "url": "/index.html?map=resort",
+    "start_clicked": true,
+    "render_info": {
+      "hasCanvas": true,
+      "width": 960,
+      "height": 540,
+      "hasGL": true,
+      "isContextLost": false,
+      "datasetMode": "resort",
+      "datasetEngine": "world"
+    },
+    "raf_ticks_1s": 3,
+    "console_count": 0,
+    "console_errors": [],
+    "page_errors": [],
+    "req_failures": [],
+    "http_errors": []
+  },
+  "shinto": {
+    "url": "/index.html?map=shinto",
+    "start_clicked": true,
+    "render_info": {
+      "hasCanvas": true,
+      "width": 960,
+      "height": 540,
+      "hasGL": true,
+      "isContextLost": false,
+      "datasetMode": "shinto",
+      "datasetEngine": "world"
+    },
+    "raf_ticks_1s": 2,
+    "console_count": 0,
+    "console_errors": [],
+    "page_errors": [],
+    "req_failures": [
+      {
+        "url": "http://127.0.0.1:50343/glb/cars/sedan.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/glb/cars/suv.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/glb/visitors/man.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/glb/visitors/idle_m.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/anims/Movement_Jump_InPlace_Loop.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/anims/Movement_Run_Forward.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/anims/Movement_Jump_fromRun_toRun.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/anims/Movement_Walk_Forward.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/anims/Movement_Idle.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/anims/Movement_Jump_InPlace_Landing.glb",
+        "error": "net::ERR_ABORTED"
+      }
+    ],
+    "http_errors": []
+  },
+  "zoo": {
+    "url": "/index.html?map=zoo",
+    "start_clicked": true,
+    "render_info": {
+      "hasCanvas": true,
+      "width": 960,
+      "height": 540,
+      "hasGL": true,
+      "isContextLost": false,
+      "datasetMode": "zoo",
+      "datasetEngine": "world"
+    },
+    "raf_ticks_1s": 2,
+    "console_count": 0,
+    "console_errors": [],
+    "page_errors": [],
+    "req_failures": [
+      {
+        "url": "http://127.0.0.1:50343/glb/cars/sedan.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/glb/cars/suv.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/glb/girl.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/glb/zoo-shop/tea_set_01.bin",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/vendor/draco/draco_decoder.wasm",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/anims/Movement_Run_Forward.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/anims/Movement_Jump_InPlace_Loop.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/anims/Movement_Jump_fromRun_toRun.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/anims/Movement_Walk_Forward.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/anims/Movement_Idle.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/anims/Movement_Jump_InPlace_Landing.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/anims/BarSwing_ForwardAcross_SwingJump.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/glb/man.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/chars/glb/girl.glb",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/glb/visitors/woman.glb?v=1",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/glb/visitors/walk.glb?v=1",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/glb/visitors/idle.glb?v=1",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/glb/animals/lion.glb?v=30",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/glb/animals/zebra.glb?v=30",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/glb/animals/fox.glb?v=30",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/glb/animals/peacock.glb?v=30",
+        "error": "net::ERR_ABORTED"
+      },
+      {
+        "url": "http://127.0.0.1:50343/glb/animals/crow.glb?v=30",
+        "error": "net::ERR_ABORTED"
+      }
+    ],
+    "http_errors": []
+  }
+}

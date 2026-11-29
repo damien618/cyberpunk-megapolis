@@ -1,0 +1,1507 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<script>
+  // Three engines share this document: the cyberpunk city (main.js) behind the
+  // menu, and two standalone worlds (main-LA.js, main-ZOO.js) that reuse the
+  // same overlay/HUD/prompt DOM. `mode` names the map, `engine` says which set
+  // of elements is live — the gate CSS at the end of the stylesheet keys off it
+  // so a third world costs one row in this table rather than a new rule set.
+  {
+    const WORLDS = {
+      la: { engine: 'world', title: 'Cyberpunk Megapolis — Villa LA' },
+      zoo: { engine: 'world', title: 'Cyberpunk Megapolis — A Trip to the Zoo' },
+      airport: { engine: 'world', title: 'Cyberpunk Megapolis — Heading to the Airport' },
+      shinto: { engine: 'world', title: 'Cyberpunk Megapolis — Visit to a Shinto shrine (Japan)' },
+      beach: { engine: 'world', title: 'Cyberpunk Megapolis — Aller à la plage de L.A.' },
+      cruise: { engine: 'world', title: 'Cyberpunk Megapolis — Croisière de luxe' },
+      resort: { engine: 'world', title: 'Cyberpunk Megapolis — Village touristique polynésien' },
+      jungle: { engine: 'world', title: 'Cyberpunk Megapolis — Promenade tropicale — la cascade' },
+    };
+    const mode = new URLSearchParams(location.search).get('map');
+    const world = WORLDS[mode];
+    document.documentElement.dataset.mode = world ? mode : 'menu';
+    document.documentElement.dataset.engine = world ? world.engine : 'menu';
+    if (world) document.title = world.title;
+  }
+</script>
+<title>Cyberpunk Megapolis — Web-Swing Edition</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<script>
+  // Purge browser-managed caches so map iterations are immediately visible.
+  // This is intentionally best-effort: private browsing may reject these APIs.
+  Promise.all([
+    'caches' in window
+      ? caches.keys().then(keys => Promise.all(keys.map(key => caches.delete(key))))
+      : Promise.resolve(),
+    navigator.serviceWorker?.getRegistrations?.().then(regs =>
+      Promise.all(regs.map(reg => reg.unregister()))) || Promise.resolve()
+  ]).catch(() => {});
+</script>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%230a0c10'/%3E%3Cpath d='M6 26 L16 4 L26 26' fill='none' stroke='%235ff' stroke-width='2.4'/%3E%3Ccircle cx='16' cy='20' r='3' fill='%23ff4fd8'/%3E%3C/svg%3E">
+<style>
+  @font-face {
+    font-family: 'Geist Mono';
+    font-style: normal;
+    font-weight: 100 900;
+    font-display: swap;
+    src: url(./fonts/geist-mono.woff2) format('woff2');
+  }
+  :root {
+    --cyan: #5ff;
+    --pink: #ff4fd8;
+    --ink: #eef1f8;
+    --dim: #8b93a8;
+    --la-accent: #5fd7ff;
+    --zoo-accent: #ffbe5c;
+    --airport-accent: #8ec8e0;
+    --shinto-accent: #ff6050;
+    --beach-accent: #ffa85c;
+    --cruise-accent: #ffd98a;
+    --jungle-accent: #7fe0a0;
+    --mono: 'Geist Mono', ui-monospace, "SF Mono", Menlo, monospace;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #0a0c10; overflow: hidden;
+    font-family: var(--mono); color: var(--ink); }
+  #app { position: fixed; inset: 0; }
+  button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+
+  #loader { position: fixed; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; background: #000; z-index: 30;
+    transition: opacity .9s; font-family: var(--mono); }
+  #loader .p-kicker { font-size: clamp(11px, 1.1vw, 14px); font-weight: 300;
+    letter-spacing: .58em; text-indent: .58em; color: #8a8a8a; text-transform: uppercase;
+    opacity: 0; animation: pfade 1.6s .15s ease forwards; }
+  #loader .p-name { margin-top: 26px; font-size: clamp(40px, 6.2vw, 84px); font-weight: 200;
+    letter-spacing: .34em; text-indent: .34em; color: #fff; white-space: nowrap;
+    opacity: 0; animation: pfade 1.8s .5s ease forwards; }
+  #loader .p-rule { margin-top: 42px; width: 60px; height: 1px; background: #333;
+    opacity: 0; animation: pfade 1.6s 1.0s ease forwards; }
+  #loadMsg { position: absolute; bottom: 44px; font-size: 11px; font-weight: 300;
+    letter-spacing: .3em; color: #5a5a5a; text-transform: uppercase;
+    opacity: 0; animation: pfade 1.4s 1.2s ease forwards; }
+  #bar { position: absolute; bottom: 76px; width: min(320px, 60vw); height: 1px;
+    background: #222; opacity: 0; animation: pfade 1.4s 1.2s ease forwards; }
+  #barFill { height: 100%; width: 0%; background: #888; transition: width .25s ease;
+    box-shadow: 0 0 6px #fff4; }
+  #loadPct { position: absolute; bottom: 88px; font-size: 10px; font-weight: 300;
+    letter-spacing: .34em; color: #444; text-transform: uppercase;
+    opacity: 0; animation: pfade 1.4s 1.2s ease forwards; }
+  #loaderCredit {
+    position: absolute; bottom: 16px; left: 50%;
+    width: min(520px, 92vw); text-align: center;
+    font-size: 9px; font-weight: 300; line-height: 1.55;
+    letter-spacing: .14em; color: #3a3a3a; text-transform: uppercase;
+    opacity: 0; animation: pfadeCredit 1.4s 1.55s ease forwards;
+  }
+  @keyframes pfade { from { opacity: 0; transform: translateY(10px); }
+    to { opacity: 1; transform: none; } }
+  @keyframes pfadeCredit { from { opacity: 0; transform: translate(-50%, 8px); }
+    to { opacity: 1; transform: translate(-50%, 0); } }
+
+  /* ---------- menu (pivot & constellation layout with animated electrical circuit) ---------- */
+  #menu { position: fixed; inset: 0; z-index: 20;
+    background: radial-gradient(circle at center, rgba(6,10,20,0.72) 0%, rgba(3,5,12,0.92) 85%);
+    opacity: 0; pointer-events: none; transition: opacity .45s; }
+  #menu.show { opacity: 1; pointer-events: auto; }
+  #menu.gone { opacity: 0; pointer-events: none; }
+
+  #menuHubScroll {
+    position: absolute; inset: 0;
+    overflow-x: hidden; overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: none;
+    /* Cross-axis start + auto margins: the hub stays vertically centred when it
+       fits, but a taller constellation (the cruise hanging off the beach) can
+       scroll all the way to the top satellites. align-items:center would clip
+       that overflow above the viewport with scrollTop already at 0. */
+    display: flex; align-items: flex-start; justify-content: center;
+  }
+  #menuHubScroll::-webkit-scrollbar { display: none; width: 0; height: 0; }
+
+  #menuHubArea {
+    position: relative;
+    width: 100%;
+    max-width: 1360px;
+    margin: auto;
+    flex: 0 0 auto;
+    padding: 36px clamp(24px, 4vw, 68px) 48px;
+    display: grid;
+    grid-template-columns: minmax(230px, 1fr) minmax(280px, 1.25fr) minmax(230px, 1fr);
+    grid-template-rows: 1fr auto 1fr auto;
+    align-items: center;
+    justify-items: center;
+    gap: clamp(16px, 2.5vw, 44px);
+    min-height: 100%;
+  }
+
+  #panelCyber   { grid-column: 1; grid-row: 1; justify-self: start; align-self: start; }
+  #panelAirport { grid-column: 3; grid-row: 1; justify-self: end;   align-self: start; }
+  #panelLA      { grid-column: 2; grid-row: 2; justify-self: center; align-self: center; }
+  #panelZoo     { grid-column: 1; grid-row: 3; justify-self: start; align-self: end; }
+  #panelShinto  { grid-column: 3; grid-row: 3; justify-self: end;   align-self: end; }
+  #panelBeach   { grid-column: 2; grid-row: 3; justify-self: center; align-self: end; }
+  #panelCruise  { grid-column: 2; grid-row: 4; justify-self: center; align-self: end; }
+  #panelJungle  { grid-column: 3; grid-row: 4; justify-self: end;   align-self: end; }
+
+  /* Circuit Board SVG overlay */
+  .circuit-svg {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    pointer-events: none; z-index: 2;
+    overflow: visible;
+  }
+  .circuit-base-track {
+    transition: stroke-opacity .25s, stroke-width .25s;
+  }
+  .circuit-micro-track {
+    transition: stroke-opacity .25s;
+  }
+  .circuit-pulse-beam {
+    stroke-linecap: round;
+    stroke-dasharray: 32 200;
+    stroke-dashoffset: 0;
+    animation: circuitFlow 2.4s linear infinite;
+  }
+  .circuit-pulse-sparkle {
+    stroke-linecap: round;
+    stroke-dasharray: 10 222;
+    stroke-dashoffset: 8;
+    animation: circuitFlow 2.4s linear infinite;
+  }
+  @keyframes circuitFlow {
+    from { stroke-dashoffset: 464; }
+    to { stroke-dashoffset: 0; }
+  }
+
+  .node-dot-pulse {
+    animation: nodePulse 1.8s ease-in-out infinite alternate;
+  }
+  @keyframes nodePulse {
+    0% { r: 2.2px; opacity: 0.7; }
+    100% { r: 4px; opacity: 1; }
+  }
+
+  /* Right Pink Elevator Rail */
+  #menuMapsBar {
+    position: absolute; right: clamp(10px, 1.8vw, 24px); top: 24px; bottom: 24px;
+    width: 10px; z-index: 25;
+    border-radius: 999px; background: rgba(255,255,255,0.06);
+    border: 1px solid rgba(255,79,216,0.35);
+    box-shadow: 0 0 14px rgba(255,79,216,0.15), inset 0 0 6px rgba(255,79,216,0.08);
+    opacity: 0.85; transition: opacity .2s, box-shadow .2s;
+  }
+  #menuMapsBar:hover {
+    opacity: 1;
+    box-shadow: 0 0 20px rgba(255,79,216,0.35), inset 0 0 8px rgba(255,79,216,0.15);
+  }
+  #menuMapsThumb {
+    position: absolute; left: 1px; right: 1px; top: 0; min-height: 36px;
+    border-radius: 999px; cursor: grab;
+    background: linear-gradient(180deg, #5ff 0%, #ff4fd8 100%);
+    box-shadow: 0 0 14px rgba(255,79,216,0.8), 0 0 6px rgba(95,255,255,0.6);
+    transition: box-shadow .15s;
+  }
+  #menuMapsThumb:hover {
+    box-shadow: 0 0 22px rgba(255,79,216,1), 0 0 10px rgba(95,255,255,0.9);
+  }
+  #menuMapsThumb:active {
+    cursor: grabbing;
+    box-shadow: 0 0 28px rgba(255,79,216,1), 0 0 14px #5ff;
+  }
+
+  /* Panels Common Style */
+  .la-panel {
+    flex: 0 0 auto;
+    background: rgba(9, 14, 25, 0.72);
+    border: 1px solid rgba(125, 165, 255, 0.32);
+    border-radius: 14px;
+    padding: 16px 22px 18px;
+    backdrop-filter: blur(8px);
+    display: flex; flex-direction: column;
+    min-width: 230px; max-width: 290px;
+    box-shadow: 0 8px 30px rgba(0, 0, 0, 0.55);
+    position: relative;
+    z-index: 5;
+    transition: transform .22s cubic-bezier(0.2,0,0,1), border-color .22s, box-shadow .22s;
+  }
+  .la-panel:hover {
+    transform: translateY(-4px) scale(1.02);
+    box-shadow: 0 14px 40px rgba(0, 0, 0, 0.7);
+  }
+  .la-panel h2 {
+    font-weight: 800; font-size: clamp(18px, 1.8vw, 26px);
+    letter-spacing: -0.01em; line-height: 1.08; color: var(--ink);
+    text-shadow: 0 2px 22px rgba(0,0,0,.85);
+  }
+
+  /* Pivot: Chilling in L.A. */
+  .pivot-panel {
+    background: radial-gradient(135% 100% at 50% 0%, rgba(15, 30, 55, 0.88) 0%, rgba(7, 12, 22, 0.92) 100%);
+    border: 1.5px solid rgba(95, 215, 255, 0.65);
+    border-radius: 18px;
+    padding: 22px 28px 24px;
+    box-shadow: 0 0 40px rgba(95, 215, 255, 0.22), 0 12px 36px rgba(0, 0, 0, 0.7), inset 0 0 25px rgba(95, 215, 255, 0.08);
+    min-width: 270px;
+    max-width: 350px;
+    align-items: center;
+    text-align: center;
+    transform: scale(1.04);
+    z-index: 10;
+  }
+  .pivot-panel:hover {
+    transform: scale(1.08);
+    border-color: rgba(95, 215, 255, 0.9);
+    box-shadow: 0 0 55px rgba(95, 215, 255, 0.4), 0 16px 44px rgba(0, 0, 0, 0.8), inset 0 0 35px rgba(95, 215, 255, 0.15);
+  }
+  .pivot-panel .accent-la { color: var(--la-accent); text-shadow: 0 0 24px rgba(95,215,255,.55); }
+  .pivot-panel .m-name { color: var(--la-accent); text-shadow: 0 0 12px rgba(95,215,255,.45); }
+  #brandRuleLA {
+    margin: 10px auto; width: 80px; height: 1.5px;
+    background: linear-gradient(90deg, transparent, var(--la-accent), transparent);
+  }
+  .hub-badge {
+    display: inline-flex; align-items: center; gap: 7px;
+    padding: 3px 12px; margin-bottom: 10px;
+    font-size: 9.5px; font-weight: 600; letter-spacing: 0.28em;
+    color: #5fd7ff; text-transform: uppercase;
+    background: rgba(95, 215, 255, 0.12);
+    border: 1px solid rgba(95, 215, 255, 0.4);
+    border-radius: 999px;
+    box-shadow: 0 0 12px rgba(95, 215, 255, 0.25);
+  }
+  .hub-pulse {
+    width: 6px; height: 6px; border-radius: 50%;
+    background: #5fd7ff;
+    box-shadow: 0 0 8px #5fd7ff;
+    animation: beaconPulse 1.4s ease-in-out infinite;
+  }
+  @keyframes beaconPulse {
+    0% { transform: scale(0.9); opacity: 0.6; }
+    50% { transform: scale(1.4); opacity: 1; box-shadow: 0 0 12px #5fd7ff; }
+    100% { transform: scale(0.9); opacity: 0.6; }
+  }
+
+  /* Cyberpunk Megapolis */
+  .cyber-panel {
+    border-color: rgba(255, 79, 216, 0.38);
+    align-items: flex-start; text-align: left;
+  }
+  .cyber-panel:hover {
+    border-color: rgba(255, 79, 216, 0.85);
+    box-shadow: 0 0 32px rgba(255, 79, 216, 0.35), 0 14px 40px rgba(0, 0, 0, 0.7);
+  }
+  .cyber-panel .kicker { color: #f2a6e4; }
+  .cyber-panel .accent-cyber { color: #ff4fd8; text-shadow: 0 0 24px rgba(255, 79, 216, 0.55); }
+  .cyber-panel .m-name { color: #ff4fd8; text-shadow: 0 0 12px rgba(255, 79, 216, 0.45); }
+  #brandRuleCyber {
+    margin-top: 10px; width: 64px; height: 1px;
+    background: linear-gradient(90deg, #ff4fd8, transparent);
+  }
+  #enterBtn.ready {
+    color: #2b0420; background: linear-gradient(90deg, rgba(255,79,216,0.4), rgba(255,79,216,0.16));
+    border-color: #ff4fd8; text-shadow: 0 0 8px rgba(255,79,216,0.9);
+    box-shadow: 0 0 26px rgba(255,79,216,0.3);
+  }
+  #enterBtn.ready:hover {
+    background: linear-gradient(90deg, rgba(255,79,216,0.65), rgba(255,79,216,0.35));
+  }
+
+  /* Zoo */
+  .zoo-panel {
+    border-color: rgba(255, 190, 92, 0.36);
+    align-items: flex-start; text-align: left;
+  }
+  .zoo-panel:hover {
+    border-color: rgba(255, 190, 92, 0.85);
+    box-shadow: 0 0 32px rgba(255, 190, 92, 0.35), 0 14px 40px rgba(0, 0, 0, 0.7);
+  }
+  .zoo-panel .kicker { color: #e0b476; }
+  .zoo-panel .accent-zoo { color: var(--zoo-accent); text-shadow: 0 0 24px rgba(255,190,92,.42); }
+  .zoo-panel .m-name { color: var(--zoo-accent); text-shadow: 0 0 12px rgba(255,190,92,.4); }
+  #brandRuleZoo { margin-top: 10px; width: 64px; height: 1px;
+    background: linear-gradient(90deg, var(--zoo-accent), transparent); }
+  #enterBtnZoo {
+    color: #2a1c05; background: linear-gradient(90deg, rgba(255,190,92,.34), rgba(255,190,92,.14));
+    border-color: var(--zoo-accent); text-shadow: 0 0 8px rgba(255,190,92,.9);
+    box-shadow: 0 0 26px rgba(255,190,92,.26); }
+  #enterBtnZoo:hover { background: linear-gradient(90deg, rgba(255,190,92,.55), rgba(255,190,92,.3)); }
+
+  /* Airport */
+  .airport-panel {
+    border-color: rgba(142, 200, 224, 0.38);
+    align-items: flex-end; text-align: right;
+  }
+  .airport-panel:hover {
+    border-color: rgba(142, 200, 224, 0.85);
+    box-shadow: 0 0 32px rgba(142, 200, 224, 0.35), 0 14px 40px rgba(0, 0, 0, 0.7);
+  }
+  .airport-panel .kicker { color: #a8d4e6; }
+  .airport-panel .accent-airport { color: var(--airport-accent); text-shadow: 0 0 24px rgba(142,200,224,.42); }
+  .airport-panel .m-name { color: var(--airport-accent); text-shadow: 0 0 12px rgba(142,200,224,.4); }
+  #brandRuleAirport { margin-top: 10px; width: 64px; height: 1px;
+    background: linear-gradient(270deg, var(--airport-accent), transparent); }
+  #enterBtnAirport {
+    color: #062028; background: linear-gradient(90deg, rgba(142,200,224,.38), rgba(142,200,224,.14));
+    border-color: var(--airport-accent); text-shadow: 0 0 8px rgba(142,200,224,.9);
+    box-shadow: 0 0 26px rgba(142,200,224,.26); }
+  #enterBtnAirport:hover { background: linear-gradient(90deg, rgba(142,200,224,.58), rgba(142,200,224,.32)); }
+
+  /* Shinto */
+  .shinto-panel {
+    border-color: rgba(255, 96, 80, 0.38);
+    align-items: flex-end; text-align: right;
+  }
+  .shinto-panel:hover {
+    border-color: rgba(255, 96, 80, 0.85);
+    box-shadow: 0 0 32px rgba(255, 96, 80, 0.35), 0 14px 40px rgba(0, 0, 0, 0.7);
+  }
+  .shinto-panel .kicker { color: #ff9e94; }
+  .shinto-panel .accent-shinto { color: var(--shinto-accent); text-shadow: 0 0 24px rgba(255,96,80,.42); }
+  .shinto-panel .m-name { color: var(--shinto-accent); text-shadow: 0 0 12px rgba(255,96,80,.4); }
+  #brandRuleShinto { margin-top: 10px; width: 64px; height: 1px;
+    background: linear-gradient(270deg, var(--shinto-accent), transparent); }
+  #enterBtnShinto {
+    color: #280a06; background: linear-gradient(90deg, rgba(255,96,80,.38), rgba(255,96,80,.14));
+    border-color: var(--shinto-accent); text-shadow: 0 0 8px rgba(255,96,80,.9);
+    box-shadow: 0 0 26px rgba(255,96,80,.26); }
+  #enterBtnShinto:hover { background: linear-gradient(90deg, rgba(255,96,80,.58), rgba(255,96,80,.32)); }
+
+  /* Beach — centred like the pivot it hangs off, not edge-aligned like the
+     four corner satellites. */
+  .beach-panel {
+    border-color: rgba(255, 168, 92, 0.38);
+    align-items: center; text-align: center;
+  }
+  .beach-panel:hover {
+    border-color: rgba(255, 168, 92, 0.85);
+    box-shadow: 0 0 32px rgba(255, 168, 92, 0.35), 0 14px 40px rgba(0, 0, 0, 0.7);
+  }
+  .beach-panel .kicker { color: #ffcb9a; }
+  .beach-panel .accent-beach { color: var(--beach-accent); text-shadow: 0 0 24px rgba(255,168,92,.42); }
+  .beach-panel .m-name { color: var(--beach-accent); text-shadow: 0 0 12px rgba(255,168,92,.4); }
+  #brandRuleBeach { margin-top: 10px; width: 64px; height: 1px;
+    background: linear-gradient(90deg, transparent, var(--beach-accent), transparent); }
+  #enterBtnBeach {
+    color: #2a1405; background: linear-gradient(90deg, rgba(255,168,92,.38), rgba(255,168,92,.14));
+    border-color: var(--beach-accent); text-shadow: 0 0 8px rgba(255,168,92,.9);
+    box-shadow: 0 0 26px rgba(255,168,92,.26); }
+  #enterBtnBeach:hover { background: linear-gradient(90deg, rgba(255,168,92,.58), rgba(255,168,92,.32)); }
+
+  /* Cruise — hangs off satellite 05, not the L.A. pivot: the ticket office
+     on the beach is the only way aboard, so the circuit is drawn from there. */
+  .cruise-panel {
+    border-color: rgba(255, 217, 138, 0.38);
+    align-items: center; text-align: center;
+  }
+  .cruise-panel:hover {
+    border-color: rgba(255, 217, 138, 0.85);
+    box-shadow: 0 0 32px rgba(255, 217, 138, 0.35), 0 14px 40px rgba(0, 0, 0, 0.7);
+  }
+  .cruise-panel .kicker { color: #ffe9b8; }
+  .cruise-panel .accent-cruise { color: var(--cruise-accent); text-shadow: 0 0 24px rgba(255,217,138,.42); }
+  .cruise-panel .m-name { color: var(--cruise-accent); text-shadow: 0 0 12px rgba(255,217,138,.4); }
+  #brandRuleCruise { margin-top: 10px; width: 64px; height: 1px;
+    background: linear-gradient(90deg, transparent, var(--cruise-accent), transparent); }
+  #enterBtnCruise {
+    color: #2a1c05; background: linear-gradient(90deg, rgba(255,217,138,.38), rgba(255,217,138,.14));
+    border-color: var(--cruise-accent); text-shadow: 0 0 8px rgba(255,217,138,.9);
+    box-shadow: 0 0 26px rgba(255,217,138,.26); }
+  #enterBtnCruise:hover { background: linear-gradient(90deg, rgba(255,217,138,.58), rgba(255,217,138,.32)); }
+
+  /* Jungle — hangs off satellite 06: the island is only reached by the
+     liner's tender, so the circuit is drawn from the cruise card. */
+  .jungle-panel {
+    border-color: rgba(127, 224, 160, 0.38);
+    align-items: flex-end; text-align: right;
+  }
+  .jungle-panel:hover {
+    border-color: rgba(127, 224, 160, 0.85);
+    box-shadow: 0 0 32px rgba(127, 224, 160, 0.35), 0 14px 40px rgba(0, 0, 0, 0.7);
+  }
+  .jungle-panel .kicker { color: #c4f5d2; }
+  .jungle-panel .accent-jungle { color: var(--jungle-accent); text-shadow: 0 0 24px rgba(127,224,160,.42); }
+  .jungle-panel .m-name { color: var(--jungle-accent); text-shadow: 0 0 12px rgba(127,224,160,.4); }
+  .jungle-panel .m-tag { color: var(--jungle-accent); }
+  .jungle-panel .la-card { align-items: flex-end; }
+  #brandRuleJungle { margin-top: 10px; width: 64px; height: 1px;
+    background: linear-gradient(270deg, var(--jungle-accent), transparent); }
+  #enterBtnJungle {
+    color: #06280f; background: linear-gradient(90deg, rgba(127,224,160,.38), rgba(127,224,160,.14));
+    border-color: var(--jungle-accent); text-shadow: 0 0 8px rgba(127,224,160,.9);
+    box-shadow: 0 0 26px rgba(127,224,160,.26); }
+  #enterBtnJungle:hover { background: linear-gradient(90deg, rgba(127,224,160,.58), rgba(127,224,160,.32)); }
+
+  .la-card { margin-top: 12px; display: flex; flex-direction: column; gap: 3px; }
+  .cyber-panel .la-card, .zoo-panel .la-card { align-items: flex-start; }
+  .airport-panel .la-card, .shinto-panel .la-card { align-items: flex-end; }
+  .pivot-panel .la-card, .beach-panel .la-card, .cruise-panel .la-card { align-items: center; }
+  .beach-panel .m-tag { color: var(--beach-accent); }
+  .cruise-panel .m-tag { color: var(--cruise-accent); }
+
+  .kicker { font-size: 11px; font-weight: 300; letter-spacing: .52em;
+    color: #93a8e8; text-transform: uppercase; margin-bottom: 8px; }
+  .m-tag { font-size: 10px; font-weight: 300; letter-spacing: .3em; color: var(--pink);
+    text-transform: uppercase; }
+  .zoo-panel .m-tag { color: var(--zoo-accent); }
+  .airport-panel .m-tag { color: var(--airport-accent); }
+  .shinto-panel .m-tag { color: var(--shinto-accent); }
+  .pivot-panel .m-tag { color: var(--la-accent); }
+  .m-name { font-size: 15px; letter-spacing: .18em; text-transform: uppercase; }
+
+  .enter-btn { margin-top: 14px; padding: 11px 28px;
+    font-size: 13px; letter-spacing: .32em; text-transform: uppercase;
+    color: #466; border: 1px solid #1f3346; border-radius: 6px; cursor: not-allowed;
+    transition: all .25s; }
+  .enter-btn.ready { color: #042; background: linear-gradient(90deg, #0ff3, #0ff1);
+    border-color: var(--cyan); cursor: pointer; text-shadow: 0 0 8px #0ff;
+    box-shadow: 0 0 26px #0ff4; }
+  .enter-btn.ready:hover { background: linear-gradient(90deg, #0ff6, #0ff3);
+    transform: translateY(-1px); }
+
+  @media (max-width: 980px) {
+    #menuHubArea {
+      grid-template-columns: 1fr 1fr;
+      grid-template-rows: auto auto auto auto auto;
+      gap: 20px;
+    }
+    #panelLA { grid-column: 1 / -1; grid-row: 1; justify-self: center; }
+    #panelCyber { grid-column: 1; grid-row: 2; justify-self: center; }
+    #panelAirport { grid-column: 2; grid-row: 2; justify-self: center; }
+    #panelZoo { grid-column: 1; grid-row: 3; justify-self: center; }
+    #panelShinto { grid-column: 2; grid-row: 3; justify-self: center; }
+    #panelBeach { grid-column: 1 / -1; grid-row: 4; justify-self: center; }
+    #panelCruise { grid-column: 1 / -1; grid-row: 5; justify-self: center; }
+    #panelJungle { grid-column: 1 / -1; grid-row: 6; justify-self: center; }
+  }
+  @media (max-width: 640px) {
+    #menuHubArea {
+      grid-template-columns: 1fr;
+      grid-template-rows: repeat(8, auto);
+      gap: 16px;
+      padding: 20px 14px;
+    }
+    #panelLA { grid-column: 1; grid-row: 1; }
+    #panelCyber { grid-column: 1; grid-row: 2; }
+    #panelAirport { grid-column: 1; grid-row: 3; }
+    #panelZoo { grid-column: 1; grid-row: 4; }
+    #panelShinto { grid-column: 1; grid-row: 5; }
+    #panelBeach { grid-column: 1; grid-row: 6; }
+    #panelCruise { grid-column: 1; grid-row: 7; }
+    #panelJungle { grid-column: 1; grid-row: 8; }
+    .la-panel { align-items: center !important; text-align: center !important; }
+    .la-card { align-items: center !important; }
+  }
+
+  /* ---------- pause ---------- */
+  #pause { position: fixed; inset: 0; z-index: 19; display: flex;
+    align-items: center; justify-content: center;
+    background: rgba(3,5,12,0.55); backdrop-filter: blur(2px);
+    opacity: 0; pointer-events: none; transition: opacity .3s; cursor: pointer; }
+  #pause.show { opacity: 1; pointer-events: auto; }
+  #pause .p-box { text-align: center; }
+  #pause .p-title { font-size: 15px; letter-spacing: .4em; color: var(--cyan);
+    text-transform: uppercase; margin-bottom: 10px; }
+  #pause .p-sub { font-size: 11px; letter-spacing: .2em; color: var(--dim); }
+
+  /* ---------- in-game HUD (cyberpunk) ---------- */
+  #stats { position: fixed; left: 22px; bottom: 20px; z-index: 10; display: flex; gap: 10px;
+    opacity: 0; transition: opacity .6s; pointer-events: none; }
+  #stats.on { opacity: 1; }
+  .panel { background: rgba(8,10,22,0.38); border: 1px solid rgba(140,160,255,0.12);
+    border-radius: 8px; padding: 8px 14px; backdrop-filter: blur(3px); }
+  .panel .v { font-size: 20px; color: var(--ink); }
+  .panel .v small { font-size: 10px; color: var(--dim); margin-left: 4px; }
+  .panel .k { font-size: 9px; letter-spacing: .24em; color: var(--dim);
+    text-transform: uppercase; margin-top: 2px; }
+  #fps { position: fixed; top: 10px; left: 12px; z-index: 10; font-size: 11px;
+    color: #9bd; text-shadow: 0 1px 2px #000; pointer-events: none; }
+  #msg { position: fixed; top: 18%; left: 50%; transform: translateX(-50%); z-index: 11;
+    font-size: 15px; letter-spacing: .2em; color: var(--cyan); text-transform: uppercase;
+    text-shadow: 0 0 14px #0ff6, 0 2px 6px #000; opacity: 0; transition: opacity .4s;
+    pointer-events: none; }
+  #fade { position: fixed; inset: 0; z-index: 15; background: #dce8ff;
+    opacity: 0; pointer-events: none; transition: opacity .38s; }
+
+  /* ---------- fatal error overlay (context loss / unhandled rejection) ---------- */
+  #errOv { position: fixed; inset: 0; z-index: 40; display: none;
+    align-items: center; justify-content: center;
+    background: rgba(3,5,12,0.82); backdrop-filter: blur(2px); }
+  #errOv.show { display: flex; }
+  #errOv .e-box { text-align: center; max-width: min(520px, 84vw); }
+  #errOv .e-title { font-size: 14px; letter-spacing: .4em; color: var(--cyan);
+    text-transform: uppercase; margin-bottom: 12px; }
+  #errOv .e-sub { font-size: 11px; letter-spacing: .14em; color: var(--dim);
+    line-height: 1.9; margin-bottom: 22px; word-break: break-all; }
+  #errOv .e-btn { font-size: 12px; letter-spacing: .3em; text-transform: uppercase;
+    color: var(--cyan); border: 1px solid rgba(95,255,255,0.5); border-radius: 6px;
+    padding: 10px 26px; background: rgba(95,255,255,0.06); cursor: pointer; }
+  #errOv .e-btn:hover { background: rgba(95,255,255,0.14); box-shadow: 0 0 14px #5ff4; }
+
+  /* ---------- L.A. villa intro overlay + HUD ---------- */
+  #overlay {
+    position: fixed; inset: 0; z-index: 10; display: flex; align-items: center; justify-content: center;
+    padding: 20px 16px;
+    overflow-y: auto;
+    background: radial-gradient(circle at 65% 30%, rgba(95, 215, 255, 0.15), rgba(5, 8, 15, 0.95) 60%);
+  }
+  #panel {
+    width: min(680px, 90vw);
+    max-height: calc(100vh - 40px);
+    display: flex; flex-direction: column;
+    border: 1px solid rgba(125, 165, 255, 0.35);
+    border-radius: 14px;
+    background: rgba(9, 14, 25, 0.65);
+    backdrop-filter: blur(4px);
+    padding: 28px;
+    overflow: hidden;
+  }
+  #panel > [class^="brief-"] {
+    flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-right: 10px;
+    scrollbar-width: auto;
+    scrollbar-color: #5ff rgba(255,255,255,0.08);
+  }
+  #panel > [class^="brief-"]::-webkit-scrollbar { -webkit-appearance: none; width: 10px; }
+  #panel > [class^="brief-"]::-webkit-scrollbar-track {
+    background: rgba(255,255,255,0.08); border-radius: 8px; }
+  #panel > [class^="brief-"]::-webkit-scrollbar-thumb {
+    background: linear-gradient(180deg, #5ff, #ff4fd8);
+    border: 2px solid rgba(10,12,16,0.35);
+    border-radius: 8px; }
+  #panel h1 { font-size: clamp(24px, 4vw, 42px); letter-spacing: 0.02em; margin-bottom: 12px; }
+  #panel p { color: var(--dim); line-height: 1.7; margin-bottom: 14px; }
+  #panel p.credit {
+    margin-top: 8px; margin-bottom: 0; font-size: 11px; letter-spacing: 0.04em;
+    color: rgba(139, 147, 168, 0.72);
+  }
+  #panel .tag {
+    display: inline-block; font-size: 12px; letter-spacing: 0.22em; text-transform: uppercase;
+    color: var(--la-accent); margin-bottom: 14px;
+  }
+  #startBtn {
+    flex-shrink: 0;
+    margin-top: 16px; padding: 12px 28px; border-radius: 9px; border: 1px solid rgba(95, 215, 255, 0.55);
+    color: #eaffff; background: linear-gradient(90deg, rgba(95, 215, 255, 0.35), rgba(160, 116, 255, 0.28));
+    cursor: pointer; font: inherit; letter-spacing: 0.16em; text-transform: uppercase;
+  }
+  #timeToggle {
+    display: flex; margin: 18px 0 4px; border-radius: 8px; overflow: hidden;
+    border: 1px solid rgba(95,215,255,0.35); align-self: flex-start;
+  }
+  .tt-btn {
+    padding: 9px 22px; font: inherit; font-size: 12px; letter-spacing: 0.24em;
+    text-transform: uppercase; background: transparent; border: none; cursor: pointer;
+    color: rgba(95,215,255,0.45); transition: background .18s, color .18s;
+  }
+  /* Three states instead of two only fit if the cells give up some padding. */
+  #timeToggle.tt-3 .tt-btn { padding: 9px 15px; letter-spacing: 0.16em; }
+  .tt-btn.active { background: rgba(95,215,255,0.15); color: #dff5ff; }
+  .tt-btn:hover:not(.active) { background: rgba(95,215,255,0.07); color: rgba(95,215,255,0.75); }
+  #hud {
+    position: fixed; left: 14px; bottom: 14px; z-index: 8; font-size: 12px; line-height: 1.55;
+    background: rgba(6, 10, 19, 0.5); border: 1px solid rgba(121, 149, 220, 0.32); border-radius: 10px;
+    padding: 10px 12px; color: #dbe5ff; pointer-events: none;
+  }
+  #hud b { color: var(--la-accent); }
+  #crosshair {
+    position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 6;
+    width: 14px; height: 14px; pointer-events: none;
+  }
+  #crosshair::before, #crosshair::after {
+    content: ""; position: absolute; background: rgba(215, 245, 255, 0.8);
+  }
+  #crosshair::before { left: 6px; top: 0; width: 2px; height: 14px; }
+  #crosshair::after { left: 0; top: 6px; width: 14px; height: 2px; }
+  html.is-seated #crosshair { opacity: 0; }
+  #furniturePrompt, .lie-prompt {
+    padding: 10px 20px; border: 2px solid #000; border-radius: 2px;
+    background: #fff; color: #000; cursor: pointer;
+    font-family: var(--mono); font-size: 14px; font-style: italic; font-weight: 600;
+    box-shadow: 0 3px 0 rgba(0, 0, 0, 0.28);
+  }
+  #furniturePrompt {
+    position: fixed; left: 50%; top: calc(50% + 42px); z-index: 9;
+    transform: translate(-50%, 8px);
+    opacity: 0; visibility: hidden; pointer-events: none;
+    transition: opacity .14s ease, transform .14s ease, visibility .14s;
+  }
+  #furniturePrompt.show {
+    transform: translate(-50%, 0); opacity: 1; visibility: visible; pointer-events: auto;
+  }
+  #furniturePrompt:hover, #furniturePrompt:focus-visible,
+  .lie-prompt:hover, .lie-prompt:focus-visible {
+    background: #f1f1f1; outline: 2px solid #fff; outline-offset: 2px;
+  }
+  #liePromptGroup, #travelPromptGroup, #planePromptGroup, #kneelPromptGroup,
+  #cruisePromptGroup, #cabinPromptGroup, #islandPromptGroup, #tenderPromptGroup {
+    position: fixed; left: 50%; top: calc(50% + 42px); z-index: 9;
+    transform: translate(-50%, 8px); display: flex; flex-direction: column; gap: 9px;
+    width: min(470px, calc(100vw - 32px));
+    opacity: 0; visibility: hidden; pointer-events: none;
+    transition: opacity .14s ease, transform .14s ease, visibility .14s;
+  }
+  #liePromptGroup.show, #travelPromptGroup.show, #planePromptGroup.show, #kneelPromptGroup.show,
+  #cruisePromptGroup.show, #cabinPromptGroup.show, #islandPromptGroup.show, #tenderPromptGroup.show {
+    transform: translate(-50%, 0); opacity: 1; visibility: visible; pointer-events: auto;
+  }
+  .lie-prompt { width: 100%; }
+  /* The cruise seller ASKS something, so his rows need a line above them that
+     is the question. It is styled as speech — dark plate, quoted — rather than
+     as another button, or the player reads it as a fourth thing to click. */
+  .prompt-ask {
+    padding: 9px 18px; border: 2px solid #000; border-radius: 2px;
+    background: #0d1118; color: #ffe9b8; text-align: center;
+    font-family: var(--mono); font-size: 14px; font-weight: 600; letter-spacing: .02em;
+    box-shadow: 0 3px 0 rgba(0, 0, 0, 0.28);
+  }
+  /* The theatre's chairs. Same group as the slot machine's, sat a little
+     lower so it clears the crosshair when you are facing the stage. */
+  #operaPromptGroup {
+    position: fixed; left: 50%; top: calc(50% + 54px); z-index: 12;
+    transform: translate(-50%, 8px); display: flex; flex-direction: column; gap: 9px;
+    width: min(500px, calc(100vw - 32px)); opacity: 0; visibility: hidden; pointer-events: none;
+    transition: opacity .14s ease, transform .14s ease, visibility .14s;
+  }
+  #operaPromptGroup.show {
+    transform: translate(-50%, 0); opacity: 1; visibility: visible; pointer-events: auto;
+  }
+  #slotPromptGroup {
+    position: fixed; left: 50%; top: calc(50% + 42px); z-index: 12;
+    transform: translate(-50%, 8px); display: flex; flex-direction: column; gap: 9px;
+    width: min(470px, calc(100vw - 32px)); opacity: 0; visibility: hidden; pointer-events: none;
+    transition: opacity .14s ease, transform .14s ease, visibility .14s;
+  }
+  #slotPromptGroup.show {
+    transform: translate(-50%, 0); opacity: 1; visibility: visible; pointer-events: auto;
+  }
+  #slotGameOverlay {
+    position: fixed; inset: 0; z-index: 30; display: none; place-items: center;
+    padding: 20px; background: radial-gradient(circle, rgba(80, 8, 24, .72), rgba(2, 2, 7, .96));
+    font-family: var(--mono); color: #fff6d4;
+  }
+  #slotGameOverlay.show { display: grid; }
+  .slot-cabinet {
+    position: relative; width: min(760px, calc(100vw - 48px)); padding: 30px 72px 34px 38px;
+    border: 10px solid #bd861f; border-radius: 38px 38px 22px 22px;
+    background: linear-gradient(145deg, #300208, #09070b 48%, #3c050b);
+    box-shadow: 0 0 0 5px #4b2804, 0 0 55px #ffb00066, inset 0 0 40px #000;
+    text-align: center;
+  }
+  .slot-title { margin: 0 0 22px; color: #ffd65a; font: 900 clamp(25px, 5vw, 48px) Impact, sans-serif; letter-spacing: .12em; text-shadow: 0 3px #8b1515, 0 0 16px #ffb300; }
+  .slot-reels { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; padding: 18px; border: 6px solid #e1b640; border-radius: 15px; background: #09090d; }
+  .slot-reel { display: grid; place-items: center; aspect-ratio: 1; overflow: hidden; border: 4px solid #7d5815; border-radius: 10px; background: linear-gradient(#ddd, #fff 48%, #d8d8d8); color: #111; font-size: clamp(55px, 12vw, 112px); line-height: 1; }
+  .slot-reel.spinning { animation: slot-rattle .09s infinite alternate; filter: blur(2px); }
+  @keyframes slot-rattle { to { transform: translateY(4px); } }
+  .slot-lever { position: absolute; right: -34px; top: 38%; width: 22px; height: 150px; border-radius: 12px; background: linear-gradient(90deg, #6c480d, #ffe083, #80530b); transform-origin: 50% 90%; transition: transform .2s; box-shadow: 3px 3px 8px #000; }
+  .slot-lever::before { content: ""; position: absolute; left: 50%; top: -28px; width: 58px; height: 58px; transform: translateX(-50%); border-radius: 50%; background: radial-gradient(circle at 35% 30%, #ff6570, #ac0012 58%, #420007); box-shadow: 0 0 18px #ff263d; }
+  .slot-cabinet.pulling .slot-lever { transform: rotate(24deg); }
+  #slotStatus { min-height: 52px; margin: 22px 0 8px; font-size: clamp(16px, 2.6vw, 23px); font-weight: 800; }
+  #slotStatus.win { color: #ffe55f; text-shadow: 0 0 14px #ffb000; }
+  #slotStatus.lose { color: #ff9ca5; }
+  .slot-enter { color: #fff; opacity: .8; font-size: 14px; }
+  #slotReplayGroup { display: none; gap: 10px; margin-top: 16px; }
+  #slotReplayGroup.show { display: grid; grid-template-columns: 1fr 1fr; }
+  @media (max-width: 620px) { .slot-cabinet { padding: 22px 35px 28px 20px; } .slot-lever { right: -25px; height: 105px; } }
+
+  /* ---------- mode gate: only one engine's DOM is active at a time ---------- */
+  /* #furniturePrompt is excluded here: the cyberpunk city (main.js) reuses it
+     for its own return-to-L.A. prompt but never gets engine="world" (that tag
+     is only for the LA/zoo worlds), so gating it here would always hide it
+     there. Its own opacity/visibility rule above already keeps it hidden
+     until JS adds .show, so it doesn't need this !important gate too. */
+  html:not([data-engine="world"]) #overlay,
+  html:not([data-engine="world"]) #crosshair,
+  html:not([data-engine="world"]) #liePromptGroup,
+  html:not([data-engine="world"]) #travelPromptGroup,
+  html:not([data-engine="world"]) #planePromptGroup,
+  html:not([data-engine="world"]) #kneelPromptGroup,
+  html:not([data-engine="world"]) #cruisePromptGroup,
+  html:not([data-engine="world"]) #cabinPromptGroup,
+  html:not([data-engine="world"]) #islandPromptGroup,
+  html:not([data-engine="world"]) #tenderPromptGroup,
+  html:not([data-engine="world"]) #slotPromptGroup,
+  html:not([data-engine="world"]) #operaPromptGroup,
+  html:not([data-engine="world"]) #slotGameOverlay,
+  html:not([data-engine="world"]) #hud { display: none !important; }
+
+  html[data-engine="world"] #loader,
+  html[data-engine="world"] #menu,
+  html[data-engine="world"] #pause,
+  html[data-engine="world"] #stats,
+  html[data-engine="world"] #fps,
+  html[data-engine="world"] #msg,
+  html[data-engine="world"] #fade,
+  html[data-engine="world"] #errOv { display: none !important; }
+
+  /* …and within the shared overlay, only the briefing for the map being run. */
+  html[data-mode="airport"] #overlay {
+    background: radial-gradient(circle at 65% 30%, rgba(142, 200, 224, 0.16), rgba(5, 8, 15, 0.95) 60%);
+  }
+  html[data-mode="airport"] #panel .tag { color: var(--airport-accent); }
+  html[data-mode="airport"] #startBtn {
+    border-color: rgba(142, 200, 224, 0.55);
+    background: linear-gradient(90deg, rgba(142, 200, 224, 0.38), rgba(160, 180, 210, 0.22));
+  }
+  html[data-mode="shinto"] #overlay {
+    background: radial-gradient(circle at 65% 30%, rgba(255, 96, 80, 0.16), rgba(5, 8, 15, 0.95) 60%);
+  }
+  html[data-mode="shinto"] #panel .tag { color: var(--shinto-accent); }
+  html[data-mode="shinto"] #startBtn {
+    border-color: rgba(255, 96, 80, 0.55);
+    background: linear-gradient(90deg, rgba(255, 96, 80, 0.38), rgba(220, 140, 160, 0.22));
+  }
+  html[data-mode="beach"] #overlay {
+    background: radial-gradient(circle at 65% 30%, rgba(255, 168, 92, 0.18), rgba(5, 8, 15, 0.95) 60%);
+  }
+  html[data-mode="beach"] #panel .tag { color: var(--beach-accent); }
+  html[data-mode="beach"] #startBtn {
+    border-color: rgba(255, 168, 92, 0.55);
+    background: linear-gradient(90deg, rgba(255, 168, 92, 0.38), rgba(95, 215, 255, 0.22));
+  }
+  html[data-mode="cruise"] #overlay {
+    background: radial-gradient(circle at 65% 30%, rgba(255, 217, 138, 0.18), rgba(5, 8, 15, 0.95) 60%);
+  }
+  html[data-mode="cruise"] #panel .tag { color: var(--cruise-accent); }
+  html[data-mode="cruise"] #startBtn {
+    border-color: rgba(255, 217, 138, 0.55);
+    background: linear-gradient(90deg, rgba(255, 217, 138, 0.38), rgba(95, 215, 255, 0.22));
+  }
+  /* One selector list, and it must STAY one list: the cruise rules above were
+     first pasted into the middle of it, which left `.brief-la` … `.brief-shinto`
+     as part of the cruise overlay's background rule instead of a display:none —
+     so every map's briefing showed at once on the start screen. */
+  html:not([data-mode="la"]) .brief-la,
+  html:not([data-mode="zoo"]) .brief-zoo,
+  html:not([data-mode="airport"]) .brief-airport,
+  html:not([data-mode="shinto"]) .brief-shinto,
+  html:not([data-mode="beach"]) .brief-beach,
+  html:not([data-mode="cruise"]) .brief-cruise,
+  html:not([data-mode="resort"]) .brief-resort,
+  html:not([data-mode="jungle"]) .brief-jungle { display: none !important; }
+
+  #panelResort { grid-column: 2 / 4; grid-row: 5; justify-self: end; }
+  .resort-panel { border-color: #59d9df66; background: linear-gradient(145deg,#153c42aa,#07141bcc); }
+  #enterBtnResort { color: #d9fbf7; text-shadow: none; border-color: #83edf099; }
+  .accent-resort { color: #83edf0; }
+  html[data-mode="resort"] #hud { bottom: 78px; left: 20px; font-size: 11px; }
+  .brief-resort .time-toggle { display: flex; margin-top: 18px; border: 1px solid #83edf055; border-radius: 6px; overflow: hidden; }
+  #resortTimeControls { position: fixed; left: 20px; bottom: 20px; z-index: 15; display: flex; gap: 8px; padding: 6px; background: #071b27bb; border: 1px solid #ffffff22; border-radius: 8px; }
+  #resortTimeControls button { padding: 9px 13px; color: #d6e9e8; font-size: 12px; border-radius: 4px; }
+  #resortTimeControls button.active { color: #073441; background: #b4ede7; }
+  .resort-action { position: fixed; left: 50%; bottom: 85px; transform: translateX(-50%); z-index: 16; padding: 15px 22px; border: 1px solid #e8d7b388; border-radius: 6px; color: #fff8df; background: #153c3ded; font-size: 13px; }
+  .resort-action[hidden] { display: none; }
+  #resortLieAction { bottom: 140px; }
+  html[data-mode="resort"] #overlay { background: radial-gradient(circle at 65% 25%,#16778355,#061722ee 65%); }
+  html[data-mode="resort"] #panel .tag { color: #83edf0; }
+  @media (max-width: 1000px) { #panelResort { grid-column: 1 / -1; grid-row: 9; justify-self: center; } }
+  @media (max-width: 600px) { #resortTimeControls { left: 8px; bottom: 10px; } #resortTimeControls button { padding: 8px; } }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "./vendor/three/three.module.js",
+  "three/addons/": "./vendor/addons/",
+  "three/tsl": "./vendor/three/three.tsl.js",
+  "three/webgpu": "./vendor/three/three.webgpu.js"
+}}
+</script>
+</head>
+<body>
+<div id="app"></div>
+<div id="loader">
+  <div class="p-kicker">Presented by</div>
+  <div class="p-name">KIMI GAME</div>
+  <div class="p-rule"></div>
+  <div id="loadPct">0%</div>
+  <div id="bar"><div id="barFill"></div></div>
+  <p id="loadMsg">loading data…</p>
+  <p id="loaderCredit">Zoo lion — WildMesh 3D · Creative Commons Attribution (CC BY)</p>
+</div>
+<div id="menu">
+  <!-- Circuit board SVG overlay for animated electrical current connecting the hub to all satellites -->
+  <svg id="circuitSvg" class="circuit-svg" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <!-- Gradients for electrical current paths -->
+      <linearGradient id="grad-cyber" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stop-color="#5fd7ff" stop-opacity="1" />
+        <stop offset="50%" stop-color="#ff4fd8" stop-opacity="1" />
+        <stop offset="100%" stop-color="#ff4fd8" stop-opacity="1" />
+      </linearGradient>
+      <linearGradient id="grad-zoo" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stop-color="#5fd7ff" stop-opacity="1" />
+        <stop offset="50%" stop-color="#ffbe5c" stop-opacity="1" />
+        <stop offset="100%" stop-color="#ffbe5c" stop-opacity="1" />
+      </linearGradient>
+      <linearGradient id="grad-airport" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stop-color="#5fd7ff" stop-opacity="1" />
+        <stop offset="50%" stop-color="#8ec8e0" stop-opacity="1" />
+        <stop offset="100%" stop-color="#8ec8e0" stop-opacity="1" />
+      </linearGradient>
+      <linearGradient id="grad-shinto" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stop-color="#8ec8e0" stop-opacity="1" />
+        <stop offset="50%" stop-color="#ff6050" stop-opacity="1" />
+        <stop offset="100%" stop-color="#ff6050" stop-opacity="1" />
+      </linearGradient>
+      <linearGradient id="grad-beach" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stop-color="#5fd7ff" stop-opacity="1" />
+        <stop offset="50%" stop-color="#ffa85c" stop-opacity="1" />
+        <stop offset="100%" stop-color="#ffa85c" stop-opacity="1" />
+      </linearGradient>
+      <linearGradient id="grad-cruise" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stop-color="#ffa85c" stop-opacity="1" />
+        <stop offset="50%" stop-color="#ffd98a" stop-opacity="1" />
+        <stop offset="100%" stop-color="#ffd98a" stop-opacity="1" />
+      </linearGradient>
+      <linearGradient id="grad-jungle" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stop-color="#ffd98a" stop-opacity="1" />
+        <stop offset="50%" stop-color="#7fe0a0" stop-opacity="1" />
+        <stop offset="100%" stop-color="#7fe0a0" stop-opacity="1" />
+      </linearGradient>
+    </defs>
+    <!-- Dynamic paths generated & updated via JS -->
+    <g id="circuitTracks"></g>
+    <g id="circuitPulses"></g>
+    <g id="circuitNodes"></g>
+  </svg>
+
+  <!-- Scrollable Hub Container for cards -->
+  <div id="menuHubScroll">
+    <div id="menuHubArea">
+      <!-- TOP-LEFT SATELLITE: CYBERPUNK MEGAPOLIS -->
+      <div class="la-panel cyber-panel" id="panelCyber" data-target="cyber">
+        <div class="kicker">Satellite 01 · Web-Swing</div>
+        <h2>CYBERPUNK<br><span class="accent-cyber">MEGAPOLIS</span></h2>
+        <div id="brandRuleCyber"></div>
+        <div class="la-card m-card sel" data-g="girl">
+          <span class="m-tag">Runner 01</span>
+          <span class="m-name">Survival Girl</span>
+        </div>
+        <button id="enterBtn" class="enter-btn ready">Enter Game</button>
+      </div>
+
+      <!-- TOP-RIGHT SATELLITE: HEADING TO THE AIRPORT -->
+      <div class="la-panel airport-panel" id="panelAirport" data-target="airport">
+        <div class="kicker">Satellite 02 · Runway</div>
+        <h2>HEADING TO<br><span class="accent-airport">THE AIRPORT</span></h2>
+        <div id="brandRuleAirport"></div>
+        <div class="la-card">
+          <span class="m-tag">Runner 01</span>
+          <span class="m-name">World Traveler</span>
+        </div>
+        <button id="enterBtnAirport" class="enter-btn ready">Enter Game</button>
+      </div>
+
+      <!-- CENTER PIVOT: CHILLING IN L.A. -->
+      <div class="la-panel pivot-panel" id="panelLA" data-target="la">
+        <div class="hub-badge"><span class="hub-pulse"></span> PIVOT CENTRAL</div>
+        <div class="kicker">Hub Principal</div>
+        <h2>CHILLING IN<br><span class="accent-la">L.A.</span></h2>
+        <div id="brandRuleLA"></div>
+        <div class="la-card">
+          <span class="m-tag">Runner 01</span>
+          <span class="m-name">California Girl</span>
+        </div>
+        <button id="enterBtnLA" class="enter-btn ready">Enter Game</button>
+      </div>
+
+      <!-- BOTTOM-LEFT SATELLITE: A TRIP TO THE ZOO -->
+      <div class="la-panel zoo-panel" id="panelZoo" data-target="zoo">
+        <div class="kicker">Satellite 03 · Savanna</div>
+        <h2>A TRIP TO<br><span class="accent-zoo">THE ZOO</span></h2>
+        <div id="brandRuleZoo"></div>
+        <div class="la-card">
+          <span class="m-tag">Runner 01</span>
+          <span class="m-name">Zoo Day Girl</span>
+        </div>
+        <button id="enterBtnZoo" class="enter-btn ready">Enter Game</button>
+      </div>
+
+      <!-- BOTTOM-RIGHT SATELLITE: VISIT TO A SHINTO SHRINE — hangs off
+           satellite 02 (the airport), the only way to reach Japan from L.A. -->
+      <div class="la-panel shinto-panel" id="panelShinto" data-target="shinto">
+        <div class="kicker">Satellite 04 · Kyoto</div>
+        <h2>VISIT TO A<br><span class="accent-shinto">SHINTO SHRINE</span></h2>
+        <div id="brandRuleShinto"></div>
+        <div class="la-card">
+          <span class="m-tag">Runner 01</span>
+          <span class="m-name">Kyoto Traveler</span>
+        </div>
+        <button id="enterBtnShinto" class="enter-btn ready">Enter Game</button>
+      </div>
+
+      <!-- BOTTOM-CENTRE SATELLITE: ALLER À LA PLAGE — sits directly under the
+           L.A. pivot because it is the villa's own beach, one drive away. -->
+      <div class="la-panel beach-panel" id="panelBeach" data-target="beach">
+        <div class="kicker">Satellite 05 · Shoreline</div>
+        <h2>ALLER À<br><span class="accent-beach">LA PLAGE</span></h2>
+        <div id="brandRuleBeach"></div>
+        <div class="la-card">
+          <span class="m-tag">Runner 01</span>
+          <span class="m-name">Baywatch Girl</span>
+        </div>
+        <button id="enterBtnBeach" class="enter-btn ready">Enter Game</button>
+      </div>
+
+      <!-- HANGS OFF SATELLITE 05: LA CROISIÈRE S'AMUSE — the beach ticket
+           office is the only way aboard, so this card sits under the shoreline
+           and the circuit is drawn from there, not from the L.A. pivot. -->
+      <div class="la-panel cruise-panel" id="panelCruise" data-target="cruise">
+        <div class="kicker">Satellite 06 · Paquebot</div>
+        <h2>LA CROISIÈRE<br><span class="accent-cruise">S'AMUSE</span></h2>
+        <div id="brandRuleCruise"></div>
+        <div class="la-card">
+          <span class="m-tag">Runner 01</span>
+          <span class="m-name">Cruise Girl</span>
+        </div>
+        <button id="enterBtnCruise" class="enter-btn ready">Enter Game</button>
+      </div>
+
+      <!-- HANGS OFF SATELLITE 06: PROMENADE TROPICALE — the island seen from
+           the liner's rail; aboard, look at it and the ship offers the tender. -->
+      <div class="la-panel jungle-panel" id="panelJungle" data-target="jungle">
+        <div class="kicker">Satellite 07 · L'île</div>
+        <h2>PROMENADE<br><span class="accent-jungle">TROPICALE</span></h2>
+        <div id="brandRuleJungle"></div>
+        <div class="la-card">
+          <span class="m-tag">Runner 01</span>
+          <span class="m-name">Jungle Girl</span>
+        </div>
+        <button id="enterBtnJungle" class="enter-btn ready">Enter Game</button>
+      </div>
+      <div class="la-panel resort-panel" id="panelResort" data-target="resort">
+        <div class="kicker">Satellite 08 · Lagon polynésien</div>
+        <h2>VILLAGE<br><span class="accent-resort">TOURISTIQUE</span></h2>
+        <div class="la-card"><span class="m-tag">L’île · Côte ouest</span><span class="m-name">Bungalows sur pilotis</span></div>
+        <button id="enterBtnResort" class="enter-btn ready">Explorer le village</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Pink elevator rail on the right side -->
+  <div id="menuMapsBar" role="scrollbar" aria-controls="menuHubScroll" aria-orientation="vertical" aria-hidden="true">
+    <div id="menuMapsThumb"></div>
+  </div>
+</div>
+<div id="pause">
+  <div class="p-box">
+    <div class="p-title">已暂停</div>
+    <div class="p-sub">点击或按 Enter 继续</div>
+  </div>
+</div>
+<div id="stats">
+  <div class="panel"><div class="v"><span id="stSpeed">0</span><small>km/h</small></div><div class="k">速度</div></div>
+  <div class="panel"><div class="v"><span id="stHeight">0</span><small>m</small></div><div class="k">高度</div></div>
+  <div class="panel"><div class="v" id="stState">—</div><div class="k">状态</div></div>
+</div>
+<div id="fps"></div>
+<div id="msg"></div>
+<div id="fade"></div>
+<div id="errOv" role="alert">
+  <div class="e-box">
+    <div class="e-title">渲染中断</div>
+    <div class="e-sub" id="errMsg">Render interrupted — WebGL context lost.</div>
+    <button class="e-btn" id="errRetry">重新加载 · Retry</button>
+  </div>
+</div>
+<div id="overlay">
+  <div id="panel">
+    <div class="brief-la">
+      <span class="tag">Nouvelle map</span>
+      <h1>Villa luxueuse — Los Angeles</h1>
+      <p>Villa californienne de plain-pied: cour d'entrée et bassin, séjour cathédrale ouvert sur la terrasse, cuisine ouverte avec îlot, suite parentale et chambre d'amis, garage. Côté canyon: piscine à débordement, spa, pergola, cuisine d'été et brasero.</p>
+      <p>Vous démarrez sur l'allée d'entrée: la porte est ouverte, la piscine est derrière la maison.</p>
+      <p>Contrôles: <b>WASD</b> se déplacer, <b>Souris</b> ou <b>flèches</b> pour regarder, <b>Space</b> sauter / tenir pour tirer la toile, <b>E</b> zip, <b>Shift</b> sprint, <b>R</b> reset. Approchez-vous d'une chaise pour vous asseoir ou d'un lit pour choisir un réveil de jour ou de nuit; utilisez ensuite <b>WASD</b> ou <b>Space</b> pour vous relever.</p>
+      <p class="credit">Chat 3D — kenchoo / Guillaume Bolis · CC BY · Voitures 3D — Quaternius · CC0</p>
+      <div id="timeToggle">
+        <button class="tt-btn active" data-time="day">☀ Day</button>
+        <button class="tt-btn" data-time="night">🌙 Night</button>
+      </div>
+    </div>
+    <div class="brief-zoo">
+      <span class="tag">Nouvelle map</span>
+      <h1>Une journée au zoo</h1>
+      <p>Vous arrivez sur le parking, face à la billetterie. Passé les tourniquets, un chemin de terre fait le tour du parc: la plaine des lions derrière sa vitre, le grand paddock des zèbres et son bassin, l'enclos grillagé des dragons de Komodo, la pelouse des paons et la basse-cour.</p>
+      <p>Au centre, la place des chalets: le restaurant, sa terrasse, et la boutique de peluches.</p>
+      <p>Contrôles: <b>WASD</b> se déplacer, <b>Souris</b> ou <b>flèches</b> pour regarder, <b>Space</b> sauter, <b>Shift</b> sprint, <b>R</b> reset. Approchez-vous d'un banc ou d'une table de terrasse pour vous asseoir, puis <b>WASD</b> ou <b>Space</b> pour vous relever.</p>
+      <p class="credit">Lion 3D — WildMesh 3D · CC BY</p>
+    </div>
+    <div class="brief-airport">
+      <span class="tag">Nouvelle map</span>
+      <h1>Heading to the airport</h1>
+      <p>Vous descendez devant le terminal: hall d'enregistrement et dépose-bagages, couloir de sécurité, puis la salle d'embarquement ouverte sur le tarmac. Café, boutique de souvenirs, et à travers la baie vitrée les avions qui atterrissent et décollent.</p>
+      <p>Vous démarrez sur le dépose-minute, face aux portes du hall.</p>
+      <p>Contrôles: <b>WASD</b> se déplacer, <b>Souris</b> ou <b>flèches</b> pour regarder, <b>Space</b> sauter, <b>Shift</b> sprint, <b>R</b> reset. Approchez-vous d'une chaise pour vous asseoir, puis <b>WASD</b> ou <b>Space</b> pour vous relever.</p>
+      <p class="credit">Voyageurs — Ready Player Me (animation library)</p>
+    </div>
+    <div class="brief-shinto">
+      <span class="tag">Nouvelle map</span>
+      <h1>Visite d'un temple shinto (Japon)</h1>
+      <p>Sanctuaire shinto traditionnel niché au cœur d'un jardin japonais d'un réalisme saisissant : grand Torii vermillon, allée pavée bordée de lanternes de pierre (tōrō), pavillon de purification (chōzuya), pont voûté en bois laqué rouge (taiko-bashi) enjambant un étang aux carpes koï, pavillon principal (honden/haiden) aux toitures courbées et ornements sacrés (shimenawa & shide), forêt de bambous géants et cerisiers en fleurs (sakura) dont les pétales voltigent dans l'air.</p>
+      <p>Vous arrivez sur le parking en bordure du sanctuaire, face au Torii d'entrée.</p>
+      <p>Contrôles: <b>WASD</b> se déplacer, <b>Souris</b> ou <b>flèches</b> pour regarder, <b>Space</b> sauter, <b>Shift</b> sprint, <b>R</b> reset. Approchez-vous de l'autel pour vous agenouiller et choisir le jour ou la nuit, de la voiture pour retourner à l'aéroport de L.A., ou des bancs pour vous asseoir.</p>
+      <p class="credit">Sanctuaire Shinto & Jardin Zen — Cyberpunk Megapolis</p>
+      <div id="timeToggle">
+        <button class="tt-btn active" data-time="day">☀ Day</button>
+        <button class="tt-btn" data-time="night">🌙 Night</button>
+      </div>
+    </div>
+    <div class="brief-beach">
+      <span class="tag">Nouvelle map</span>
+      <h1>Aller à la plage de L.A.</h1>
+      <p>Vous arrivez sur le parking, derrière la corniche. Passé le muret, un escalier descend sur le sable: la plage s'ouvre en grand, la mer est en face, et les falaises ferment la baie de chaque côté.</p>
+      <p>Vous pouvez entrer dans l'eau jusqu'à la taille — au-delà, le fond décroche. La voiture vous ramène à la villa quand vous voulez. Un parasol porte un fanion orange : son tapis, libre et à l'ombre, est le vôtre — approchez-vous pour vous allonger, <b>WASD</b> ou <b>Space</b> pour vous relever.</p>
+      <p>Contrôles: <b>WASD</b> se déplacer, <b>Souris</b> ou <b>flèches</b> pour regarder, <b>Space</b> sauter / tenir pour tirer la toile, <b>E</b> zip, <b>Shift</b> sprint, <b>R</b> reset.</p>
+      <p class="credit">Plage de L.A. — Cyberpunk Megapolis</p>
+      <div id="timeToggle" class="tt-3">
+        <button class="tt-btn active" data-time="day">☀ Jour</button>
+        <button class="tt-btn" data-time="sunset">🌅 Fin de journée</button>
+        <button class="tt-btn" data-time="night">🌙 Nuit</button>
+      </div>
+    </div>
+    <div class="brief-resort">
+      <span class="tag">L’île · Côte ouest</span>
+      <h1>Village touristique polynésien</h1>
+      <p>Un lagon turquoise, des bungalows sur pilotis sous leurs toits de chaume, des jardins d’hibiscus et un massif volcanique à l’horizon.</p>
+      <p>Explorez les pontons, entrez dans les bungalows, baignez-vous dans le lagon et les piscines privées, ou reposez-vous dans le hamac.</p>
+      <p><b>WASD</b> marcher / nager · <b>Souris ou flèches</b> regarder · <b>E</b> hamac / sentier vers la forêt · <b>Espace</b> sauter · <b>R</b> revenir à l’accueil · <b>Échap</b> pause.</p>
+      <div class="time-toggle tt-3"><button class="tt-btn active" data-time="day">☀ Jour</button><button class="tt-btn" data-time="sunset">◒ Coucher</button><button class="tt-btn" data-time="night">☾ Nuit</button></div>
+    </div>
+    <div class="brief-jungle">
+      <span class="tag">Nouvelle map</span>
+      <h1>Promenade tropicale — la cascade</h1>
+      <p>L'île que longe le paquebot. La chaloupe vous dépose au ponton d'une anse de sable blanc; derrière les cocotiers, un sentier monte à travers la forêt tropicale jusqu'à une cascade qui tombe d'une falaise dans un bassin.</p>
+      <p>On entre dans le lagon et dans le bassin jusqu'à la taille. Pour rentrer à bord, retournez au bout du ponton: la chaloupe vous attend.</p>
+      <p>La nuit, un feu de camp brûle sur la plage: approchez du rondin et appuyez sur <b>E</b> pour vous asseoir près du feu, une couverture sur les épaules.</p>
+      <p>Contrôles: <b>WASD</b> se déplacer, <b>Souris</b> ou <b>flèches</b> pour regarder, <b>Space</b> sauter / tenir pour tirer la toile, <b>E</b> zip, <b>Shift</b> sprint, <b>R</b> reset.</p>
+      <p class="credit">L'île — Cyberpunk Megapolis</p>
+      <div id="timeToggle">
+        <button class="tt-btn active" data-time="day">☀ Jour</button>
+        <button class="tt-btn" data-time="night">🌙 Nuit</button>
+      </div>
+    </div>
+    <div class="brief-cruise">
+      <span class="tag">Nouvelle map</span>
+      <h1>Croisière de luxe</h1>
+      <p>Vous embarquez sur le pont promenade du paquebot, à la coupée. Vers la proue, la salle de bal et sa piste de danse sous les lustres; vers la poupe, le casino — roulette, black-jack et machines à sous. Entre les deux, la coursive des cabines: la vôtre porte le numéro 214.</p>
+      <p>Un escalier monte au pont piscine: bassin, transats, parasols et bar sous la cheminée.</p>
+      <p>Pour débarquer, allongez-vous sur le lit de votre cabine et choisissez: revenir à la plage de L.A., ou vous relever à bord de jour ou de nuit.</p>
+      <p>Contrôles: <b>WASD</b> se déplacer, <b>Souris</b> ou <b>flèches</b> pour regarder, <b>Space</b> sauter, <b>Shift</b> sprint, <b>R</b> reset.</p>
+      <p class="credit">Paquebot de croisière — Cyberpunk Megapolis · Invités salle de bal — Mixamo</p>
+      <div id="timeToggle">
+        <button class="tt-btn active" data-time="day">☀ Jour</button>
+        <button class="tt-btn" data-time="night">🌙 Nuit</button>
+      </div>
+    </div>
+    <button id="startBtn"><span class="brief-la">Entrer dans la villa</span><span class="brief-zoo">Entrer dans le zoo</span><span class="brief-airport">Entrer dans l'aéroport</span><span class="brief-shinto">Entrer dans le temple</span><span class="brief-beach">Descendre à la plage</span><span class="brief-cruise">Embarquer</span><span class="brief-jungle">Débarquer sur l'île</span><span class="brief-resort">Explorer le village</span></button>
+  </div>
+</div>
+<button id="furniturePrompt" type="button" aria-hidden="true"></button>
+<div id="liePromptGroup" role="group" aria-label="Choisir l'heure du réveil" aria-hidden="true">
+  <button id="lieDayPrompt" class="lie-prompt" type="button">S'allonger et se réveiller le jour</button>
+  <button id="lieNightPrompt" class="lie-prompt" type="button">S'allonger et se réveiller la nuit</button>
+</div>
+<div id="kneelPromptGroup" role="group" aria-label="Choisir le moment de la prière" aria-hidden="true">
+  <button id="kneelDayPrompt" class="lie-prompt" type="button">S'agenouiller et se relever le jour</button>
+  <button id="kneelNightPrompt" class="lie-prompt" type="button">S'agenouiller et se relever la nuit</button>
+</div>
+<div id="travelPromptGroup" role="group" aria-label="Choisir une destination" aria-hidden="true">
+  <button id="travelCyberpunkPrompt" class="lie-prompt" type="button">Voyager à Cyberpunk Megapolis</button>
+  <button id="travelZooPrompt" class="lie-prompt" type="button">Voyager au zoo</button>
+  <button id="travelAirportPrompt" class="lie-prompt" type="button">Voyager à l'aéroport</button>
+  <button id="travelBeachPrompt" class="lie-prompt" type="button">Aller à la plage</button>
+</div>
+<div id="planePromptGroup" role="group" aria-label="Choisir une destination de vol" aria-hidden="true">
+  <button id="planeDestLaPrompt" class="lie-prompt" type="button">1 — Retour à LA</button>
+  <button id="planeDestShintoPrompt" class="lie-prompt" type="button">2 — Temple shinto au Japon</button>
+</div>
+<!-- The cruise ticket seller on Ocean Front Walk (main-BEACH.js), and the bed
+     in cabin 214 aboard the ship (main-CRUISE.js). Both are questions with
+     fixed answers, so both are prompt GROUPS rather than the single shared
+     #furniturePrompt button. -->
+<div id="cruisePromptGroup" role="group" aria-label="Partir en croisière" aria-hidden="true">
+  <div class="prompt-ask">« Voulez-vous partir en croisière ? »</div>
+  <button id="cruiseYesPrompt" class="lie-prompt" type="button">Oui — embarquer sur le paquebot</button>
+  <button id="cruiseNoPrompt" class="lie-prompt" type="button">Non — pas aujourd'hui</button>
+</div>
+<div id="cabinPromptGroup" role="group" aria-label="S'allonger dans la cabine" aria-hidden="true">
+  <button id="cabinBeachPrompt" class="lie-prompt" type="button">S'allonger et se lever à la plage de L.A.</button>
+  <button id="cabinDayPrompt" class="lie-prompt" type="button">S'allonger et se lever dans le bateau de croisière de jour</button>
+  <button id="cabinNightPrompt" class="lie-prompt" type="button">S'allonger et se lever dans le bateau de croisière de nuit</button>
+</div>
+<!-- The island from the liner's rail (main-CRUISE.js), and the tender back
+     at the island's jetty (main-JUNGLE.js): a question each, both leave the map. -->
+<div id="islandPromptGroup" role="group" aria-label="Débarquer sur l'île" aria-hidden="true">
+  <div class="prompt-ask">« Débarquer dans la forêt tropicale ? »</div>
+  <button id="islandYesPrompt" class="lie-prompt" type="button">Oui — prendre la chaloupe jusqu'à l'île</button>
+  <button id="islandNoPrompt" class="lie-prompt" type="button">Non — rester à bord</button>
+</div>
+<div id="tenderPromptGroup" role="group" aria-label="Remonter à bord" aria-hidden="true">
+  <div class="prompt-ask">« Remonter à bord du paquebot ? »</div>
+  <button id="tenderYesPrompt" class="lie-prompt" type="button">Oui — reprendre la chaloupe</button>
+  <button id="tenderNoPrompt" class="lie-prompt" type="button">Non — rester sur l'île</button>
+</div>
+<div id="operaPromptGroup" role="dialog" aria-label="S'asseoir au théâtre" aria-hidden="true">
+  <div class="prompt-ask">« Voulez-vous vous asseoir&nbsp;? »</div>
+  <button id="operaYesPrompt" class="lie-prompt" type="button">S'asseoir et assister au spectacle kabuki</button>
+  <button id="operaNoPrompt" class="lie-prompt" type="button">Non — rester debout</button>
+</div>
+<div id="slotPromptGroup" role="dialog" aria-label="Jouer à la machine à sous" aria-hidden="true">
+  <div class="prompt-ask">Voulez-vous jouer à la machine à sous&nbsp;?</div>
+  <button id="slotYesPrompt" class="lie-prompt" type="button">Oui</button>
+  <button id="slotNoPrompt" class="lie-prompt" type="button">Non</button>
+</div>
+<div id="slotGameOverlay" role="dialog" aria-modal="true" aria-label="Machine à sous" aria-hidden="true">
+  <div id="slotCabinet" class="slot-cabinet">
+    <div class="slot-title">★ JACKPOT 777 ★</div>
+    <div class="slot-reels" aria-label="Rouleaux de la machine à sous">
+      <div class="slot-reel" id="slotReel0">🍒</div>
+      <div class="slot-reel" id="slotReel1">💎</div>
+      <div class="slot-reel" id="slotReel2">7️⃣</div>
+    </div>
+    <div class="slot-lever" aria-hidden="true"></div>
+    <div id="slotStatus" aria-live="polite">Appuyez sur Entrée pour actionner la manette</div>
+    <div class="slot-enter">TOUCHE ENTRÉE</div>
+    <div id="slotReplayGroup" role="group" aria-label="Rejouer">
+      <div class="prompt-ask" style="grid-column: 1 / -1">Rejouer&nbsp;?</div>
+      <button id="slotReplayYes" class="lie-prompt" type="button">Oui — Rejouer</button>
+      <button id="slotReplayNo" class="lie-prompt" type="button">Non — Quitter</button>
+    </div>
+  </div>
+</div>
+<div id="crosshair"></div>
+<div id="hud">Mode: <b id="mode">air</b> · Vitesse: <b id="speed">0</b> km/h · Hauteur: <b id="height">0</b> m</div>
+<script>
+  const laNightSelected = new URLSearchParams(location.search).get('night') === '1';
+  // The beach has THREE time states and owns its own toggle (see setBeachTime
+  // in main-BEACH.js). This two-state sync would light "day" and "sunset" at
+  // the same time, so it stands aside there rather than being generalised —
+  // the other four maps genuinely are day/night.
+  const syncLaTimeButtons = selectedNight => {
+    if (['beach', 'resort'].includes(document.documentElement.dataset.mode)) return;
+    document.querySelectorAll('.tt-btn').forEach(btn => {
+      const isNightBtn = btn.dataset.time === 'night';
+      btn.classList.toggle('active', selectedNight ? isNightBtn : !isNightBtn);
+    });
+    window.__nightMode = selectedNight;
+  };
+  syncLaTimeButtons(laNightSelected);
+  if (document.documentElement.dataset.mode === 'la') {
+    const credit = document.getElementById('loaderCredit');
+    if (credit) credit.textContent = 'Villa cat — kenchoo / Guillaume Bolis · CC BY';
+  }
+
+  // Circuit lines: most satellites hang off the L.A. pivot. Two branches hang
+  // off another satellite instead: the shrine off the airport (02→04), and
+  // the cruise off the beach (05→06).
+  function panelCircuitBox(el, svgRect) {
+    const r = el.getBoundingClientRect();
+    return {
+      x: r.left + r.width / 2 - svgRect.left,
+      y: r.top + r.height / 2 - svgRect.top,
+      left: r.left - svgRect.left,
+      right: r.right - svgRect.left,
+      top: r.top - svgRect.top,
+      bottom: r.bottom - svgRect.top,
+      w: r.width,
+      h: r.height
+    };
+  }
+
+  function updateCircuitLines() {
+    const svg = document.getElementById('circuitSvg');
+    const scrollContainer = document.getElementById('menuHubScroll');
+    const panelLA = document.getElementById('panelLA');
+    if (!svg || !scrollContainer || !panelLA) return;
+
+    const svgRect = svg.getBoundingClientRect();
+    if (svgRect.width === 0 || svgRect.height === 0) return;
+
+    const hubs = { panelLA: panelCircuitBox(panelLA, svgRect) };
+
+    const satellites = [
+      { id: 'panelCyber',   color: '#ff4fd8', grad: 'grad-cyber' },
+      { id: 'panelAirport', color: '#8ec8e0', grad: 'grad-airport' },
+      { id: 'panelZoo',     color: '#ffbe5c', grad: 'grad-zoo' },
+      // Branch from satellite 02 (the airport), not from the pivot: the shrine
+      // is reached by flying out of L.A., so the circuit hangs off the runway.
+      { id: 'panelShinto',  color: '#ff6050', grad: 'grad-shinto', hub: 'panelAirport', hubColor: '#8ec8e0' },
+      // Directly under the pivot, so it takes the vertical-stack fallback below.
+      { id: 'panelBeach',   color: '#ffa85c', grad: 'grad-beach' },
+      // Branch from satellite 05, not from the pivot.
+      { id: 'panelCruise',  color: '#ffd98a', grad: 'grad-cruise', hub: 'panelBeach', hubColor: '#ffa85c' },
+      // Branch from satellite 06: the island is reached from the liner.
+      { id: 'panelJungle',  color: '#7fe0a0', grad: 'grad-jungle', hub: 'panelCruise', hubColor: '#ffd98a' },
+      { id: 'panelResort', color: '#83edf0', grad: 'grad-jungle', hub: 'panelJungle', hubColor: '#7fe0a0' }
+    ];
+
+    let tracksHTML = '';
+    let pulsesHTML = '';
+    let nodesHTML = '';
+
+    satellites.forEach(sat => {
+      const el = document.getElementById(sat.id);
+      if (!el) return;
+      const cTarget = panelCircuitBox(el, svgRect);
+      const hubId = sat.hub || 'panelLA';
+      let cHub = hubs[hubId];
+      if (!cHub) {
+        const hubEl = document.getElementById(hubId);
+        if (!hubEl) return;
+        cHub = panelCircuitBox(hubEl, svgRect);
+        hubs[hubId] = cHub;
+      }
+      const hubColor = sat.hubColor || '#5fd7ff';
+
+      let p1 = { x: 0, y: 0 };
+      let p2 = { x: 0, y: 0 };
+      let pathD = '';
+      let parallelPathD = '';
+
+      const isLeft = cTarget.x < cHub.x - 50;
+      const isRight = cTarget.x > cHub.x + 50;
+      const isTop = cTarget.y < cHub.y;
+
+      if (isLeft && isTop) {
+        // Top-Left (Cyberpunk Megapolis)
+        p1 = { x: cHub.left, y: cHub.top + cHub.h * 0.28 };
+        p2 = { x: cTarget.right, y: cTarget.top + cTarget.h * 0.72 };
+        const midX = p2.x + (p1.x - p2.x) * 0.45;
+        const cornerR = Math.min(18, Math.max(2, Math.abs(p1.x - midX) * 0.4), Math.max(2, Math.abs(p1.y - p2.y) * 0.4));
+        pathD = `M ${p1.x} ${p1.y} L ${midX + cornerR} ${p1.y} L ${midX} ${p1.y - cornerR} L ${midX} ${p2.y + cornerR} L ${midX - cornerR} ${p2.y} L ${p2.x} ${p2.y}`;
+        parallelPathD = `M ${p1.x} ${p1.y + 6} L ${midX + cornerR + 3} ${p1.y + 6} L ${midX + 6} ${p1.y - cornerR + 2} L ${midX + 6} ${p2.y + cornerR + 6} L ${midX - cornerR + 3} ${p2.y + 6} L ${p2.x} ${p2.y + 6}`;
+      } else if (isRight && isTop) {
+        // Top-Right (Airport)
+        p1 = { x: cHub.right, y: cHub.top + cHub.h * 0.28 };
+        p2 = { x: cTarget.left, y: cTarget.top + cTarget.h * 0.72 };
+        const midX = p1.x + (p2.x - p1.x) * 0.55;
+        const cornerR = Math.min(18, Math.max(2, Math.abs(p2.x - midX) * 0.4), Math.max(2, Math.abs(p1.y - p2.y) * 0.4));
+        pathD = `M ${p1.x} ${p1.y} L ${midX - cornerR} ${p1.y} L ${midX} ${p1.y - cornerR} L ${midX} ${p2.y + cornerR} L ${midX + cornerR} ${p2.y} L ${p2.x} ${p2.y}`;
+        parallelPathD = `M ${p1.x} ${p1.y + 6} L ${midX - cornerR - 3} ${p1.y + 6} L ${midX - 6} ${p1.y - cornerR + 2} L ${midX - 6} ${p2.y + cornerR + 6} L ${midX + cornerR - 3} ${p2.y + 6} L ${p2.x} ${p2.y + 6}`;
+      } else if (isLeft && !isTop) {
+        // Bottom-Left (Zoo)
+        p1 = { x: cHub.left, y: cHub.top + cHub.h * 0.72 };
+        p2 = { x: cTarget.right, y: cTarget.top + cTarget.h * 0.28 };
+        const midX = p2.x + (p1.x - p2.x) * 0.45;
+        const cornerR = Math.min(18, Math.max(2, Math.abs(p1.x - midX) * 0.4), Math.max(2, Math.abs(p2.y - p1.y) * 0.4));
+        pathD = `M ${p1.x} ${p1.y} L ${midX + cornerR} ${p1.y} L ${midX} ${p1.y + cornerR} L ${midX} ${p2.y - cornerR} L ${midX - cornerR} ${p2.y} L ${p2.x} ${p2.y}`;
+        parallelPathD = `M ${p1.x} ${p1.y - 6} L ${midX + cornerR + 3} ${p1.y - 6} L ${midX + 6} ${p1.y + cornerR - 2} L ${midX + 6} ${p2.y - cornerR - 6} L ${midX - cornerR + 3} ${p2.y - 6} L ${p2.x} ${p2.y - 6}`;
+      } else if (isRight && !isTop) {
+        // Bottom-Right (Shinto)
+        p1 = { x: cHub.right, y: cHub.top + cHub.h * 0.72 };
+        p2 = { x: cTarget.left, y: cTarget.top + cTarget.h * 0.28 };
+        const midX = p1.x + (p2.x - p1.x) * 0.55;
+        const cornerR = Math.min(18, Math.max(2, Math.abs(p2.x - midX) * 0.4), Math.max(2, Math.abs(p2.y - p1.y) * 0.4));
+        pathD = `M ${p1.x} ${p1.y} L ${midX - cornerR} ${p1.y} L ${midX} ${p1.y + cornerR} L ${midX} ${p2.y - cornerR} L ${midX + cornerR} ${p2.y} L ${p2.x} ${p2.y}`;
+        parallelPathD = `M ${p1.x} ${p1.y - 6} L ${midX - cornerR - 3} ${p1.y - 6} L ${midX - 6} ${p1.y + cornerR - 2} L ${midX - 6} ${p2.y - cornerR - 6} L ${midX + cornerR - 3} ${p2.y - 6} L ${p2.x} ${p2.y - 6}`;
+      } else {
+        // Fallback vertical stack (beach under L.A., cruise under the beach)
+        if (isTop) {
+          p1 = { x: cHub.x, y: cHub.top };
+          p2 = { x: cTarget.x, y: cTarget.bottom };
+        } else {
+          p1 = { x: cHub.x, y: cHub.bottom };
+          p2 = { x: cTarget.x, y: cTarget.top };
+        }
+        pathD = `M ${p1.x} ${p1.y} L ${p2.x} ${p2.y}`;
+        parallelPathD = `M ${p1.x + 6} ${p1.y} L ${p2.x + 6} ${p2.y}`;
+      }
+
+      tracksHTML += `
+        <path d="${pathD}" class="circuit-base-track" stroke="${sat.color}" stroke-opacity="0.28" stroke-width="2.5" fill="none" stroke-linejoin="round" />
+        <path d="${parallelPathD}" class="circuit-micro-track" stroke="${sat.color}" stroke-opacity="0.14" stroke-width="1.2" stroke-dasharray="4 4" fill="none" stroke-linejoin="round" />
+      `;
+
+      pulsesHTML += `
+        <path d="${pathD}" class="circuit-pulse-beam" stroke="url(#${sat.grad})" stroke-width="3.5" fill="none" stroke-linejoin="round" />
+        <path d="${pathD}" class="circuit-pulse-sparkle" stroke="#ffffff" stroke-width="2.5" fill="none" stroke-linejoin="round" />
+      `;
+
+      nodesHTML += `
+        <g class="circuit-node" transform="translate(${p1.x}, ${p1.y})">
+          <circle r="7" fill="#0a0c10" stroke="${hubColor}" stroke-width="2" />
+          <circle r="3" fill="${hubColor}" class="node-dot-pulse" />
+        </g>
+        <g class="circuit-node" transform="translate(${p2.x}, ${p2.y})">
+          <circle r="7" fill="#0a0c10" stroke="${sat.color}" stroke-width="2" />
+          <circle r="3" fill="${sat.color}" class="node-dot-pulse" />
+        </g>
+      `;
+    });
+
+    const elTracks = document.getElementById('circuitTracks');
+    const elPulses = document.getElementById('circuitPulses');
+    const elNodes = document.getElementById('circuitNodes');
+    if (elTracks) elTracks.innerHTML = tracksHTML;
+    if (elPulses) elPulses.innerHTML = pulsesHTML;
+    if (elNodes) elNodes.innerHTML = nodesHTML;
+  }
+
+  // Custom pink elevator rail on the right side
+  (() => {
+    const scrollEl = document.getElementById('menuHubScroll');
+    const bar = document.getElementById('menuMapsBar');
+    const thumb = document.getElementById('menuMapsThumb');
+    const menu = document.getElementById('menu');
+    if (!scrollEl || !bar || !thumb) return;
+
+    const sync = () => {
+      const overflow = scrollEl.scrollHeight - scrollEl.clientHeight;
+      if (overflow <= 2) {
+        bar.style.display = '';
+        thumb.style.height = '100%';
+        thumb.style.top = '0px';
+        return;
+      }
+      bar.style.display = 'block';
+      const track = bar.clientHeight;
+      const thumbH = Math.max(36, Math.round(track * scrollEl.clientHeight / scrollEl.scrollHeight));
+      const maxTop = Math.max(0, track - thumbH);
+      thumb.style.height = thumbH + 'px';
+      thumb.style.top = (maxTop * (scrollEl.scrollTop / overflow)) + 'px';
+    };
+
+    scrollEl.addEventListener('scroll', () => {
+      sync();
+      updateCircuitLines();
+    }, { passive: true });
+    window.addEventListener('resize', () => {
+      sync();
+      updateCircuitLines();
+    });
+    if (typeof ResizeObserver === 'function') new ResizeObserver(() => {
+      sync();
+      updateCircuitLines();
+    }).observe(scrollEl);
+    if (menu) new MutationObserver(() => {
+      sync();
+      updateCircuitLines();
+    }).observe(menu, { attributes: true, attributeFilter: ['class'] });
+
+    let drag = null;
+    thumb.addEventListener('pointerdown', e => {
+      e.preventDefault();
+      thumb.setPointerCapture(e.pointerId);
+      drag = { y: e.clientY, top: parseFloat(thumb.style.top) || 0 };
+    });
+    const onMove = e => {
+      if (!drag) return;
+      const overflow = scrollEl.scrollHeight - scrollEl.clientHeight;
+      const maxTop = Math.max(0, bar.clientHeight - thumb.offsetHeight);
+      if (overflow <= 0 || maxTop <= 0) return;
+      const top = Math.min(maxTop, Math.max(0, drag.top + (e.clientY - drag.y)));
+      scrollEl.scrollTop = overflow * (top / maxTop);
+      updateCircuitLines();
+    };
+    thumb.addEventListener('pointermove', onMove);
+    thumb.addEventListener('pointerup', () => { drag = null; });
+    thumb.addEventListener('pointercancel', () => { drag = null; });
+    bar.addEventListener('pointerdown', e => {
+      if (e.target === thumb) return;
+      const thumbH = thumb.offsetHeight;
+      const maxTop = Math.max(0, bar.clientHeight - thumbH);
+      const overflow = scrollEl.scrollHeight - scrollEl.clientHeight;
+      if (overflow <= 0 || maxTop <= 0) return;
+      const y = e.clientY - bar.getBoundingClientRect().top - thumbH / 2;
+      scrollEl.scrollTop = overflow * (Math.min(maxTop, Math.max(0, y)) / maxTop);
+      updateCircuitLines();
+    });
+    sync();
+    setTimeout(updateCircuitLines, 50);
+    setTimeout(updateCircuitLines, 200);
+    setTimeout(updateCircuitLines, 600);
+    setTimeout(updateCircuitLines, 1200);
+  })();
+  // Day/Night toggle — capture phase so window.__nightMode is set before the
+  // module's bubble-phase handler fires.
+  document.querySelectorAll('.tt-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      syncLaTimeButtons(btn.dataset.time === 'night');
+    });
+  });
+  document.getElementById('startBtn')?.addEventListener('click', () => {
+    const mode = document.documentElement.dataset.mode;
+    const activeTimeBtn =
+      document.querySelector(`.brief-${mode} .tt-btn.active`) ||
+      document.querySelector('.tt-btn.active');
+    window.__nightMode = activeTimeBtn?.dataset.time === 'night';
+    window.__startRequested = true;
+    if (mode === 'cruise' && !window.__startCruise) {
+      const button = document.getElementById('startBtn');
+      button.disabled = true;
+      button.querySelector('.brief-cruise').textContent = 'Chargement du paquebot…';
+    }
+    if (mode === 'shinto' && !window.__startShinto) {
+      const button = document.getElementById('startBtn');
+      button.disabled = true;
+      button.querySelector('.brief-shinto').textContent = 'Chargement du temple…';
+    }
+    if (window.__startAirport) window.__startAirport();
+    if (window.__startVilla) window.__startVilla();
+    if (window.__startZoo) window.__startZoo();
+    if (window.__startShinto) window.__startShinto();
+    if (window.__startBeach) window.__startBeach();
+    if (window.__startCruise) window.__startCruise();
+    if (window.__startResort) window.__startResort();
+    if (window.__startJungle) window.__startJungle();
+  }, true);
+  window.addEventListener('error', e => {
+    console.error('[Page Error]', e.error || e.message);
+  });
+  window.addEventListener('unhandledrejection', e => {
+    console.error('[Unhandled Rejection]', e.reason);
+  });
+</script>
+<script type="module">
+  import { navigateToWorld, bootWorldFromLocation } from './src/scene/WorldLifecycleAdapter.js';
+
+  window.__navigateToWorld = navigateToWorld;
+
+  document.getElementById('enterBtnLA')?.addEventListener('click', () => {
+    navigateToWorld('index.html?map=la');
+  });
+  document.getElementById('enterBtnZoo')?.addEventListener('click', () => {
+    navigateToWorld('index.html?map=zoo');
+  });
+  document.getElementById('enterBtnAirport')?.addEventListener('click', () => {
+    navigateToWorld('index.html?map=airport');
+  });
+  document.getElementById('enterBtnShinto')?.addEventListener('click', () => {
+    navigateToWorld('index.html?map=shinto');
+  });
+  document.getElementById('enterBtnBeach')?.addEventListener('click', () => {
+    navigateToWorld('index.html?map=beach');
+  });
+  document.getElementById('enterBtnCruise')?.addEventListener('click', () => {
+    navigateToWorld('index.html?map=cruise');
+  });
+  document.getElementById('enterBtnResort')?.addEventListener('click', () => {
+    navigateToWorld('index.html?map=resort');
+  });
+  document.getElementById('enterBtnJungle')?.addEventListener('click', () => {
+    navigateToWorld('index.html?map=jungle');
+  });
+  document.getElementById('enterBtn')?.addEventListener('click', () => {
+    if (document.documentElement.dataset.mode !== 'menu') {
+      navigateToWorld('index.html');
+    }
+  });
+
+  bootWorldFromLocation().catch(error => {
+    console.error('[Map loading failed]', error);
+    const mode = document.documentElement.dataset.mode;
+    if (mode !== 'shinto' && mode !== 'cruise' && mode !== 'jungle' && mode !== 'resort') return;
+    const button = document.getElementById('startBtn');
+    if (!button) return;
+    button.disabled = false;
+    const label = button.querySelector(`.brief-${mode}`);
+    if (label) label.textContent = 'Échec du chargement — Réessayer';
+    button.addEventListener('click', () => {
+      bootWorldFromLocation();
+    }, { once: true });
+  });
+</script>
+</body>
+</html>

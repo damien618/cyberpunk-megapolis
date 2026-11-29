@@ -1,0 +1,14 @@
+--- a/tools/generate_texture_manifest.py
++++ b/tools/generate_texture_manifest.py
+@@ -39,7 +39,7 @@ def parse_ktx2_header(file_path):
+-        if dfd_offset and dfd_len >= 12:
++        if dfd_offset and dfd_len >= 16:
+             f.seek(dfd_offset)
+             dfd_bytes = f.read(dfd_len)
+-            if len(dfd_bytes) >= 12:
+-                transfer_fn = dfd_bytes[8]
++            if len(dfd_bytes) >= 16:
++                transfer_fn = dfd_bytes[14]
+                 if transfer_fn == 1:
+                     oetf_name = "linear"
+                 elif transfer_fn == 2:

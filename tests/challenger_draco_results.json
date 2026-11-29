@@ -1,0 +1,98 @@
+{
+  "ready": true,
+  "passed": true,
+  "timestamp": "2026-11-10T21:28:39.261Z",
+  "suiteSummary": {
+    "total": 11,
+    "passed": 11,
+    "failed": 0
+  },
+  "tests": [
+    {
+      "id": "sing-1",
+      "name": "Singleton identity across all exports & aliases",
+      "passed": true,
+      "durationMs": 0,
+      "details": "Exact reference equality verified across 5 access patterns & AssetManager"
+    },
+    {
+      "id": "sing-2",
+      "name": "Worker limit cap clamp testing across simulated hardware concurrency",
+      "passed": true,
+      "durationMs": 0,
+      "details": "Active workerLimit=4. Verified 11 extreme concurrency scenarios clamped strictly in [1, 4]"
+    },
+    {
+      "id": "sing-3",
+      "name": "Dispose & Reinstantiation Lifecycle",
+      "passed": true,
+      "durationMs": 0,
+      "details": "Disposed cleanly, no-op redundant dispose, spawned fresh instance with clamped workers"
+    },
+    {
+      "id": "adv-1",
+      "name": "Error rejection on 404 non-existent GLB asset",
+      "passed": true,
+      "durationMs": 15,
+      "details": "Cleanly rejected with error: \"fetch for \"http://127.0.0.1:8000/glb/non_existent_asset_404.\""
+    },
+    {
+      "id": "adv-2",
+      "name": "Error rejection on corrupt GLB header without unhandled crash",
+      "passed": true,
+      "durationMs": 3,
+      "details": "Cleanly caught invalid glTF structure: \"Unexpected token '\ufffd', \"\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\" is not valid JSON\""
+    },
+    {
+      "id": "adv-3",
+      "name": "Direct corrupt Draco payload decode error & task cleanup",
+      "passed": true,
+      "durationMs": 67,
+      "details": "Corrupt Draco rejected cleanly, worker pool task load restored to 0 (workers: 1)"
+    },
+    {
+      "id": "adv-4",
+      "name": "Lifecycle resilience: GLTFLoader cache refresh after disposeAssetLoaders() with retained WebGLRenderer",
+      "passed": true,
+      "durationMs": 6,
+      "details": "GLTFLoader cache properly refreshed with active DRACOLoader after dispose"
+    },
+    {
+      "id": "stress-1",
+      "name": "10 Concurrent Requests of glb/Car.glb (520 Draco meshes)",
+      "passed": true,
+      "durationMs": 148,
+      "details": "10 models loaded concurrently in 78ms: 520 meshes (52 each), 291,630 vertices (29,163 each), 0 corrupted bounds, workers=4/4"
+    },
+    {
+      "id": "stress-2",
+      "name": "Post-Error Recovery & Worker Pool Resilience",
+      "passed": true,
+      "durationMs": 11,
+      "details": "Worker pool fully resilient: Car.glb re-decoded immediately after stress (52 meshes, 29,163 vertices)"
+    },
+    {
+      "id": "stress-3",
+      "name": "Adversarial Chaos Storm: Interleaved 10 valid + 5 failing loads",
+      "passed": true,
+      "durationMs": 53,
+      "details": "Chaos storm passed: 10/10 valid fulfilled with exact geometry, 5/5 invalid rejected cleanly"
+    },
+    {
+      "id": "stress-4",
+      "name": "Extreme 20 Concurrent Requests (1,040 Draco decodes)",
+      "passed": true,
+      "durationMs": 96,
+      "details": "20 models (1,040 meshes, 583,260 vertices) decoded concurrently in 92ms with workerPool=4/4"
+    }
+  ],
+  "metrics": {
+    "stress_10": {
+      "durationMs": 78,
+      "modelsLoaded": 10,
+      "totalMeshes": 520,
+      "totalVertices": 291630,
+      "activeWorkers": 4
+    }
+  }
+}

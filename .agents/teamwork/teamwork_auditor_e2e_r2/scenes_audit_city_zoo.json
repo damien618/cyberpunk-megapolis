@@ -1,0 +1,46 @@
+{
+  "timestamp": "2026-11-10T22:27:11Z",
+  "all_passed": true,
+  "summary": {
+    "total": 2,
+    "passed": 2,
+    "failed": 0,
+    "total_time_sec": 37.68
+  },
+  "scenes": {
+    "city": {
+      "status": "PASS",
+      "name": "city",
+      "label": "City Core (Metropolis)",
+      "duration_sec": 19.34,
+      "canvas": {
+        "width": 960,
+        "height": 540,
+        "hasGL": true,
+        "isLost": false
+      },
+      "raf_ticks": 53,
+      "three_frame": null,
+      "pixel_spread": 255,
+      "dynamic_motion": true,
+      "screenshot": "/Users/damienferrion/Documents/AppleDevelopper/Kimi_Agent_Cyberpunk/cyberpunk-megapolis/scratch/scenes/city.png"
+    },
+    "zoo": {
+      "status": "PASS",
+      "name": "zoo",
+      "label": "Zoo (Aviary & Enclosure)",
+      "duration_sec": 16.9,
+      "canvas": {
+        "width": 960,
+        "height": 540,
+        "hasGL": true,
+        "isLost": false
+      },
+      "raf_ticks": 60,
+      "three_frame": null,
+      "pixel_spread": 247,
+      "dynamic_motion": false,
+      "screenshot": "/Users/damienferrion/Documents/AppleDevelopper/Kimi_Agent_Cyberpunk/cyberpunk-megapolis/scratch/scenes/zoo.png"
+    }
+  }
+}
