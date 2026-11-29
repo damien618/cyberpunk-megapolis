@@ -707,6 +707,41 @@ function knitMaps(seed) {
   return { map, normalMap, roughnessMap };
 }
 
+// The shirt UV starts at the centre front and mirrors around each side to
+// the back. Paint half the Henley placket so the buttons meet on that seam.
+function stripedHenleyMap(geometry, radius) {
+  const size = 512;
+  const canvas = Object.assign(document.createElement('canvas'), { width: size, height: size });
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#fffdf6';
+  ctx.fillRect(0, 0, size, size);
+  for (let y = 119; y < 445; y += 52) {
+    ctx.fillStyle = '#779d99';
+    ctx.fillRect(0, y, size, 10);
+    ctx.fillStyle = '#acc2b5';
+    ctx.fillRect(0, y + 15, size, 4);
+  }
+  ctx.fillStyle = '#dce7dc';
+  ctx.fillRect(0, 0, 13, 145);
+  ctx.fillStyle = '#9aada6';
+  ctx.fillRect(12, 0, 1, 145);
+  ctx.fillRect(0, 144, 13, 1);
+  for (const y of [38, 82, 126]) {
+    ctx.beginPath();
+    ctx.arc(0, y, 4, 0, 2 * Math.PI);
+    ctx.fillStyle = '#436760';
+    ctx.fill();
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 8;
+  geometry.computeBoundingBox();
+  const { min, max } = geometry.boundingBox;
+  texture.repeat.set(1 / (Math.PI * radius), 1 / (max.y - min.y));
+  texture.offset.y = -min.y * texture.repeat.y;
+  return texture;
+}
+
 // Inflates only the bottom of a garment, the standoff ramping to nothing by
 // `toFrac` of the shell's own height. A top worn over trousers has to clear
 // the trousers' standoff at the waist — the same reason the zoo vest is pushed
@@ -1169,7 +1204,7 @@ export class Player {
     // on the lengths left the soles 2 cm over the floor.
     this.thighDrop = restHip && restKnee ? restHip.y - restKnee.y : 0.456;
     this.shinDrop = restKnee && restAnkle ? restKnee.y - restAnkle.y : 0.430;
-    this.createWardrobeAlternates();
+    this.createWardrobeAlternates(gender);
     // Prevent inner skin poke-through during animation strides.
     // The décolleté mesh extends deep into the chest below the collar (Y < 1.50),
     // and the arms mesh extends up into the shoulder and armpit inside the sleeve (Y > 1.34).
@@ -1253,7 +1288,7 @@ export class Player {
     return clone;
   }
 
-  createWardrobeAlternates() {
+  createWardrobeAlternates(gender) {
     const tshirtMaterial = new THREE.MeshStandardMaterial({
       color: 0xfdfdf7,
       roughness: 0.82,
@@ -1401,20 +1436,10 @@ export class Player {
       : null;
 
     // --- Level 07 bedroom sleep set: brushed-jersey pyjamas -----------------
-    // Warm ivory with a breath of pink in it. Not the tee's near-white: the
-    // apartment's cove lighting is pink, paper white clips under it, and a
-    // white top would read as the street t-shirt recoloured rather than as a
-    // change of clothes.
-    const PYJAMA_CLOTH = 0xe6c6c4;
-    // The trousers a shade deeper than the top. A matching set really is one
-    // colour, but on a model the separation comes from the hem shadow, and a
-    // single tone fused the two pieces into one bodysuit from across the room.
-    const PYJAMA_CLOTH_LOWER = 0xdbb8b7;
-    // Ivory contrast piping at the collar, the placket, the cuffs, the waist
-    // and the ankles — the finish every cosy flannel set in the reference
-    // shares, and the thing that reads as "pyjama" at any distance. It runs
-    // lighter than the cloth, not darker: a darker band reads as wear.
-    const PYJAMA_PIPING = 0xfffaf2;
+    const henley = gender === 'girl';
+    const PYJAMA_CLOTH = henley ? 0xe4ecdf : 0xe6c6c4;
+    const PYJAMA_CLOTH_LOWER = henley ? 0x668a88 : 0xdbb8b7;
+    const PYJAMA_PIPING = henley ? 0x94b4a8 : 0xfffaf2;
     const pyjamaKnit = knitMaps(20913);
     /**
      * One knit material per piece. They cannot share a material because the
@@ -1472,7 +1497,14 @@ export class Player {
         'Wardrobe_PyjamaTop'
       )
       : null;
-    if (pyjamaTop) plackedGeometry(pyjamaTop.geometry, PYJAMA_PIPING, { radius: 0.155, halfWidth: 0.033 });
+    if (pyjamaTop) {
+      if (henley) {
+        pyjamaTop.material.map.dispose();
+        pyjamaTop.material.map = stripedHenleyMap(pyjamaTop.geometry, 0.155);
+      } else {
+        plackedGeometry(pyjamaTop.geometry, PYJAMA_PIPING, { radius: 0.155, halfWidth: 0.033 });
+      }
+    }
 
     const pyjamaSleeves = buildSleeves(this.model, pyjamaKnitMaterial(0.13, 0.55));
     if (pyjamaSleeves) {
@@ -1487,6 +1519,17 @@ export class Player {
       bandedGeometry(pyjamaSleeves.geometry, PYJAMA_CLOTH,
         [{ t0: 0.0, t1: 0.07, color: PYJAMA_PIPING, feather: 0.025 }]);
     }
+
+    // Only the feet and a small overlap inside the cuffs are exposed. The
+    // full bare-leg mesh can cross the fitted seat when the hips rotate.
+    const pyjamaFeet = swimLegs && pants
+      ? this.createSkinnedClone(
+        swimLegs,
+        croppedGeometry(swimLegs.geometry, PYJAMA_ANKLE_HEM + 0.04, { keep: -1, standoff: false }),
+        skinMaterial,
+        'Wardrobe_PyjamaFeet'
+      )
+      : null;
 
     // Plush slippers, worn with the set.
     //
@@ -1515,7 +1558,7 @@ export class Player {
           PYJAMA_CLOTH_LOWER,
           [
             { t0: 0.78, t1: 1.0, color: PYJAMA_PIPING, feather: 0.07 },  // fleece collar
-            { t0: 0.0, t1: 0.14, color: 0xc9a59d, feather: 0.05 },       // sole
+            { t0: 0.0, t1: 0.14, color: henley ? 0x475f61 : 0xc9a59d, feather: 0.05 },       // sole
           ],
         ),
         pyjamaKnitMaterial(0.9),
@@ -2044,7 +2087,7 @@ export class Player {
 
     this.wardrobe = {
       sleeves, swimLegs, swimShorts, nightTop, nightShorts,
-      pyjamaTop, pyjamaSleeves, pyjamaPants, pyjamaSlippers,
+      pyjamaTop, pyjamaSleeves, pyjamaPants, pyjamaFeet, pyjamaSlippers,
       denimShorts, flipFlops, vest, zooTrousers, hairCrown: null,
       swimsuitTop, swimsuitBottom, swimsuitBack, swimsuitArms,
       kimonoParts,
@@ -2161,7 +2204,9 @@ export class Player {
     this.setPartVisible('shoes', outfit.shoes && !legs && !outfit.casino);
     if (this.wardrobe.sleeves) this.wardrobe.sleeves.visible = outfit.longSleeves && dressed;
     if (this.armsMesh) this.armsMesh.visible = !((outfit.longSleeves && dressed) || outfit.kimono || outfit.pyjama || (outfit.casino && this.wardrobe.casinoSleeves));
-    if (this.wardrobe.swimLegs) this.wardrobe.swimLegs.visible = legs;
+    const pyjamaFeet = this.wardrobe.pyjamaFeet;
+    if (pyjamaFeet) pyjamaFeet.visible = outfit.pyjama;
+    if (this.wardrobe.swimLegs) this.wardrobe.swimLegs.visible = legs && !pyjamaFeet?.visible;
     if (this.wardrobe.swimShorts) this.wardrobe.swimShorts.visible = outfit.swim && !outfit.swimsuit && dressed;
     if (this.wardrobe.swimsuitTop) this.wardrobe.swimsuitTop.visible = outfit.swimsuit;
     if (this.wardrobe.swimsuitBottom) this.wardrobe.swimsuitBottom.visible = outfit.swimsuit;
