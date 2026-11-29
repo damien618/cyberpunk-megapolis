@@ -18,6 +18,7 @@ export async function buildNeonMarket({ scene, world, bw, MAXANISO = 8 }) {
     color, metalness, roughness, emissive, emissiveIntensity,
   });
   const charcoal = mat(0x151b29, 0.55, 0.38);
+  const cladding = mat(0x525a60, 0.22, 0.66);
   const wall = mat(0x242835, 0.12, 0.74);
   const tile = mat(0x343849, 0.25, 0.48);
   const steel = mat(0x788a9e, 0.78, 0.25);
@@ -62,6 +63,12 @@ export async function buildNeonMarket({ scene, world, bw, MAXANISO = 8 }) {
   // Glass storefront, with an opening x=[-42.50,-39.70].
   for (const [x0, x1] of [[-47.4, -42.5], [-39.7, -34.3]]) {
     box(x0, x1, 0.02, 0.46, -27.86, -27.65, charcoal, { collide: true });
+    // Clad the opaque base in panels that catch the light from the entrance.
+    const panelWidth = (x1 - x0) / 4;
+    for (let i = 0; i < 4; i++) {
+      const left = x0 + i * panelWidth;
+      box(left + 0.015, left + panelWidth - 0.015, 0.055, 0.43, -27.66, -27.62, cladding);
+    }
     box(x0, x1, 0.46, 2.75, -27.78, -27.73, glass, { collide: true });
     box(x0, x1, 2.73, 3.70, -27.86, -27.65, charcoal, { collide: true });
     box(x0, x1, 0.45, 0.51, -27.65, -27.59, cyan);
@@ -78,15 +85,14 @@ export async function buildNeonMarket({ scene, world, bw, MAXANISO = 8 }) {
 
   function label(text, w, h, x, y, z, color = '#79faff', size = 47) {
     const canvas = document.createElement('canvas');
-    canvas.width = 1024;
-    canvas.height = 256;
+    const height = canvas.height = 112;
+    const width = canvas.width = Math.round(height * w / h);
     const c = canvas.getContext('2d');
-    c.fillStyle = '#09111d'; c.fillRect(0, 0, 1024, 256);
-    c.strokeStyle = color; c.lineWidth = 9; c.strokeRect(7, 7, 1010, 242);
-    c.shadowColor = color; c.shadowBlur = 26;
+    c.fillStyle = '#09111d'; c.fillRect(0, 0, width, height);
+    c.strokeStyle = color; c.lineWidth = 4; c.strokeRect(4, 4, width - 8, height - 8);
     c.fillStyle = color; c.textAlign = 'center'; c.textBaseline = 'middle';
-    c.font = `700 ${size}px "Hiragino Sans", "Yu Gothic", sans-serif`;
-    c.fillText(text, 512, 128, 940);
+    c.font = `700 ${Math.round(size * 0.88)}px "Hiragino Sans", "Yu Gothic", sans-serif`;
+    c.fillText(text, width / 2, height / 2, width * 0.9);
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = MAXANISO;
     const m = new THREE.MeshBasicMaterial({ map: tex, transparent: true,
@@ -95,7 +101,7 @@ export async function buildNeonMarket({ scene, world, bw, MAXANISO = 8 }) {
     mesh.position.set(x + DX, y, z + DZ);
     group.add(mesh);
   }
-  label('光 KONBINI · ALIMENTATION', 9.6, 0.41, -40.9, 3.48, -27.32, '#ff72cb', 64);
+  label('光 KONBINI · ALIMENTATION', 5.8, 0.48, -40.9, 3.47, -27.32, '#ff72cb', 78);
   label('いらっしゃいませ · BIENVENUE', 6.1, 0.42, -40.9, 3.28, -40.03, '#79faff', 51);
   label('ENTRÉE  /  入口', 2.75, 0.4, -41.1, 2.99, -27.39, '#79faff', 61);
 
@@ -185,18 +191,26 @@ export async function buildNeonMarket({ scene, world, bw, MAXANISO = 8 }) {
   for (const [x, z, color, intensity] of [
     [-44.9, -31.0, 0xffefcf, 12], [-40.6, -35.5, 0xffe5c9, 12],
     [-36.5, -38.2, 0xffe8cf, 11], [-36.1, -29.6, 0xffecda, 11],
-    [-41.1, -27.7, 0xff65c8, 1.2],
   ]) {
     const light = new THREE.PointLight(color, intensity, 7.5, 2);
     light.position.set(x + DX, 3.05, z + DZ);
     group.add(light);
     lights.push(light);
-    box(x - 0.9, x + 0.9, 3.51, 3.57, z - 0.08, z + 0.08,
-      color === 0xff65c8 ? pink : shelfMat);
+    box(x - 0.9, x + 0.9, 3.51, 3.57, z - 0.08, z + 0.08, shelfMat);
     box(x - 0.82, x + 0.82, 3.48, 3.51, z - 0.068, z + 0.068,
-      color === 0xff65c8 ? pink : mat(0xffedce, 0.05, 0.28,
-        0xffefd4, .45));
+      mat(0xffedce, 0.05, 0.28, 0xffefd4, .45));
   }
+  // The exterior fixture sits below the entry sign and aims onto the
+  // approach, keeping its light off the lettering and the upper facade.
+  box(-41.8, -40.4, 2.74, 2.83, -27.49, -26.94, cladding);
+  box(-41.75, -40.45, 2.72, 2.74, -27.14, -26.96,
+    mat(0xffdfbc, 0, 0.62, 0xffdfbc, 0.5));
+  const thresholdLight = new THREE.SpotLight(0xffd6ae, 34, 5.5, 0.62, 0.8, 2);
+  thresholdLight.name = 'Hikari Konbini threshold light';
+  thresholdLight.position.set(-41.1 + DX, 2.69, -27.03 + DZ);
+  thresholdLight.target.position.set(-41.1 + DX, 0.15, -24.65 + DZ);
+  group.add(thresholdLight, thresholdLight.target);
+  lights.push(thresholdLight);
 
   for (const [material, geos] of batches) {
     const merged = geos.length === 1 ? geos[0] : BufferGeometryUtils.mergeGeometries(geos, false);

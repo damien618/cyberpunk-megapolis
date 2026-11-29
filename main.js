@@ -22,7 +22,7 @@ import * as BufferGeometryUtils from 'three/addons/utils/BufferGeometryUtils.js'
 import { Player } from './player.js?v=20260922-plush-hug6';
 import { buildCar, carBounds } from './cars.js?v=8-optics';
 import { buildLevel7Interior } from './level7Apartment.js?v=20260923-noxmit';
-import { buildNeonMarket } from './neonMarket.js?v=20260923-glass2';
+import { buildNeonMarket } from './neonMarket.js?v=konbini-street';
 
 // build stamp: shown in the HUD + console so a stale-cache session is
 // recognizable at a glance (a mixed old/new module graph once reproduced the
@@ -1170,9 +1170,20 @@ float slabNoise(vec2 p){
   diffuseColor.rgb *= shade;
 }`);
   };
+  // Keep the asphalt connections just below authored road tiles.
+  const roadConnectionMat = slabMat.clone();
+  roadConnectionMat.name = 'Road connection asphalt';
+  roadConnectionMat.setValues({
+    clearcoat: 0.24,
+    clearcoatRoughness: 0.52,
+    iridescence: 0,
+    envMapIntensity: 0.85,
+    side: THREE.FrontSide,
+  });
   loadOrmTexture('CP_Asphalt_MS.tga', t => {
     const tc = tiledClone(t, [rep, rep]);
     AssetManager.applyORMMap(slabMat, tc, { aoMapIntensity: 1.0 });
+    AssetManager.applyORMMap(roadConnectionMat, tc, { aoMapIntensity: 0.75 });
   });
   const slab = new THREE.Mesh(new THREE.ShapeGeometry(shape).rotateX(Math.PI / 2), slabMat);
   // BELOW every authored surface: the slum districts' own grounds sit at
@@ -1180,6 +1191,36 @@ float slabNoise(vec2 p){
   slab.position.y = SAFETY_FLOOR_Y - 0.01;
   slab.receiveShadow = true;
   scene.add(slab);
+
+  function addRoadConnection(name, x, z) {
+    const geometry = new THREE.PlaneGeometry(1, 1, x.length - 1, z.length - 1);
+    const positions = geometry.getAttribute('position');
+    const uvs = geometry.getAttribute('uv');
+    for (let row = 0; row < z.length; row++) {
+      for (let col = 0; col < x.length; col++) {
+        const i = row * x.length + col;
+        const edge = row === 0 || row === z.length - 1 || col === 0 || col === x.length - 1;
+        positions.setXYZ(i, x[col], edge ? SAFETY_FLOOR_Y - 0.03 : -0.13, z[row]);
+        uvs.setXY(i, x[col], z[row]);
+      }
+    }
+    geometry.computeVertexNormals();
+    const connection = new THREE.Mesh(geometry, roadConnectionMat);
+    connection.name = name;
+    connection.receiveShadow = true;
+    // The city ground raycast uses this same surface for foot support.
+    world.add(connection);
+  }
+
+  addRoadConnection('Avenue continuous ground', [-134, -128, -58, -52], [-26, -18, 16, 24]);
+  // These two road modules end at their placement's +Z edge.
+  for (const [name, x, z] of [
+    ['West road end', -84.1133, 30.83],
+    ['East road end', 200.9432, 10.2],
+  ]) {
+    addRoadConnection(name, [-10, -4.5, 4.5, 10].map(offset => x + offset),
+      [-6, -2, 4, 12].map(offset => z + offset));
+  }
 
   // Visual cue for deliberate slab openings: without border markers the floor
   // can read as perfectly flat until the player steps into a lower level.
@@ -1647,7 +1688,41 @@ function normalizeForBatch(srcGeo) {
 }
 
 const batchManagers = [];
+const roadModule = /^CP_Road_(?:2x2m|4x4m|8x8m)$/;
+const mainRoadTiles = SCENE.placements
+  .filter(({ p, t }) => roadModule.test(p) && Math.abs(t[1]) < 1)
+  .map(({ t }) => convPos(t));
+function nearMainRoad(x, z, radius) {
+  return mainRoadTiles.some(tile => Math.hypot(tile.x - x, tile.z - z) <= radius);
+}
 {
+  // Use the authored street modules as the boundary of the material pass.
+  const streetSurfaces = new Map([
+    ['CP_Asphalt', { clearcoat: 0.28, clearcoatRoughness: 0.48, iridescence: 0, envMapIntensity: 0.9 }],
+    ['CP_Sidewalk', { envMapIntensity: 0.7 }],
+    ['CP_Curbstone', { envMapIntensity: 0.7 }],
+    ['CP_Road_Markings', { envMapIntensity: 0.55 }],
+  ]);
+  const streetMaterials = new Map();
+  function streetMaterial({ material, userData }, matrix) {
+    const settings = streetSurfaces.get(material?.name);
+    if (!settings) return material;
+    const x = matrix.elements[12], y = matrix.elements[13], z = matrix.elements[14];
+    const streetDetail = /^CP_(?:Sidewalk_|Curbstone_|Road_Line_)/.test(userData.prefab);
+    if (Math.abs(y) >= 1 ||
+        !(roadModule.test(userData.prefab) || (streetDetail && nearMainRoad(x, z, 11)))) return material;
+    if (streetMaterials.has(material)) return streetMaterials.get(material);
+    const tuned = material.clone();
+    tuned.name = `${material.name} — rue principale`;
+    tuned.setValues(settings);
+    tuned.normalScale.multiplyScalar(0.65);
+    loadOrmTexture(MATS[material.name].metalTex, orm => {
+      AssetManager.applyORMMap(tuned, orm, { aoMapIntensity: 0.75 });
+    });
+    streetMaterials.set(material, tuned);
+    return tuned;
+  }
+
   const matBuckets = new Map();
   const _instM = new THREE.Matrix4();
   const pushBatchEntry = (mat, rawGeo, matrix) => {
@@ -1667,7 +1742,7 @@ const batchManagers = [];
       if (child.count === 0 || child.userData.prefab === '__travel_car') continue;
       for (let i = 0; i < child.count; i++) {
         child.getMatrixAt(i, _instM);
-        pushBatchEntry(child.material, child.geometry, _instM.clone());
+        pushBatchEntry(streetMaterial(child, _instM), child.geometry, _instM.clone());
       }
     } else if (child.userData?.sceneBuiltin) {
       pushBatchEntry(child.material, child.geometry, child.matrix.clone());
@@ -1875,8 +1950,10 @@ const travelParams = new URLSearchParams(location.search);
 const arrivedFromVilla = travelParams.get('arrival') === 'la';
 const arrivedAtApartment = travelParams.get('arrival') === 'apartment';
 const arrivedAtMarket = travelParams.get('arrival') === 'market';
+const arrivedAtAvenue = travelParams.get('arrival') === 'avenue';
 const apartmentArrivalPoint = new THREE.Vector3(-54.5, 4.25, 11.2);
 const marketArrivalPoint = new THREE.Vector3(-25.7, 0.12, -29.5);
+const avenueArrivalPoint = new THREE.Vector3(-72, 0.12, 2.8);
 const travelPrompt = $('furniturePrompt');
 let travelPromptShown = false;
 let travelActionRequested = false;
@@ -1900,6 +1977,57 @@ mergeStaticAssembly(level7.interiorGroup, {
 });
 
 const neonMarket = await buildNeonMarket({ THREE, scene, world, bw, MAXANISO });
+// Lay a matte sidewalk across the storefront on top of the existing asphalt.
+// This is a visual surface only: the original street still provides support.
+{
+  const surfaceOffset = { polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 };
+  const surfaceY = -0.092;
+  const centerX = -25.4;
+  const width = 13;
+  const panelCount = 4;
+  const panelWidth = width / panelCount;
+  const backZ = -32.2;
+  const frontZ = -28.7;
+  const edgeDepth = 0.24;
+  const seamZ = frontZ - edgeDepth;
+  const paving = new THREE.MeshStandardMaterial({
+    ...surfaceOffset,
+    map: texture('CP_Sidewalk_A.tga'),
+    normalMap: texture('CP_Sidewalk_N.tga', false),
+    normalScale: new THREE.Vector2(0.55, 0.55),
+    color: 0xd6d1c8,
+    roughness: 0.88,
+    envMapIntensity: 0.55,
+  });
+  loadOrmTexture('CP_Sidewalk_MS.tga', orm => {
+    AssetManager.applyORMMap(paving, orm, { roughness: 1, roughnessOnly: true });
+  });
+  // Both surfaces sit flush and meet at one edge, without overlapping.
+  const panels = Array.from({ length: panelCount }, (_, i) => {
+    const panel = new THREE.PlaneGeometry(panelWidth, seamZ - backZ);
+    const uv = panel.getAttribute('uv');
+    // Repeat only the square pavers from the upper-left region of the atlas.
+    for (let v = 0; v < uv.count; v++) {
+      uv.setXY(v, 0.005 + uv.getX(v) * 0.49, 0.505 + uv.getY(v) * 0.49);
+    }
+    const x = centerX - width / 2 + (i + 0.5) * panelWidth;
+    return panel.rotateX(-Math.PI / 2).translate(x, surfaceY, (backZ + seamZ) / 2);
+  });
+  const pavingGeometry = BufferGeometryUtils.mergeGeometries(panels);
+  const edgeGeometry = new THREE.PlaneGeometry(width, edgeDepth).rotateX(-Math.PI / 2);
+  edgeGeometry.translate(centerX, surfaceY, (seamZ + frontZ) / 2);
+  const edge = new THREE.MeshStandardMaterial({
+    ...surfaceOffset,
+    color: 0x8c8980,
+    roughness: 0.93,
+  });
+  const geometry = BufferGeometryUtils.mergeGeometries([pavingGeometry, edgeGeometry], true);
+  const sidewalk = new THREE.Mesh(geometry, [paving, edge]);
+  for (const part of [...panels, pavingGeometry, edgeGeometry]) part.dispose();
+  sidewalk.name = 'Hikari Konbini sidewalk';
+  sidewalk.receiveShadow = true;
+  scene.add(sidewalk);
+}
 interiorCollisionMeshes.push(...neonMarket.collisionMeshes);
 neonMarket.group.updateMatrixWorld(true);
 const marketCollisionSet = new Set(neonMarket.collisionMeshes);
@@ -1919,11 +2047,8 @@ mergeStaticAssembly(neonMarket.group, {
 // Bind all eligible lit scene materials (including BatchedMesh buckets, slab, interiors, SUV, runners) to 4-cascade CSM
 csm.setupSceneMaterials(scene);
 
-// Interior light zones. Forward rendering loops over EVERY visible light for
-// every lit pixel of the city, so the 17 Level 07 + 5 market lights made the
-// whole 5.8 km map pay for rooms you are nowhere near. Each room's lights now
-// only exist while the camera is close; the light-count variants are compiled
-// up front (warmLightZones) so crossing a boundary does not hitch.
+// Forward rendering evaluates every visible light, so keep room and street
+// fixtures active only near the camera.
 const lightZones = [];
 {
   const marketLights = new Set(neonMarket.lights);
@@ -1942,6 +2067,39 @@ const lightZones = [];
     });
   }
 }
+// The lamp models share the same arm. Use their placed rotation to put the
+// light under each head, then reuse four render lights nearby.
+const streetLampSources = SCENE.placements
+  .filter(({ p, t }) => /^CP_Street_Lamp_0[123]$/.test(p) &&
+    Math.abs(t[1]) < 1 && nearMainRoad(-t[0], t[2], 15))
+  .map(({ t, r }) => {
+    const base = convPos(t);
+    const rotation = convQuat(r);
+    const position = new THREE.Vector3(0, 4.95, -2.84).applyQuaternion(rotation).add(base);
+    const target = new THREE.Vector3(0, 0, -2.05).applyQuaternion(rotation).add(base);
+    return { position, target, distance: Infinity };
+  });
+const streetLights = Array.from({ length: 4 }, () => {
+  const light = new THREE.SpotLight(0xffe1b8, 0, 13, 0.85, 0.85, 2);
+  light.name = 'Éclairage de rue';
+  light.visible = false;
+  scene.add(light, light.target);
+  return light;
+});
+function updateStreetLights() {
+  for (const source of streetLampSources) source.distance = camera.position.distanceTo(source.position);
+  streetLampSources.sort((a, b) => a.distance - b.distance);
+  const intensity = presetName === 'day' ? 0 : presetName === 'night' ? 135 : 105;
+  const nearby = intensity > 0 && streetLampSources[0]?.distance < 42;
+  for (const [i, light] of streetLights.entries()) {
+    const source = streetLampSources[i];
+    light.visible = nearby && Boolean(source);
+    if (!light.visible) continue;
+    light.position.copy(source.position);
+    light.target.position.copy(source.target);
+    light.intensity = intensity * (1 - THREE.MathUtils.smoothstep(source.distance, 31, 42));
+  }
+}
 let lightZonesWarm = true;
 function setLightZone(z, on) {
   z.on = on;
@@ -1955,8 +2113,7 @@ function updateLightZones() {
     if (on !== z.on) setLightZone(z, on);
   }
 }
-// Initialize all interior light zones to their camera-distance state BEFORE first render
-// so aerial menu / street frames never compile shaders for 22 unused interior lights.
+// Start with local lights off so the aerial menu avoids their shader cost.
 lightZones.forEach(z => setLightZone(z, false));
 
 const isSoftwareGL = (() => {
@@ -1972,8 +2129,7 @@ const isSoftwareGL = (() => {
 
 async function warmLightZones() {
   if (isSoftwareGL || worldDisposed) return;
-  // Level 7 and Neon Market are 60 m apart and never active simultaneously;
-  // pre-compile only single-zone variants on hardware GPUs.
+  // Pre-compile individual zones. Combined variants compile on demand.
   lightZonesWarm = false;
   for (let zi = 0; zi < lightZones.length; zi++) {
     if (worldDisposed) return;
@@ -2187,7 +2343,12 @@ function startGame() {
   const other = players[selGender === 'man' ? 'girl' : 'man'];
   scene.remove(other.group);
   window.__player = chosen;
-  if (arrivedAtMarket) {
+  if (arrivedAtAvenue) {
+    input.yaw = Math.PI / 2;
+    input.pitch = -0.05;
+    ctrl.rescueTo(avenueArrivalPoint);
+    rig.initialized = false;
+  } else if (arrivedAtMarket) {
     input.yaw = 0;
     input.pitch = -0.05;
     ctrl.rescueTo(marketArrivalPoint);
@@ -2404,6 +2565,7 @@ function animate() {
   for (const c of cloudMeshes) c.quaternion.copy(camera.quaternion);   // clouds = billboards
   skyUniforms.uTime.value += dt;
   updateLightZones();
+  updateStreetLights();
   csm.update();
   if (PERF.has('nopost')) renderer.render(scene, camera); else postProcessing.render(dt);
   frames++;
@@ -2450,7 +2612,7 @@ function showMenu() {
   }
   menuEl?.classList.add('show');
   startRenderLoop();
-  if (arrivedFromVilla || arrivedAtMarket) {
+  if (arrivedFromVilla || arrivedAtMarket || arrivedAtAvenue) {
     selectGender('girl');
     startGame();
   }
