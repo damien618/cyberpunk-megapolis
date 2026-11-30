@@ -1,6 +1,7 @@
 // level7Apartment.js — Interior building entrance, cyberpunk stairwell,
 // upper hallway, and hyper-realistic cozy pink gamer apartment inside LEVEL 07.
 import { buildBathroom } from './level7Bathroom.js';
+import { buildKitchenette } from './level7Kitchenette.js';
 import * as THREE from 'three';
 import * as BufferGeometryUtils from 'three/addons/utils/BufferGeometryUtils.js';
 
@@ -1384,30 +1385,37 @@ export function buildLevel7Interior({ THREE, scene, world, bw, MAXANISO = 8, ctr
   const WIN_Z = APT_Z0;
   const SILL_Y = APT_FLOOR_Y + 0.42;
   const LINTEL_Y = APT_CEIL_Y - 0.15;
+  const WALL_OUTSIDE_Z = WIN_Z - 0.20;
+  const WALL_INSIDE_Z = WIN_Z + 0.10;
+  const LEDGE_BACK_Z = WIN_Z - 0.10;
+  const LEDGE_BOTTOM_Y = SILL_Y - 0.04;
 
   // Wall around window
-  createBox(APT_X0, WIN_X0, APT_FLOOR_Y, APT_CEIL_Y, WIN_Z - 0.2, WIN_Z + 0.1, M.apartmentWall);
-  createBox(WIN_X1, APT_X1, APT_FLOOR_Y, APT_CEIL_Y, WIN_Z - 0.2, WIN_Z + 0.1, M.apartmentWall);
-  createBox(WIN_X0, WIN_X1, APT_FLOOR_Y, SILL_Y, WIN_Z - 0.2, WIN_Z + 0.1, M.apartmentWall);
-  createBox(WIN_X0, WIN_X1, LINTEL_Y, APT_CEIL_Y, WIN_Z - 0.2, WIN_Z + 0.1, M.apartmentWall);
+  createBox(APT_X0, WIN_X0, APT_FLOOR_Y, APT_CEIL_Y, WALL_OUTSIDE_Z, WALL_INSIDE_Z, M.apartmentWall);
+  createBox(WIN_X1, APT_X1, APT_FLOOR_Y, APT_CEIL_Y, WALL_OUTSIDE_Z, WALL_INSIDE_Z, M.apartmentWall);
+  createBox(WIN_X0, WIN_X1, LINTEL_Y, APT_CEIL_Y, WALL_OUTSIDE_Z, WALL_INSIDE_Z, M.apartmentWall);
 
-  // Window Sill Ledge (wooden/metallic shelf)
-  createBox(WIN_X0 - 0.05, WIN_X1 + 0.05, SILL_Y - 0.04, SILL_Y, WIN_Z - 0.1, WIN_Z + 0.35, M.whiteDesk, {
-    collide: true, prop: true,
-  });
+  // The sill rests in a recess in the wall. Its wider lip starts at the
+  // interior wall face so the ledge, the parapet and the jambs share edges.
+  createBox(WIN_X0, WIN_X1, APT_FLOOR_Y, SILL_Y, WALL_OUTSIDE_Z, LEDGE_BACK_Z, M.apartmentWall);
+  createBox(WIN_X0, WIN_X1, APT_FLOOR_Y, LEDGE_BOTTOM_Y, LEDGE_BACK_Z, WALL_INSIDE_Z, M.apartmentWall);
+  createBox(WIN_X0, WIN_X1, LEDGE_BOTTOM_Y, SILL_Y, LEDGE_BACK_Z, WALL_INSIDE_Z, M.whiteDesk);
+  createBox(WIN_X0 - 0.05, WIN_X1 + 0.05, LEDGE_BOTTOM_Y, SILL_Y, WALL_INSIDE_Z, WIN_Z + 0.35, M.whiteDesk);
 
   // Black Industrial Window Mullions / Grid
   const mullionMat = M.cyberGunmetal;
-  // Frame border
-  createBox(WIN_X0, WIN_X1, SILL_Y, SILL_Y + 0.06, WIN_Z - 0.03, WIN_Z + 0.03, mullionMat);
-  createBox(WIN_X0, WIN_X1, LINTEL_Y - 0.06, LINTEL_Y, WIN_Z - 0.03, WIN_Z + 0.03, mullionMat);
-  createBox(WIN_X0, WIN_X0 + 0.06, SILL_Y, LINTEL_Y, WIN_Z - 0.03, WIN_Z + 0.03, mullionMat);
-  createBox(WIN_X1 - 0.06, WIN_X1, SILL_Y, LINTEL_Y, WIN_Z - 0.03, WIN_Z + 0.03, mullionMat);
+  const BOTTOM_RAIL_TOP = SILL_Y + 0.06;
+  const TOP_RAIL_BOTTOM = LINTEL_Y - 0.06;
+  createBox(WIN_X0, WIN_X1, SILL_Y, BOTTOM_RAIL_TOP, WIN_Z - 0.03, WIN_Z + 0.03, mullionMat);
+  createBox(WIN_X0, WIN_X1, TOP_RAIL_BOTTOM, LINTEL_Y, WIN_Z - 0.03, WIN_Z + 0.03, mullionMat);
+  createBox(WIN_X0, WIN_X0 + 0.06, BOTTOM_RAIL_TOP, TOP_RAIL_BOTTOM, WIN_Z - 0.03, WIN_Z + 0.03, mullionMat);
+  createBox(WIN_X1 - 0.06, WIN_X1, BOTTOM_RAIL_TOP, TOP_RAIL_BOTTOM, WIN_Z - 0.03, WIN_Z + 0.03, mullionMat);
 
   // Vertical Mullions (dividing into 3 large floor-to-ceiling glass panes)
   const paneW = (WIN_X1 - WIN_X0) / 3;
-  createBox(WIN_X0 + paneW - 0.03, WIN_X0 + paneW + 0.03, SILL_Y, LINTEL_Y, WIN_Z - 0.03, WIN_Z + 0.03, mullionMat);
-  createBox(WIN_X0 + 2 * paneW - 0.03, WIN_X0 + 2 * paneW + 0.03, SILL_Y, LINTEL_Y, WIN_Z - 0.03, WIN_Z + 0.03, mullionMat);
+  for (const x of [WIN_X0 + paneW, WIN_X1 - paneW]) {
+    createBox(x - 0.03, x + 0.03, BOTTOM_RAIL_TOP, TOP_RAIL_BOTTOM, WIN_Z - 0.03, WIN_Z + 0.03, mullionMat);
+  }
 
   // Transparent Window Glass (Looking out to the rainy 3D city & player's car!)
   // A closed pane needs both a solid collision volume and visible geometry
@@ -1651,6 +1659,11 @@ export function buildLevel7Interior({ THREE, scene, world, bw, MAXANISO = 8, ctr
   const PANEL_Z0 = HEAD_Z + 0.13;            // panel face, towards the room
   const PANEL_Z1 = HEAD_Z + 0.31;
   const MOUNT_Z = PANEL_Z0 - 0.005;          // where frames sit against it
+  const bathroomEntry = BED_X + 1.3;
+  const bathroomDoorWallHalfWidth = 0.08;
+  // The jamb meets the slats edge to edge so their front faces never overlap.
+  const panelEnd = bathroomEntry - bathroomDoorWallHalfWidth;
+  const bathroomSouth = PANEL_Z1 + 0.03;
 
   const slatPanelTex = makeCanvas(512, 512, (ctx, w, h) => {
     const grad = ctx.createLinearGradient(0, 0, 0, h);
@@ -1686,28 +1699,28 @@ export function buildLevel7Interior({ THREE, scene, world, bw, MAXANISO = 8, ctr
     }
   });
   slatPanelTex.wrapS = slatPanelTex.wrapT = THREE.RepeatWrapping;
-  slatPanelTex.repeat.set(2 * (BED_X + 1.3 - APT_X0) / 2.6, 1);
+  slatPanelTex.repeat.set(2 * (panelEnd - APT_X0) / 2.6, 1);
 
-  const panelEnd = BED_X + 1.3;
   createBox(APT_X0, panelEnd, APT_FLOOR_Y, APT_CEIL_Y, PANEL_Z0, PANEL_Z1,
     new THREE.MeshStandardMaterial({
       map: slatPanelTex, color: 0xffffff, roughness: 0.74, metalness: 0.12,
     }));
-  createBox(APT_X0, panelEnd, APT_FLOOR_Y, APT_CEIL_Y, PANEL_Z1, PANEL_Z1 + 0.03,
+  createBox(APT_X0, panelEnd, APT_FLOOR_Y, APT_CEIL_Y, PANEL_Z1, bathroomSouth,
     M.apartmentWall, { collide: false });
   // Pink reveal where the partition meets the ceiling, matching the cove strips
   createBox(
-    APT_X0, BED_X + 1.3,
+    APT_X0, panelEnd,
     APT_CEIL_Y - 0.05, APT_CEIL_Y,
-    PANEL_Z1 + 0.03, PANEL_Z1 + 0.06,
+    bathroomSouth, bathroomSouth + 0.03,
     M.neonPink,
     { collide: false },
   );
 
   const bathroom = buildBathroom({
     group: interiorGroup, createBox, makeCanvas, seededNoise, materials: M,
-    floor: APT_FLOOR_Y, west: APT_X0, north: APT_Z1, partition: PANEL_Z1,
-    entry: panelEnd, ceiling: APT_CEIL_Y, bw, collisionMeshes,
+    floor: APT_FLOOR_Y, west: APT_X0, north: APT_Z1, south: bathroomSouth,
+    partitionFront: PANEL_Z0, entry: bathroomEntry, doorWallHalfWidth: bathroomDoorWallHalfWidth,
+    ceiling: APT_CEIL_Y, bw, collisionMeshes,
   });
 
   // Wall Above Bed: Framed Cyberpunk Poster ("NIGHT BIGGER DREAMS")
@@ -1914,6 +1927,11 @@ export function buildLevel7Interior({ THREE, scene, world, bw, MAXANISO = 8, ctr
   const DESK_W = 0.85; // along X
   const DESK_L = 2.4; // along Z
   const DESK_H = 0.74;
+
+  const kitchenette = buildKitchenette({
+    group: interiorGroup, createBox, makeCanvas, materials: M, bw, collisionMeshes,
+    wallX: APT_X1, floor: APT_FLOOR_Y, centerZ: DESK_Z - DESK_L / 2 - 0.51,
+  });
 
   // White Desk Tabletop
   createBox(
@@ -2532,8 +2550,15 @@ export function buildLevel7Interior({ THREE, scene, world, bw, MAXANISO = 8, ctr
   return {
     interiorGroup,
     bathroom,
+    kitchenette,
     collisionMeshes,
     apartmentFurniture,
+    groundStepLimit({ x, y, z }) {
+      // Include the approaches so a sprint entering either end is sampled too.
+      if (x >= STAIR_X0 - 1 && x <= STAIR_X1 + 1 && y < 7.02 &&
+          z >= ENT_Z && z <= LANDING_Z1) return 2 * STAIR_TREAD;
+      return Infinity;
+    },
     ENT_X,
     ENT_Z,
     APT_FLOOR_Y,

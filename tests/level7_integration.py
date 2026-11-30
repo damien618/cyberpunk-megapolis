@@ -87,6 +87,88 @@ with sync_playwright() as p:
         ['down the stairs', [-48,.02,7.7]],
       ]) check(name, walk(target), c.ctrl.pos.toArray());
 
+      const prompt = document.getElementById('furniturePrompt');
+      const fridge = c.level7.interiorGroup.getObjectByName('Level7_KitchenetteFridge');
+      const microwave = c.level7.interiorGroup.getObjectByName('Level7_KitchenetteMicrowaveDoor');
+      const water = c.level7.interiorGroup.getObjectByName('Level7_KitchenetteWater');
+      const kitchenSpot = [-52.84, 4.22, 8.09];
+      const standAtKitchen = (pos = kitchenSpot) => {
+        reset(pos);
+        c.ctrl.pos.y = c.ctrl.prevY = pos[1];
+      };
+      const aimKitchen = pitch => {
+        c.input.yaw = -Math.PI / 2;
+        c.input.pitch = pitch;
+        c.updateTravelInteraction(1/60);
+      };
+      const tickKitchen = (frames = 30) => {
+        for (let i = 0; i < frames; i++) c.updateTravelInteraction(1/60);
+      };
+      const useKitchen = (repeat = false) => {
+        window.dispatchEvent(new KeyboardEvent('keydown', {code: 'KeyE', repeat}));
+        c.updateTravelInteraction(1/60);
+        c.input.endFrame();
+        window.dispatchEvent(new KeyboardEvent('keyup', {code: 'KeyE'}));
+      };
+      const rayAcrossFridgeDoor = () => c.castRay(new T.Vector3(-52, 4.58, 8.15),
+        new T.Vector3(0, 0, -1), 0.5);
+      standAtKitchen();
+      aimKitchen(-0.7);
+      check('looking down shows the fridge action', prompt.textContent === 'E · Ouvrir le mini-frigo',
+        prompt.textContent);
+      useKitchen();
+      tickKitchen(8);
+      check('fridge door swings progressively', fridge.parent.rotation.y < -0.3 &&
+        fridge.parent.rotation.y > -1.3, fridge.parent.rotation.y);
+      tickKitchen();
+      check('open fridge door has collision', Math.abs(fridge.parent.rotation.y + Math.PI / 2) < .001 &&
+        Boolean(rayAcrossFridgeDoor()), fridge.parent.rotation.y);
+
+      aimKitchen(0.3);
+      useKitchen();
+      tickKitchen();
+      check('looking up and pressing E opens only the microwave',
+        Math.abs(microwave.parent.rotation.y + Math.PI / 2) < .001 &&
+        fridge.parent.rotation.y < -1.5 && !water.visible &&
+        prompt.textContent === 'E · Fermer le micro-ondes', prompt.textContent);
+      aimKitchen(0);
+      useKitchen();
+      const rippleStart = water.children[1].scale.x;
+      tickKitchen(6);
+      useKitchen(true);
+      check('tap shows flowing water and ignores held-key repeat', water.visible &&
+        water.children[1].scale.x !== rippleStart && prompt.textContent === 'E · Couper l’eau',
+        prompt.textContent);
+      useKitchen();
+      check('pressing E again stops the water', !water.visible && prompt.textContent === 'E · Ouvrir le robinet',
+        prompt.textContent);
+
+      check('walk past both open appliance doors',
+        walk([-52.84, 4.22, 7.88]) && walk([-53.05, 4.22, 9.12]), c.ctrl.pos.toArray());
+      standAtKitchen();
+      aimKitchen(0.3);
+      useKitchen();
+      tickKitchen();
+      aimKitchen(-0.7);
+      useKitchen();
+      tickKitchen();
+      check('E closes both doors and clears the fridge swing collider',
+        microwave.parent.rotation.y === 0 && fridge.parent.rotation.y === 0 && !rayAcrossFridgeDoor(),
+        [microwave.parent.rotation.y, fridge.parent.rotation.y]);
+
+      standAtKitchen([-52.16, 4.22, 8.09]);
+      aimKitchen(-0.95);
+      useKitchen();
+      tickKitchen();
+      check('fridge stays closed when the player blocks the swing',
+        fridge.parent.rotation.y === 0 && document.getElementById('msg').textContent.includes('Reculez'),
+        fridge.parent.rotation.y);
+      standAtKitchen([-55, 4.22, 8.09]);
+      aimKitchen(-0.5);
+      useKitchen();
+      check('kitchenette cannot be operated out of reach', fridge.parent.rotation.y === 0 &&
+        !prompt.textContent.includes('mini-frigo'), prompt.textContent);
+
       // Full route through the bathroom mouth, past the WC and around the
       // glass screen, then back out. All points share the original floor.
       reset([-54.45,4.22,12.9]);
@@ -105,6 +187,15 @@ with sync_playwright() as p:
       const wallHit=c.castRay(new T.Vector3(-58.65,5.3,11.5),new T.Vector3(0,0,1),1.3);
       check('bed partition reaches the west wall',wallHit && Math.abs(wallHit.point.z-12.08)<.01,
         wallHit?.point.toArray());
+      // Probe both sides of the join, including the strip that used to draw
+      // the slats and the painted jamb at the same depth.
+      const joinFaceCounts = [-55.60, -55.56, -55.46].map(x => {
+        const ray = new T.Raycaster(new T.Vector3(x, 6.45, 11.7), new T.Vector3(0, 0, 1), 0, 0.5);
+        return ray.intersectObjects(c.level7.collisionMeshes, false)
+          .filter(hit => Math.abs(hit.point.z - 12.08) < 0.001).length;
+      });
+      check('bed partition and bathroom jamb form one continuous front face',
+        joinFaceCounts.every(count => count === 1), joinFaceCounts);
       walk([-56.2,4.22,12.88]);
       check('closed door blocks walking',c.ctrl.pos.x> -55.12,c.ctrl.pos.toArray());
       reset([-54.45,4.22,12.9]);useDoor('click');
@@ -166,6 +257,42 @@ with sync_playwright() as p:
         check(`landing blocks ${running?'sprint':'walk'} at ${Math.round(1/dt)} fps`,
           c.ctrl.pos.z <= 15.54 && Math.abs(c.ctrl.pos.y-4.22)<.05, c.ctrl.pos.toArray());
       }
+      // At 20 fps a straight sprint can skip three risers. Check support
+      // throughout the run, including the descent from the upper landing.
+      sprint=true;
+      reset([-48,.02,8.4]); c.ctrl.pos.y=.02;
+      for(const dz of [1,-1]) {
+        direction.set(0,0,dz);
+        let supported=true;
+        for(let i=0;i<60;i++){
+          step(.05);
+          const {y,z}=c.ctrl.pos;
+          const treadY=.02+.2*Math.min(21,Math.max(0,1+Math.floor((z-9.20)/.24)));
+          supported &&= y>=treadY-.03 && y<=treadY+.45;
+          if(dz>0 ? z>=15 : z<=8.6) break;
+        }
+        check('sprint '+(dz>0?'up':'down')+' every tread',supported &&
+          (dz>0 ? c.ctrl.pos.z>=15 : c.ctrl.pos.z<=8.6),c.ctrl.pos.toArray());
+      }
+      for(const dx of [-1,1]) for(const dz of [-.3,.3]) {
+        c.ctrl.pos.set(-48,2.42,12.0); c.ctrl.vel.set(0,0,0); c.ctrl.mode='ground';
+        direction.set(dx,0,dz).normalize();
+        let inside=true;
+        for(let i=0;i<12;i++) {
+          step(.05);
+          const {x,y,z}=c.ctrl.pos;
+          inside &&= x>=-49.09 && x<=-46.91 && y>.02 && z<14.24 && z>9.20;
+        }
+        check(`sprint along stair wall dx=${dx} dz=${dz}`,inside,c.ctrl.pos.toArray());
+      }
+      // Keep pushing diagonally across the seam of the two rear wall meshes.
+      reset([-48,.02,8.4]); c.ctrl.pos.y=.02; direction.set(-.8,0,1).normalize();
+      let behindWall=false;
+      for(let i=0;i<80;i++) {
+        step(.05); behindWall ||= c.ctrl.pos.z>15.54;
+      }
+      check('diagonal sprint stays inside the landing wall',!behindWall &&
+        c.ctrl.pos.x < -50 && Math.abs(c.ctrl.pos.y-4.22)<.05,c.ctrl.pos.toArray());
       // A fast frame arriving from the stairs must also hit the real wall.
       reset([-48,4.22,15.4]); c.ctrl.vel.set(0,0,40); direction.set(0,0,1); step(.05);
       check('swept landing collision', c.ctrl.pos.z <= 15.54, c.ctrl.pos.toArray());
@@ -182,6 +309,22 @@ with sync_playwright() as p:
         const y=c.groundAt(-53.9,z,6,4.22,4.22);
         check(`door threshold support ${z}`, Math.abs(y-4.22)<.01, y);
       }
+      const windowRay = new T.Raycaster();
+      const countWindowFaces = (origin, direction, distance) => {
+        windowRay.set(new T.Vector3(...origin), new T.Vector3(...direction));
+        windowRay.far = distance + .001;
+        return windowRay.intersectObjects(c.level7.collisionMeshes, false)
+          .filter(hit => Math.abs(hit.distance - distance) < .001).length;
+      };
+      const sillFaceCounts = [6.95, 7.05, 7.16, 7.26].map(z =>
+        countWindowFaces([-55.37, 4.75, z], [0, -1, 0], .11));
+      check('window wall and sill have one top surface at every depth',
+        sillFaceCounts.every(count => count === 1), sillFaceCounts);
+      const railFaceCounts = [4.67, 6.84].flatMap(y =>
+        [-58.17, -56.19, -54.19, -52.23].map(x =>
+          countWindowFaces([x, y, 7.5], [0, 0, -1], .37)));
+      check('window rails and uprights meet without overlapping front faces',
+        railFaceCounts.every(count => count === 1), railFaceCounts);
       // Test above the sill: its collision must not mask a missing glass pane.
       const paneHit=c.castRay(new T.Vector3(-55.3,5.5,8),new T.Vector3(0,0,-1),1.2);
       check('glass pane has a swept-ray surface',!!paneHit && Math.abs(paneHit.point.z-7.12)<.01,
@@ -258,7 +401,6 @@ with sync_playwright() as p:
       reset([chair.x,chair.approachY,chair.z]);c.ctrl.mode='ground';
       c.updateTravelInteraction(1/60);
       await new Promise(resolve=>setTimeout(resolve,50));
-      const prompt=document.getElementById('furniturePrompt');
       check('gamer prompt is visible with a free pointer',prompt.classList.contains('show') &&
         getComputedStyle(prompt).pointerEvents==='auto' && !document.pointerLockElement && c.phase==='play',
         {shown:prompt.className,active:document.activeElement?.id,phase:c.phase,

@@ -3,9 +3,8 @@ import * as THREE from 'three';
 import { Reflector } from 'three/addons/objects/Reflector.js';
 
 export function buildBathroom({ group, createBox, makeCanvas, seededNoise, materials,
-  floor, west, north, partition, entry, ceiling, bw, collisionMeshes }) {
+  floor, west, north, south, partitionFront, entry, doorWallHalfWidth, ceiling, bw, collisionMeshes }) {
   const metal = materials.darkMetal, porcelain = materials.whiteLacquer;
-  const south = partition + 0.03; // painted face of the headboard partition
   const width = north - south;
   const depth = entry - west;
   const midZ = (north + south) / 2;
@@ -204,7 +203,7 @@ export function buildBathroom({ group, createBox, makeCanvas, seededNoise, mater
     }
   };
   const door = buildPocketDoor({ group, createBox, makeCanvas, materials, bw, collisionMeshes,
-    x: entry, south, north, floor, ceiling });
+    x: entry, halfWall: doorWallHalfWidth, south, north, partitionFront, floor, ceiling });
   return {
     mirror,
     door,
@@ -223,12 +222,11 @@ export function buildBathroom({ group, createBox, makeCanvas, seededNoise, mater
 // Two telescopic leaves fit inside the short pocket on the corridor wall.
 // Their movement stays clear of the suite entrance, the WC and the nightstand.
 function buildPocketDoor({ group, createBox, makeCanvas, materials, bw, collisionMeshes,
-  x, south, north, floor, ceiling }) {
+  x, halfWall, south, north, partitionFront, floor, ceiling }) {
   const jamb = south + 0.035;
   const pocket = jamb + 1.065;
   const height = 2.15;
-  const halfWall = 0.08;
-  createBox(x - halfWall, x + halfWall, floor, ceiling, south - 0.21, jamb, materials.apartmentWall);
+  createBox(x - halfWall, x + halfWall, floor, ceiling, partitionFront, jamb, materials.apartmentWall);
   createBox(x - halfWall, x + halfWall, floor + height, ceiling, jamb, north, materials.apartmentWall);
   createBox(x - halfWall, x + halfWall, floor, floor + height, pocket, north, materials.apartmentWall);
   createBox(x - halfWall, x + halfWall, floor + height - 0.025, floor + height, jamb, pocket,

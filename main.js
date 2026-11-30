@@ -1563,11 +1563,16 @@ import { Input } from './input.js?v=3';
   // podium before the collision world is built.
   const marketVoid = { x0: -32.5, x1: -18.7, y0: -0.35, y1: 3.85,
     z0: -45.5, z1: -31.35 };
-  const cutPod = p => {
+  // Clear the occupied rooms from the foundation itself. In particular its
+  // rear face used to cross the landing and push runners behind the end wall.
+  const stairwellVoid = { x0: -49.55, x1: -46.45, y0: -0.08, y1: 7.12,
+    z0: 6.85, z1: 16.05 };
+  const suiteVoid = { x0: -59.30, x1: -49.5, y0: 4.16, y1: 7.12,
+    z0: 7.10, z1: 16.05 };
+  const cutPod = (p, h) => {
     const a = { x0: p.cx - p.sx / 2, x1: p.cx + p.sx / 2,
       y0: p.top - p.depth, y1: p.top,
       z0: p.cz - p.sz / 2, z1: p.cz + p.sz / 2 };
-    const h = marketVoid;
     if (a.x1 <= h.x0 || a.x0 >= h.x1 || a.y1 <= h.y0 || a.y0 >= h.y1 ||
         a.z1 <= h.z0 || a.z0 >= h.z1) return [p];
     const x0 = Math.max(a.x0, h.x0), x1 = Math.min(a.x1, h.x1);
@@ -1587,7 +1592,8 @@ import { Input } from './input.js?v=3';
     add(x0, x1, y1, a.y1, z0, z1);
     return pieces;
   };
-  const openPods = pods.flatMap(cutPod);
+  const openPods = [marketVoid, stairwellVoid, suiteVoid].reduce(
+    (pieces, opening) => pieces.flatMap(piece => cutPod(piece, opening)), pods);
   if (openPods.length) {
     // dress plinths in the pack's own concrete so they read as foundations,
     // not gray boxes (box UVs are 0..1 per face; repeat 2×2 keeps grain)
@@ -1931,7 +1937,7 @@ const ctrl = new Controller(bw, groundAt, castRay, {
   onLand: impact => chosen?.onLand(impact),
   onThwip: () => {},
   onReset: () => doDive(true, 'KeyR'),
-});
+}, { groundStepLimit: pos => level7.groundStepLimit(pos) });
 const input = new Input(renderer.domElement);
 function requestGamePointerLock() {
   try {
@@ -1955,6 +1961,7 @@ const marketArrivalPoint = new THREE.Vector3(-25.7, 0.12, -29.5);
 const avenueArrivalPoint = new THREE.Vector3(-72, 0.12, 2.8);
 const travelPrompt = $('furniturePrompt');
 let travelPromptShown = false;
+let travelPromptReleasesPointer = true;
 let travelActionRequested = false;
 let travelInProgress = false;
 let interactionPointerReleased = false;
@@ -2145,6 +2152,7 @@ window.__lightZones = lightZones;
 
 let activeFurnitureInteraction = null;
 let furnitureInteractionCooldown = 0;
+const kitchenetteAim = new THREE.Vector3();
 
 function distanceToMegapolisTravelCar(position) {
   const dx = position.x - MEGAPOLIS_TRAVEL_CAR.x;
@@ -2157,14 +2165,17 @@ function distanceToMegapolisTravelCar(position) {
   return Math.hypot(edgeX, edgeZ);
 }
 
-function setTravelPrompt(show, text = 'Voyager à L.A.') {
-  if (travelPromptShown === show && travelPrompt.textContent === text) return;
+function setTravelPrompt(show, text = 'Voyager à L.A.', releasePointer = true) {
+  const label = show ? text : '';
+  if (travelPromptShown === show && travelPrompt.textContent === label &&
+      travelPromptReleasesPointer === releasePointer) return;
   travelPromptShown = show;
-  if (!show) travelActionRequested = false;
-  travelPrompt.textContent = show ? text : '';
+  travelPromptReleasesPointer = releasePointer;
+  if (!show || travelPrompt.textContent !== label) travelActionRequested = false;
+  travelPrompt.textContent = label;
   travelPrompt.classList.toggle('show', show);
   travelPrompt.setAttribute('aria-hidden', show ? 'false' : 'true');
-  if (show) {
+  if (show && releasePointer) {
     // Pointer lock sends every click to the canvas, even when a button is
     // visibly drawn over it. Release it for this prompt without pausing.
     travelPrompt.focus({ preventScroll: true });
@@ -2187,7 +2198,7 @@ travelPrompt.addEventListener('click', event => {
 });
 
 renderer.domElement.addEventListener('click', () => {
-  if (phase !== 'play' || travelPromptShown || document.pointerLockElement) return;
+  if (phase !== 'play' || (travelPromptShown && travelPromptReleasesPointer) || document.pointerLockElement) return;
   interactionPointerReleased = false;
   requestGamePointerLock();
 });
@@ -2240,9 +2251,12 @@ function leaveApartmentFurniture() {
 function updateTravelInteraction(dt = 0.016) {
   furnitureInteractionCooldown = Math.max(0, furnitureInteractionCooldown - dt);
 
-  const bathroom = level7.bathroom;
+  const { bathroom, kitchenette } = level7;
   const door = bathroom.door;
-  if (phase === 'play') door.update(dt, ctrl.pos);
+  if (phase === 'play') {
+    door.update(dt, ctrl.pos);
+    kitchenette.update(dt, ctrl.pos);
+  }
 
   if (activeFurnitureInteraction) {
     setTravelPrompt(false);
@@ -2258,6 +2272,20 @@ function updateTravelInteraction(dt = 0.016) {
 
   if (furnitureInteractionCooldown > 0 || phase !== 'play' || ctrl.mode !== 'ground') {
     setTravelPrompt(false);
+    return false;
+  }
+
+  const appliance = kitchenette.actionAt(ctrl.pos, rig.forward(kitchenetteAim, input));
+  if (appliance) {
+    const label = `E · ${appliance.label()}`;
+    const clicked = travelActionRequested && travelPrompt.textContent === label;
+    setTravelPrompt(true, label, false);
+    if (clicked || input.pressed('KeyE')) {
+      travelActionRequested = false;
+      if (!appliance.toggle(ctrl.pos)) showMsg('Reculez pour dégager la porte.', 1.5);
+      setTravelPrompt(true, `E · ${appliance.label()}`, false);
+      return true;
+    }
     return false;
   }
 
@@ -2422,7 +2450,7 @@ document.addEventListener('pointerlockchange', () => {
   if (document.pointerLockElement === renderer.domElement) {
     // A lock request can complete just after the prompt appeared. Release it
     // again unless this lock comes from the prompt's own confirmed click.
-    if (travelPromptShown && !travelActionRequested) {
+    if (travelPromptShown && travelPromptReleasesPointer && !travelActionRequested) {
       interactionPointerReleased = true;
       document.exitPointerLock?.();
       return;

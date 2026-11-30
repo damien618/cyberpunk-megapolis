@@ -14,6 +14,7 @@ const PUMP = 16, STEER = 9, REEL = 12;   // stronger pump/reel = higher arcs
 const ZIP_SPEED = 40;
 const MAX_SPEED = 68;
 const R = 0.42, BODY_H = 1.7;
+export { R as PLAYER_RADIUS, BODY_H as PLAYER_HEIGHT };
 const STEP_H = 0.5;                 // ledges lower than this step up via ground snap
 
 const _v = new THREE.Vector3();
@@ -264,6 +265,23 @@ export class Controller {
 
     const sp = this.vel.length();
     if (sp > MAX_SPEED) this.vel.multiplyScalar(MAX_SPEED / sp);
+
+    // A long sprint frame can span three narrow treads, putting the next
+    // surface above the step-up limit. Resolve support and walls along the
+    // path, using the velocity left by each contact for the remaining time.
+    if (this.mode === 'ground' && this.options.groundStepLimit) {
+      const limit = this.options.groundStepLimit(this.pos);
+      const steps = Math.ceil(Math.hypot(this.vel.x, this.vel.z) * dt / limit);
+      if (steps > 1) {
+        const stepDt = dt / steps;
+        for (let i = 0; i < steps; i++) {
+          this.prevY = this.pos.y;
+          this.pos.addScaledVector(this.vel, stepDt);
+          this.resolveCollisions(stepDt);
+        }
+        return;
+      }
+    }
 
     // ------------------------------------------------ integrate
     this.prevY = this.pos.y;
