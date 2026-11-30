@@ -16,8 +16,13 @@ const _lat = new THREE.Vector3();
 // runs the other way, so the keys feel backwards. Pull in close instead.
 const CAMERA_YAW_OFFSETS = [0, 0.4, -0.4, 0.85, -0.85];
 
-// Inside a narrow room the only clear sightline can run alongside the avatar.
-const SIDE_VIEW_OFFSETS = [...CAMERA_YAW_OFFSETS, 1.2, -1.2, 1.48, -1.48];
+// Indoors, look along the wall first. Only use a front angle when neither
+// shoulder has room for the boom, for example by the shower screen.
+const SIDE_VIEW_OFFSETS = [
+  ...CAMERA_YAW_OFFSETS, 1.2, -1.2, 1.48, -1.48, Math.PI / 2, -Math.PI / 2,
+  2, -2, 2.4, -2.4, 2.8, -2.8, Math.PI,
+];
+const MIN_READABLE_BOOM = 1.2;
 
 export class CameraRig {
   constructor(camera, boxWorld, sideViewArea = null) {
@@ -117,13 +122,13 @@ export class CameraRig {
     // occlusion: snap in, ease back out. The Ferris ride looks at the bay
     // through the wheel; pulling in against the terrace would bury the
     // camera in the cabin.
+    const nearby = ctrl.mode === 'ride' ? [] : this.bw.queryNearby(this.smoothLook.x, this.smoothLook.z, this.dist + 12);
     const collisionT = direction => {
       if (ctrl.mode === 'ride') return 1;
       _desired.copy(this.smoothLook).addScaledVector(direction, -this.dist);
       if (Number.isFinite(ctrl.furnitureCamera?.minY)) _desired.y = Math.max(_desired.y, ctrl.furnitureCamera.minY);
       let result = 1;
-      const ids = this.bw.queryNearby(this.smoothLook.x, this.smoothLook.z, this.dist + 12);
-      for (const idx of ids) {
+      for (const idx of nearby) {
         const b = this.bw.aabbs[idx];
         if (!b.collide || b.camBlock === false) continue;
         // Some imported building materials have one coarse box around a
@@ -158,6 +163,7 @@ export class CameraRig {
     const turning = yawRate > 0.2;
 
     const previousAngle = this.occlusionAngle;
+    const sideView = this.sideViewArea?.(ctrl.pos);
     const readableBoom = Math.min(1.75, this.dist * 0.72);
     rotatedDirection(this.occlusionAngle, _camDir);
     const currentBoom = this.dist * collisionT(_camDir) * 0.97;
@@ -165,23 +171,21 @@ export class CameraRig {
     if (ctrl.mode === 'ride') {
       this.occlusionAngle = 0;
     } else if (turning) {
-      // While the player turns, the dodge is a fixed offset carried along with
-      // them. Re-picking the roomiest side here cancelled their input out: in
-      // a corridor every degree of yaw was answered by an equal and opposite
-      // dodge, so the view only moved once the offsets ran out — the arrow key
-      // felt like it needed several presses. Ease the offset back to centre
-      // instead, capped well under their own turn rate so the camera always
-      // follows the key.
-      const ease = Math.min(Math.abs(this.occlusionAngle), yawRate * 0.3 * dt);
-      this.occlusionAngle -= Math.sign(this.occlusionAngle) * ease;
+      // Carry the offset through indoor turns so the view follows the full
+      // input in either direction. Recenter once the turn ends and has room.
+      if (!sideView) {
+        const ease = Math.min(Math.abs(this.occlusionAngle), yawRate * 0.3 * dt);
+        this.occlusionAngle -= Math.sign(this.occlusionAngle) * ease;
+      }
     } else if (currentBoom < readableBoom) {
       // Standing still against a wall: slide around the player. Angles are only
       // searched here, and the current one is kept while it stays readable, so
       // the camera cannot swap sides on every small step.
       let bestAngle = 0;
       let bestBoom = -1;
-      const offsets = this.sideViewArea?.(ctrl.pos) ? SIDE_VIEW_OFFSETS : CAMERA_YAW_OFFSETS;
+      const offsets = sideView ? SIDE_VIEW_OFFSETS : CAMERA_YAW_OFFSETS;
       for (const angle of offsets) {
+        if (Math.abs(angle) > Math.PI / 2 && bestBoom >= MIN_READABLE_BOOM) break;
         rotatedDirection(angle, _camDir);
         const available = this.dist * collisionT(_camDir) * 0.97;
         if (available > bestBoom) { bestBoom = available; bestAngle = angle; }
@@ -189,13 +193,20 @@ export class CameraRig {
       }
       // Except when the current direction puts the lens inside the avatar:
       // escape that invalid pose immediately.
-      if (currentBoom < 0.9) this.occlusionAngle = bestAngle;
+      if (currentBoom < (sideView ? MIN_READABLE_BOOM : 0.9)) this.occlusionAngle = bestAngle;
       else {
         let da = bestAngle - this.occlusionAngle;
         while (da > Math.PI) da -= Math.PI * 2;
         while (da < -Math.PI) da += Math.PI * 2;
         this.occlusionAngle += da * (1 - Math.exp(-7 * dt));
       }
+    } else if (sideView && Math.abs(previousAngle) > 0) {
+      // Return behind the player as they clear the wall, while keeping enough
+      // room at every intermediate angle. The margin avoids reselecting the
+      // side angle on the next frame.
+      const next = Math.abs(previousAngle) < 0.01 ? 0 : previousAngle * Math.exp(-5 * dt);
+      rotatedDirection(next, _camDir);
+      if (this.dist * collisionT(_camDir) * 0.97 >= readableBoom + 0.08) this.occlusionAngle = next;
     }
 
     rotatedDirection(this.occlusionAngle, _camDir);

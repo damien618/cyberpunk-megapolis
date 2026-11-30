@@ -1287,9 +1287,14 @@ export function buildLevel7Interior({ THREE, scene, world, bw, MAXANISO = 8, ctr
   plate703.rotation.y = Math.PI / 2;
   interiorGroup.add(plate703);
 
+  // Door 704 is an open passage. Leave the full width clear between jambs.
+  const DOOR_X0 = -55.15;
+  const DOOR_X1 = -52.95;
+  const DOOR_TOP_Y = 6.52;
+
   // Corridor South Wall (separating corridor from apartments)
   // Closed Door 701 section
-  createBox(-53.2, CORR_X_START, 4.22, 7.02, CORR_Z0 - 0.25, CORR_Z0, M.wallPanels);
+  createBox(DOOR_X1, CORR_X_START, 4.22, 7.02, CORR_Z0 - 0.25, CORR_Z0, M.wallPanels);
   const door701 = new THREE.Mesh(new THREE.PlaneGeometry(1.0, 2.2), M.cyberGunmetal);
   door701.position.set(-51.2, 5.32, CORR_Z0 + 0.01);
   interiorGroup.add(door701);
@@ -1303,16 +1308,11 @@ export function buildLevel7Interior({ THREE, scene, world, bw, MAXANISO = 8, ctr
   // ---------------------------------------------------------------------------
   // 4. Door 704: Player's Apartment Entrance (Open Door!)
   // ---------------------------------------------------------------------------
-  // Wider than the capsule (0.84 m) with room to turn in from the narrow
-  // hall. The old 1.4 m slot left 0.56 m of clearance and caught the jambs.
-  const DOOR_X0 = -55.15;
-  const DOOR_X1 = -52.95;
-
   // Wall segment west of Door 704
   createBox(CORR_X_END, DOOR_X0, 4.22, 7.02, CORR_Z0 - 0.25, CORR_Z0, M.wallPanels);
 
   // Lintel above Door 704
-  createBox(DOOR_X0, DOOR_X1, 6.52, 7.02, CORR_Z0 - 0.25, CORR_Z0, M.wallPanels);
+  createBox(DOOR_X0, DOOR_X1, DOOR_TOP_Y, 7.02, CORR_Z0 - 0.25, CORR_Z0, M.wallPanels);
 
   // Open Door Leaf (Swung inward into apartment, welcoming the player)
   const openDoorMesh = new THREE.Mesh(
@@ -2553,6 +2553,11 @@ export function buildLevel7Interior({ THREE, scene, world, bw, MAXANISO = 8, ctr
     kitchenette,
     collisionMeshes,
     apartmentFurniture,
+    allowsSideCamera({ x, y, z }) {
+      if (y < APT_FLOOR_Y - 0.1 || y >= APT_CEIL_Y) return false;
+      return (x > APT_X0 && x < APT_X1 && z >= APT_Z0 && z < CORR_Z0) ||
+        (x > CORR_X_END && x < STAIR_X1 && z >= CORR_Z0 && z < CORR_Z1);
+    },
     groundStepLimit({ x, y, z }) {
       // Include the approaches so a sprint entering either end is sampled too.
       if (x >= STAIR_X0 - 1 && x <= STAIR_X1 + 1 && y < 7.02 &&

@@ -1974,7 +1974,7 @@ const megapolisArrivalPoint = new THREE.Vector3(
 const level7 = buildLevel7Interior({
   THREE, scene, world, bw, MAXANISO, ctrl, input,
 });
-const rig = new CameraRig(camera, bw, level7.bathroom.contains);
+const rig = new CameraRig(camera, bw, level7.allowsSideCamera);
 interiorCollisionMeshes.push(...level7.collisionMeshes);
 level7.interiorGroup.updateMatrixWorld(true);
 const level7CollisionSet = new Set(level7.collisionMeshes);

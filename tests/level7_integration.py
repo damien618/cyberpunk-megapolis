@@ -60,6 +60,10 @@ with sync_playwright() as p:
       c.scene.updateMatrixWorld(true);
       const check = (name, ok, detail) => results.push({name, ok, detail});
       const reset = pos => { c.ctrl.rescueTo(new T.Vector3(...pos)); c.ctrl.mode = 'ground'; };
+      const standAt = pos => {
+        reset(pos);
+        c.ctrl.pos.y = c.ctrl.prevY = pos[1];
+      };
       const direction = new T.Vector3();
       let sprint = false;
       const input = {pressed: () => false, down: k => k === 'KeyW' || (sprint && k === 'ShiftLeft'),
@@ -92,10 +96,6 @@ with sync_playwright() as p:
       const microwave = c.level7.interiorGroup.getObjectByName('Level7_KitchenetteMicrowaveDoor');
       const water = c.level7.interiorGroup.getObjectByName('Level7_KitchenetteWater');
       const kitchenSpot = [-52.84, 4.22, 8.09];
-      const standAtKitchen = (pos = kitchenSpot) => {
-        reset(pos);
-        c.ctrl.pos.y = c.ctrl.prevY = pos[1];
-      };
       const aimKitchen = pitch => {
         c.input.yaw = -Math.PI / 2;
         c.input.pitch = pitch;
@@ -112,7 +112,7 @@ with sync_playwright() as p:
       };
       const rayAcrossFridgeDoor = () => c.castRay(new T.Vector3(-52, 4.58, 8.15),
         new T.Vector3(0, 0, -1), 0.5);
-      standAtKitchen();
+      standAt(kitchenSpot);
       aimKitchen(-0.7);
       check('looking down shows the fridge action', prompt.textContent === 'E · Ouvrir le mini-frigo',
         prompt.textContent);
@@ -145,7 +145,7 @@ with sync_playwright() as p:
 
       check('walk past both open appliance doors',
         walk([-52.84, 4.22, 7.88]) && walk([-53.05, 4.22, 9.12]), c.ctrl.pos.toArray());
-      standAtKitchen();
+      standAt(kitchenSpot);
       aimKitchen(0.3);
       useKitchen();
       tickKitchen();
@@ -156,14 +156,14 @@ with sync_playwright() as p:
         microwave.parent.rotation.y === 0 && fridge.parent.rotation.y === 0 && !rayAcrossFridgeDoor(),
         [microwave.parent.rotation.y, fridge.parent.rotation.y]);
 
-      standAtKitchen([-52.16, 4.22, 8.09]);
+      standAt([-52.16, 4.22, 8.09]);
       aimKitchen(-0.95);
       useKitchen();
       tickKitchen();
       check('fridge stays closed when the player blocks the swing',
         fridge.parent.rotation.y === 0 && document.getElementById('msg').textContent.includes('Reculez'),
         fridge.parent.rotation.y);
-      standAtKitchen([-55, 4.22, 8.09]);
+      standAt([-55, 4.22, 8.09]);
       aimKitchen(-0.5);
       useKitchen();
       check('kitchenette cannot be operated out of reach', fridge.parent.rotation.y === 0 &&
@@ -340,17 +340,23 @@ with sync_playwright() as p:
           Math.hypot(c.ctrl.pos.x-pos[0],c.ctrl.pos.z-pos[2])<.01 &&
           Math.abs(c.ctrl.pos.y-4.22)<.01, {maxY,pos:c.ctrl.pos.toArray()});
       }
-      // Probe the actual opaque room shell at several heights and all corners.
+      // Probe the full span at several heights, including both jambs and
+      // the lintel over the 2.2 m opening into the corridor.
       const ray=new T.Raycaster();
       for(const y of [4.35,5.5,6.9]) for(let x=-59.05;x<-51.2;x+=.2) {
-        if(x>-54.65 && x<-53.15 && y<6.52) continue; // intentional door opening
+        const doorway = x > -55.15 && x < -52.95 && y < 6.52;
         ray.set(new T.Vector3(x,y,13.8),new T.Vector3(0,0,1)); ray.far=.5;
         const hit=ray.intersectObjects(c.level7.collisionMeshes,false)[0];
-        check(`rear wall ray ${x.toFixed(2)},${y}`,!!hit,hit?.distance);
+        check(`${doorway ? 'open suite entrance' : 'rear wall ray'} ${x.toFixed(2)},${y}`,
+          doorway ? !hit : Boolean(hit && Math.abs(hit.point.z - 13.99) < .01), hit?.point.toArray());
       }
+      const resetCamera = pos => {
+        standAt(pos);
+        c.rig.initialized=false;
+        c.rig.collT=1;c.rig.occlusionAngle=0;c.rig.blendT=0;c.rig.prevYaw=null;
+      };
       // A close wall must keep both the lens and the avatar inside the landing.
-      reset([-48,4.22,15.5]); c.ctrl.vel.set(0,0,0);
-      c.rig.initialized=false; c.rig.collT=1; c.rig.blendT=0;
+      resetCamera([-48,4.22,15.5]);
       c.rig.update(1/60,{yaw:0,pitch:0},c.ctrl);
       check('camera stays inside landing wall',c.camera.position.z<15.95,c.camera.position.toArray());
       check('camera stays outside avatar at landing',
@@ -361,8 +367,7 @@ with sync_playwright() as p:
       for (const [place,pos] of [['bedroom',[-54.5,4.22,11.2]],['window',[-55.3,4.22,7.8]],
                                   ['rear wall',[-58.7,4.22,13.4]],['corridor',[-53.9,4.22,14.8]]])
         for (const yaw of [0,Math.PI/2,Math.PI,-Math.PI/2]) {
-          reset(pos); c.ctrl.vel.set(0,0,0); c.rig.initialized=false;
-          c.rig.collT=1;c.rig.occlusionAngle=0;c.rig.blendT=0;
+          resetCamera(pos);
           for(let i=0;i<45;i++)c.rig.update(1/60,{yaw,pitch:0},c.ctrl);
           const distance=c.camera.position.distanceTo(c.rig.smoothLook);
           check(`${place} camera readable at yaw ${yaw.toFixed(2)}`,distance>=1.2,
@@ -377,8 +382,7 @@ with sync_playwright() as p:
                                   ['rear wall',[-58.7,4.22,13.4]],['corridor',[-53.9,4.22,14.8]],
                                   ['landing',[-48,4.22,15.3]]])
         for (const sign of [1,-1]) {
-          reset(pos); c.ctrl.vel.set(0,0,0); c.rig.initialized=false;
-          c.rig.collT=1;c.rig.occlusionAngle=0;c.rig.blendT=0;c.rig.prevYaw=null;
+          resetCamera(pos);
           const look={yaw:0,pitch:-.05};
           for(let i=0;i<45;i++)c.rig.update(1/60,look,c.ctrl);   // settle, dodge may engage
           const azimuth=()=>Math.atan2(c.camera.position.x-c.rig.smoothLook.x,
@@ -392,7 +396,7 @@ with sync_playwright() as p:
           }
           const expected=yawSpeed;   // one second of held key, in radians
           check(`${place} view follows a held arrow key (${sign>0?'left':'right'})`,
-            travelled>=expected*.7 && worstStep>-1e-3, {travelled,expected,worstStep});
+            Math.abs(travelled-expected)<.02 && worstStep>-1e-3, {travelled,expected,worstStep});
         }
 
       // The prompt must be a real focused button, and a click must seat the
