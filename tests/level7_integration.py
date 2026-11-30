@@ -44,7 +44,7 @@ with sync_playwright() as p:
             'const furnitureGeometry = level7.interiorGroup.clone(true);\n'
             'furnitureGeometry.updateMatrixWorld(true);\nmergeStaticAssembly(level7.interiorGroup, {')
         source += '''\nwindow.__level7Test = {THREE, scene, world, bw, level7, furnitureGeometry, ctrl, rig, input, camera, renderer,
-          groundAt, castRay, players, updateTravelInteraction, leaveApartmentFurniture,
+          groundAt, castRay, collisionWorld, players, updateTravelInteraction, leaveApartmentFurniture,
           get chosen(){return chosen}, get phase(){return phase},
           get activeFurnitureInteraction(){return activeFurnitureInteraction}};'''
         route.fulfill(content_type='text/javascript', body=source)
@@ -64,6 +64,18 @@ with sync_playwright() as p:
         reset(pos);
         c.ctrl.pos.y = c.ctrl.prevY = pos[1];
       };
+      const chargingPavers = c.collisionWorld.children.filter(mesh =>
+        mesh.userData.prefab?.startsWith('CP_Sidewalk'));
+      for (const [x, z] of [[-54.35, 3.68], [-47.85, 2.68], [-43.85, 3.68], [-40.35, 4.18]]) {
+        const probe = new T.Raycaster(new T.Vector3(x, .12, z), new T.Vector3(0, -1, 0), 0, .2);
+        const surfaces = probe.intersectObjects(chargingPavers, false).map(hit => hit.point.y);
+        check(`charging bay has one visible paving surface at ${x}, ${z}`,
+          surfaces.length > 0 && Math.abs(surfaces[0]) < .001 &&
+          surfaces.slice(1).every(y => y < -.01), surfaces);
+      }
+      const chargingHeights = [-54.35, -49.35, -43.85, -40.35].map(x => c.groundAt(x, 1.18, 1, 0, 0));
+      check('charging bay infill still supports the player above the road',
+        chargingHeights.every(y => Math.abs(y + .02) < .001), chargingHeights);
       const direction = new T.Vector3();
       let sprint = false;
       const input = {pressed: () => false, down: k => k === 'KeyW' || (sprint && k === 'ShiftLeft'),

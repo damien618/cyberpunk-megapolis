@@ -805,9 +805,16 @@ const fixSign = pl => {   // snap authored-floating billboards onto the nearest 
   }
   return pl;
 };
-for (const pl of SCENE.placements) {
+for (let pl of SCENE.placements) {
   if (pl.p === 'CP_Garbage_03' && Math.hypot(convPos(pl.t).x - (-47.2), convPos(pl.t).z - 6.8) < 1.5) {
     continue;
+  }
+  // The three infill tiles by the charging bays overlap the curb island and
+  // adjoining sidewalks at y=0. Set them below those surfaces but above the
+  // road so the exposed strip still provides continuous ground.
+  if (pl.p === 'CP_Sidewalk_C_8x4m' && pl.t[1] === 0 && pl.t[2] === -5 &&
+      [90, 98, 106].includes(pl.t[0])) {
+    pl = { ...pl, t: [pl.t[0], -0.02, pl.t[2]] };
   }
   const k = pl.p + '|' + pl.t.map(v => v.toFixed(2)).join(',');
   const prev = dupSeen.get(k);
