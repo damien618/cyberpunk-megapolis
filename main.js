@@ -574,21 +574,22 @@ function ormTexFile(file) {
 }
 
 const ormCache = {};
+const ormInFlight = new Map();
 function loadOrmTexture(file, onReady) {
   const ormFile = ormTexFile(file);
   const url = './textures/' + encodeURIComponent(ormFile);
-  const cached = ormCache[url];
-  if (cached) {
-    if (cached.tex) {
-      if (!worldDisposed) onReady(cached.tex);
-      return;
-    }
-    cached.callbacks.push(onReady);
+  if (ormCache[url]) {
+    if (!worldDisposed) onReady(ormCache[url]);
+    return;
+  }
+  const pending = ormInFlight.get(url);
+  if (pending) {
+    pending.push(onReady);
     return;
   }
 
-  const entry = { tex: null, callbacks: [onReady] };
-  ormCache[url] = entry;
+  const callbacks = [onReady];
+  ormInFlight.set(url, callbacks);
   const aniso = textureAnisotropy(ormFile);
   const pngFallback = ormFile.replace(/\.ktx2$/i, '.png');
   const fallbackUrl = './textures/' + encodeURIComponent(pngFallback);
@@ -603,6 +604,7 @@ function loadOrmTexture(file, onReady) {
     magFilter: THREE.LinearFilter,
     fallbackUrl,
   }).then(t => {
+    ormInFlight.delete(url);
     if (worldDisposed || !t) return;
     if (!t.isCompressedTexture) {
       t.flipY = false;
@@ -617,12 +619,10 @@ function loadOrmTexture(file, onReady) {
     t.wrapS = t.wrapT = THREE.RepeatWrapping;
     t.colorSpace = THREE.NoColorSpace;
     t.anisotropy = aniso;
-    entry.tex = t;
-    const cbs = entry.callbacks;
-    entry.callbacks = [];
-    for (const cb of cbs) cb(t);
+    ormCache[url] = t;
+    for (const cb of callbacks) cb(t);
   }).catch(err => {
-    delete ormCache[url];
+    ormInFlight.delete(url);
     console.warn('[AssetManager] ORM texture load failed for:', url, err);
   });
 }
