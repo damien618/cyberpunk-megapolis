@@ -8,6 +8,7 @@ import {
   navigateToWorld,
   copyCompressedTextureProps,
 } from './src/scene/WorldLifecycleAdapter.js';
+import { SceneDisposer } from './src/scene/SceneDisposer.js';
 import { UrbanPropBatchManager } from './src/batching/UrbanPropBatchManager.js';
 import { mergeStaticAssembly } from './src/batching/StaticAssemblyMerger.js';
 import { CSMLightingManager } from './src/rendering/CSMLightingManager.js';
@@ -91,9 +92,11 @@ const renderer = acquireWorldRenderer({
   // ?logdepth brings it back if distant flicker reappears.
   logarithmicDepthBuffer: PERF.has('logdepth'),
 });
-if (PERF.has('pr')) {
-  renderer.setPixelRatio(Math.min(devicePixelRatio, +(PERF.get('pr') || 1.5)));
-}
+// Cap default DPR at 1.5 on HiDPI screens so HalfFloat GTAO/Bloom render targets do not
+// allocate 4x VRAM at DPR 2+; ?pr=<val> still overrides explicitly.
+const DEFAULT_DPR_CAP = 1.5;
+const targetPr = PERF.has('pr') ? +(PERF.get('pr') || DEFAULT_DPR_CAP) : DEFAULT_DPR_CAP;
+renderer.setPixelRatio(Math.min(devicePixelRatio || 1, targetPr));
 renderer.setSize(innerWidth, innerHeight);
 // surface GPU context loss instead of silently freezing on a blank canvas
 renderer.domElement.addEventListener('webglcontextlost', e => {
@@ -290,8 +293,10 @@ let envPMREMTarget = null;
 loadMgr.itemStart('env_equirect');
 AssetManager.loadCompressedTexture(renderer, './data/env_equirect.png', {
   colorSpace: THREE.SRGBColorSpace,
+  forceReload: true,
 }).then(tex => {
   if (worldDisposed) {
+    tex?.dispose?.();
     pmrem.dispose();
     return;
   }
@@ -2692,8 +2697,11 @@ registerWorldLifecycle('city', {
   input,
   mixers: Object.values(players).map(p => p.mixer).filter(Boolean),
   extraDisposables: [
-    ...Object.values(players).map(p => p.group).filter(Boolean),
-    envPMREMTarget,
+    () => {
+      for (const g in players) {
+        if (players[g]?.group) SceneDisposer.disposeScene(players[g].group);
+      }
+    },
     level7.bathroom.mirror.getRenderTarget(),
   ],
   onDispose: () => {
@@ -2711,43 +2719,57 @@ registerWorldLifecycle('city', {
 
     for (const bm of batchManagers) {
       for (const g of bm.registeredGeometries.values()) g?.dispose?.();
-      bm.sharedMaterial?.dispose?.();
+      if (bm.sharedMaterial) SceneDisposer.disposeMaterial(bm.sharedMaterial);
       bm.dispose();
     }
     batchManagers.length = 0;
 
     for (const item of slabEdgeItems) {
       item.geo?.dispose?.();
-      item.mat?.dispose?.();
+      if (item.mat) SceneDisposer.disposeMaterial(item.mat);
     }
     slabEdgeItems.length = 0;
 
     for (const k in bakeCache) {
       for (const entry of bakeCache[k]?.merged || []) {
         entry.geo?.dispose?.();
-        entry.mat?.dispose?.();
+        if (entry.mat) SceneDisposer.disposeMaterial(entry.mat);
       }
+      delete bakeCache[k];
     }
 
-    collisionWorld.traverse(obj => {
-      obj.geometry?.dispose?.();
-      if (obj.material) {
-        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-        for (const m of mats) m?.dispose?.();
-      }
-    });
-    collisionWorld.clear();
+    for (const k in templates) {
+      const tpl = templates[k];
+      if (tpl) SceneDisposer.disposeScene(tpl);
+      delete templates[k];
+    }
 
-    for (const cache of [texCache, charTexCache]) {
+    SceneDisposer.disposeScene(collisionWorld);
+    collisionWorld.clear();
+    interiorCollisionMeshes.length = 0;
+
+    for (const cache of [texCache, charTexCache, ormCache, charOrmCache]) {
       for (const k in cache) {
         const t = cache[k];
         if (t && !t.userData?.persistent) t.dispose();
+        delete cache[k];
       }
     }
     for (const t of clonedTextures) {
       if (t && !t.userData?.persistent) t.dispose();
     }
     clonedTextures.length = 0;
+
+    for (const k in matCache) {
+      const m = matCache[k];
+      if (m) SceneDisposer.disposeMaterial(m);
+      delete matCache[k];
+    }
+    for (const m of asphaltMats) {
+      if (m) SceneDisposer.disposeMaterial(m);
+    }
+    asphaltMats.length = 0;
+    cloudMeshes.length = 0;
 
     if (envPMREMTarget) {
       envPMREMTarget.dispose();

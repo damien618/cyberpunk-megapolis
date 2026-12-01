@@ -391,6 +391,32 @@ export class SceneDisposer {
       disposeComposer(composer, options, tracking);
     }
 
+    // 11. Release decoded ImageBitmap CPU allocations for non-persistent textures
+    if (typeof ImageBitmap !== 'undefined') {
+      for (const tex of tracking.textures) {
+        if (!tex || isProtectedTexture(tex, options.protectedTextures)) continue;
+        if (tex.image instanceof ImageBitmap) {
+          try {
+            tex.image.close();
+          } catch (_) {
+            // Ignore already-closed ImageBitmap
+          }
+          tex.image = null;
+        } else if (Array.isArray(tex.image)) {
+          for (let i = 0; i < tex.image.length; i++) {
+            if (tex.image[i] instanceof ImageBitmap) {
+              try {
+                tex.image[i].close();
+              } catch (_) {
+                // Ignore already-closed ImageBitmap
+              }
+              tex.image[i] = null;
+            }
+          }
+        }
+      }
+    }
+
     return {
       geometries: tracking.geometries.size,
       materials: tracking.materials.size,

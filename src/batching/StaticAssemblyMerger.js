@@ -215,11 +215,25 @@ export function mergeStaticAssembly(rootObject, options = {}) {
 
   // --- Step D: Replace in place or attach to group ---
   if (options.replaceInPlace === true) {
+    const candidateSet = new Set(candidates);
+    const protectedGeometries = new Set();
+    if (options.disposeOriginalGeometries !== false) {
+      // Preserve geometries shared with excluded meshes (e.g. Reflector mirrors or collision meshes).
+      rootObject.traverse((node) => {
+        if (!candidateSet.has(node) && node.geometry) {
+          protectedGeometries.add(node.geometry);
+        }
+      });
+    }
     for (const origMesh of candidates) {
       if (origMesh.parent) {
         origMesh.parent.remove(origMesh);
       }
-      if (options.disposeOriginalGeometries !== false && origMesh.geometry) {
+      if (
+        options.disposeOriginalGeometries !== false &&
+        origMesh.geometry &&
+        !protectedGeometries.has(origMesh.geometry)
+      ) {
         origMesh.geometry.dispose();
       }
     }

@@ -606,9 +606,13 @@ export class SceneManager {
     this.width = width;
     this.height = height;
 
-    const dpr =
+    const maxDpr =
       this.options.pixelRatio ??
       Math.min((typeof window !== 'undefined' && window.devicePixelRatio) || 1, 2);
+    const currentDpr = this.renderer.getPixelRatio?.() || maxDpr;
+    const dpr = this.options.pixelRatio !== undefined
+      ? maxDpr
+      : Math.min(currentDpr, maxDpr);
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(width, height, this.options.updateStyle !== false);
 

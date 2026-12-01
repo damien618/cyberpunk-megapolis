@@ -113,6 +113,7 @@ export class UrbanPropBatchManager {
 
     this._csmConfigured = false;
     this.csm = opts.csm || null;
+    this._sharedDepthMaterial = this.castShadow ? this.createBatchDepthMaterial() : null;
 
     // Create the initial primary bucket
     const primaryBucket = this._createBucket(this.maxInstanceCount, this.maxVertexCount, this.maxIndexCount);
@@ -139,7 +140,12 @@ export class UrbanPropBatchManager {
     mesh.perObjectFrustumCulled = true;
     mesh.castShadow = this.castShadow;
     mesh.receiveShadow = this.receiveShadow;
-    mesh.customDepthMaterial = this.createBatchDepthMaterial();
+    if (this.castShadow) {
+      if (!this._sharedDepthMaterial) {
+        this._sharedDepthMaterial = this.createBatchDepthMaterial();
+      }
+      mesh.customDepthMaterial = this._sharedDepthMaterial;
+    }
 
     const bucket = {
       mesh,
@@ -331,15 +337,17 @@ export class UrbanPropBatchManager {
 
     targetBucket.instanceCount++;
 
-    const instanceInfo = {
-      bucketIndex: this.bucketData.indexOf(targetBucket),
-      bucket: targetBucket.mesh,
-      geomId,
-      instanceId,
-      matrix: matrix && matrix.clone ? matrix.clone() : matrix,
-      color: color ? (color.clone ? color.clone() : color) : null,
-    };
-    this.instances.push(instanceInfo);
+    if (this.options?.trackInstances === true) {
+      const instanceInfo = {
+        bucketIndex: this.bucketData.indexOf(targetBucket),
+        bucket: targetBucket.mesh,
+        geomId,
+        instanceId,
+        matrix: matrix && matrix.clone ? matrix.clone() : matrix,
+        color: color ? (color.clone ? color.clone() : color) : null,
+      };
+      this.instances.push(instanceInfo);
+    }
 
     return instanceId;
   }
@@ -395,12 +403,23 @@ export class UrbanPropBatchManager {
    * Frees all GPU resources, materials, textures, and geometry buffers.
    */
   dispose() {
+    if (this._sharedDepthMaterial) {
+      this._sharedDepthMaterial.dispose();
+      this._sharedDepthMaterial = null;
+    }
     for (const bucket of this.bucketData) {
-      if (bucket.mesh.customDepthMaterial) {
-        bucket.mesh.customDepthMaterial.dispose();
-        bucket.mesh.customDepthMaterial = null;
+      const mesh = bucket.mesh;
+      if (mesh.customDepthMaterial) {
+        mesh.customDepthMaterial.dispose();
+        mesh.customDepthMaterial = null;
       }
-      bucket.mesh.dispose();
+      if (mesh._matricesTexture !== null && mesh._matricesTexture !== undefined) {
+        mesh.dispose();
+      } else {
+        mesh.geometry?.dispose?.();
+        mesh._indirectTexture?.dispose?.();
+        mesh._colorsTexture?.dispose?.();
+      }
     }
     this.batches = [];
     this.bucketData = [];
@@ -410,6 +429,8 @@ export class UrbanPropBatchManager {
     this.geometryById.clear();
     this.group.clear();
     this.batchedMesh = null;
+    this.csm = null;
+    this.sharedMaterial = null;
   }
 }
 

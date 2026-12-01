@@ -212,7 +212,15 @@ function installScopeInterceptors() {
   if (typeof rawGeoAddListener === 'function' && !THREE.BufferGeometry.prototype.__spaGeoTracked) {
     THREE.BufferGeometry.prototype.addEventListener = function trackedGeoAddEventListener(type, listener) {
       if (type === 'dispose' && this && this.isBufferGeometry && !this.userData?.persistent) {
-        trackedGpuGeometries.add(this);
+        if (!trackedGpuGeometries.has(this)) {
+          trackedGpuGeometries.add(this);
+          if (!this.__spaDisposeHooked) {
+            this.__spaDisposeHooked = true;
+            rawGeoAddListener.call(this, 'dispose', () => {
+              trackedGpuGeometries.delete(this);
+            });
+          }
+        }
       }
       return rawGeoAddListener.call(this, type, listener);
     };
@@ -1112,7 +1120,16 @@ export async function bootWorldFromLocation() {
 export function copyCompressedTextureProps(targetTex, loadedTex) {
   if (!targetTex || !loadedTex) return targetTex;
 
-  targetTex.image = loadedTex.image;
+  // Share the underlying THREE.Source so Three.js WebGLTextures._sources deduplicates
+  // GPU texture uploads across placeholders and tiled clones instead of allocating duplicate VRAM.
+  if (loadedTex.source && targetTex.source !== loadedTex.source) {
+    if (typeof targetTex.dispose === 'function') {
+      targetTex.dispose();
+    }
+    targetTex.source = loadedTex.source;
+  } else {
+    targetTex.image = loadedTex.image;
+  }
 
   if (loadedTex.isCompressedTexture) {
     targetTex.isCompressedTexture = true;
