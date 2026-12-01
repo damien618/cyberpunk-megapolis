@@ -540,7 +540,6 @@ function texture(file, srgb = true) {
         magFilter: THREE.LinearFilter,
       }).then(loadedTex => {
         if (worldDisposed || !loadedTex) return;
-        t.source = loadedTex.source;
         copyCompressedTextureProps(t, loadedTex);
         t.wrapS = t.wrapT = THREE.RepeatWrapping;
         t.anisotropy = aniso;
