@@ -110,7 +110,11 @@ const csm = new CSMLightingManager(scene, camera, {
 });
 const postProcessing = new PostProcessingPipeline(renderer, scene, camera, {
   preset: 'coastal',
+  exposure: 0.96,
   enableGTAO: !isSoftwareGL,
+  bloomStrength: 0.14,
+  bloomRadius: 0.35,
+  bloomThreshold: 1.35,
 });
 
 const loader = new THREE.TextureLoader();
@@ -1025,7 +1029,7 @@ const M = {
     color: 0xff8b3d, emissive: 0xff6a1a, emissiveIntensity: 2.4, roughness: 0.7
   }),
   lampShade: new THREE.MeshStandardMaterial({
-    color: 0xfff6e2, emissive: 0xffe6b8, emissiveIntensity: 0.85, roughness: 0.85
+    color: 0xfff6e2, emissive: 0xffe6b8, emissiveIntensity: 0.25, roughness: 0.85
   }),
   // Invisible proxy: cars are lofted meshes, but cityBoxes only derives AABBs
   // from InstancedMeshes, so each parked car also emits one box through the kit.
@@ -3017,20 +3021,21 @@ tvScreen.rotation.y = Math.PI / 2;
 world.add(tvScreen);
 
 // ---------------------------------------------------------------------------
-// Interior lighting — the roof is closed, so the rooms need fill light
+// Interior lighting — gentle fill with linear decay so rooms stay bright and
+// crisp without creating HDR hotspots or bloom halos on the ceiling/avatar.
 // ---------------------------------------------------------------------------
 const interiorLights = [];
 for (const [x, y, z, intensity, color] of [
-  [-4.5, 3.2, -7.0, 70, 0xffe9c9],   // living
-  [2.0, 2.8, -1.4, 55, 0xffeed6],    // dining
-  [10.5, 2.7, -5.5, 55, 0xfff0dc],   // kitchen
-  [0.0, 3.0, 9.6, 34, 0xffe6c0],     // foyer
-  [-12.6, 3.1, -6.0, 45, 0xffe4bc],  // master
-  [-12.6, 3.1, 8.4, 34, 0xffe4bc],   // guest room
-  [5.0, 3.0, 9.6, 30, 0xfff1de],     // guest bath
-  [-14.0, 3.0, 0.3, 30, 0xfff1de],   // master bath
+  [-4.5, 3.6, -7.0, 2.8, 0xffe9c9],   // living
+  [2.0, 3.3, -1.4, 2.2, 0xffeed6],    // dining
+  [10.5, 3.1, -5.5, 2.4, 0xfff0dc],   // kitchen
+  [0.0, 3.1, 8.8, 1.8, 0xffe6c0],     // foyer
+  [-12.6, 3.1, -6.0, 2.4, 0xffe4bc],  // master
+  [-12.6, 3.1, 8.4, 2.2, 0xffe4bc],   // guest room
+  [5.0, 3.1, 9.6, 1.8, 0xfff1de],     // guest bath
+  [-14.0, 3.1, 0.3, 1.8, 0xfff1de],   // master bath
 ]) {
-  const l = new THREE.PointLight(color, intensity, 18, 2);
+  const l = new THREE.PointLight(color, intensity, 15, 1.0);
   l.position.set(x, y, z);
   scene.add(l);
   interiorLights.push(l);
@@ -3087,6 +3092,8 @@ const DAY_LIGHT_STATE = {
   fogFar: 780,
   exposure: 0.96,
   environmentIntensity: 0.45,
+  bloom: { strength: 0.14, radius: 0.35, threshold: 1.35 },
+  lampShadeEmissive: M.lampShade.emissiveIntensity,
   sun: { intensity: 2.4, castShadow: true, visible: true },
   hemi: {
     color: hemi.color.clone(), groundColor: hemi.groundColor.clone(), intensity: hemi.intensity,
@@ -3124,10 +3131,16 @@ function applyNightSceneState() {
   hemi.intensity = 0.14;
   scene.environmentIntensity = 0.11;
   interiorLights.forEach((light, i) => {
-    light.intensity = DAY_LIGHT_STATE.interiorLights[i].intensity * 0.7;
-    light.decay = 1.7;
-    light.distance = 20;
+    light.intensity = DAY_LIGHT_STATE.interiorLights[i].intensity * 1.45;
+    light.decay = 1.0;
+    light.distance = 16;
   });
+  M.lampShade.emissiveIntensity = 0.75;
+  if (postProcessing.bloomPass) {
+    postProcessing.bloomPass.strength = 0.22;
+    postProcessing.bloomPass.radius = 0.42;
+    postProcessing.bloomPass.threshold = 1.2;
+  }
   fireLight.color.set(0xff6010);
   fireLight.distance = 22;
   if (dayClothingColors) for (const [material, dayColor] of dayClothingColors) {
@@ -3157,6 +3170,12 @@ function applyDaySceneState() {
   hemi.intensity = DAY_LIGHT_STATE.hemi.intensity;
   scene.environmentIntensity = DAY_LIGHT_STATE.environmentIntensity;
   interiorLights.forEach((light, i) => Object.assign(light, DAY_LIGHT_STATE.interiorLights[i]));
+  M.lampShade.emissiveIntensity = DAY_LIGHT_STATE.lampShadeEmissive;
+  if (postProcessing.bloomPass) {
+    postProcessing.bloomPass.strength = DAY_LIGHT_STATE.bloom.strength;
+    postProcessing.bloomPass.radius = DAY_LIGHT_STATE.bloom.radius;
+    postProcessing.bloomPass.threshold = DAY_LIGHT_STATE.bloom.threshold;
+  }
   fireLight.color.copy(DAY_LIGHT_STATE.fire.color);
   fireLight.distance = DAY_LIGHT_STATE.fire.distance;
   fireLight.visible = true;
