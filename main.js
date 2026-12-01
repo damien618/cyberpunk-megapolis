@@ -23,6 +23,7 @@ import { Player } from './player.js?v=20260922-plush-hug6';
 import { buildCar, carBounds } from './cars.js?v=8-optics';
 import { buildLevel7Interior } from './level7Apartment.js?v=704-door';
 import { buildNeonMarket } from './neonMarket.js?v=konbini-street';
+import { createMemoryHUD } from './src/debug/MemoryHUD.js';
 
 // build stamp: shown in the HUD + console so a stale-cache session is
 // recognizable at a glance (a mixed old/new module graph once reproduced the
@@ -314,6 +315,7 @@ const csm = new CSMLightingManager(scene, camera, {
   lightColor: SKY_PRESETS.dusk.sunLightCol,
   lightIntensity: SKY_PRESETS.dusk.sunInt,
 });
+const memoryHUD = createMemoryHUD({ renderer, scene, csm });
 
 function applyPreset(name) {
   presetName = name;
@@ -2516,6 +2518,11 @@ postProcessing = new PostProcessingPipeline(renderer, scene, camera, {
 const composer = postProcessing.composer;
 window.__composer = composer;
 window.__postProcessing = postProcessing;
+if (memoryHUD) {
+  memoryHUD.setPostProcessing(postProcessing);
+  memoryHUD.registries = { texCache, ormCache, charTexCache, charOrmCache, clonedTextures };
+  memoryHUD.refresh();
+}
 applyPreset('dusk');
 
 // ---------- loop ----------
@@ -2626,6 +2633,7 @@ function animate() {
   if (PERF.has('nopost')) renderer.render(scene, camera); else postProcessing.render(dt);
   frames++;
   const now = performance.now();
+  memoryHUD?.tick(now);
   if (now - fpsT > 500) { fps = Math.round(frames * 1000 / (now - fpsT)); frames = 0; fpsT = now; }
   const fpsEl = $('fps');
   if (fpsEl) fpsEl.textContent = `${fps} fps · draw ${renderer.info.render.calls} · ${BUILD}`;
@@ -2690,6 +2698,7 @@ registerWorldLifecycle('city', {
   ],
   onDispose: () => {
     worldDisposed = true;
+    memoryHUD?.dispose();
     setTravelPrompt(false);
     $('stats')?.classList.remove('on');
     $('pause')?.classList.remove('show');
