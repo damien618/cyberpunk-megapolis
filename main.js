@@ -25,6 +25,13 @@ import { buildCar, carBounds } from './cars.js?v=8-optics';
 import { buildLevel7Interior } from './level7Apartment.js?v=704-door';
 import { buildNeonMarket } from './neonMarket.js?v=konbini-street';
 import { createMemoryHUD } from './src/debug/MemoryHUD.js';
+import {
+  preprocessCityPlacements,
+  bakeSlumsPackLOD,
+  buildArticulatedSkyscrapers,
+  enrichCombinedBuildings,
+  buildEnhancedPodiums,
+} from './megapolisBuildings.js?v=1';
 
 // build stamp: shown in the HUD + console so a stale-cache session is
 // recognizable at a glance (a mixed old/new module graph once reproduced the
@@ -805,6 +812,9 @@ const LOD_RE = /_lod[1-9]\d*(?:[_.]|$)/i;
 const COLLIDER_RE = /collider/i;
 function bakePrefab(prefabName) {
   if (bakeCache[prefabName] !== undefined) return bakeCache[prefabName];
+  if (prefabName.startsWith('__LOD1_') || prefabName.startsWith('__LOD2_')) {
+    return (bakeCache[prefabName] = bakeSlumsPackLOD({ THREE, virtualPrefab: prefabName, bakePrefab }));
+  }
   const model = PREFABS[prefabName]?.model;
   const tpl = model && assignMaterials(model);
   if (!tpl || tpl.userData.skinned) return (bakeCache[prefabName] = null);
@@ -935,8 +945,13 @@ for (let pl of SCENE.placements) {
     placements.push(fixSign(pl));
   }
 }
+const {
+  placements: cityPlacements,
+  heroSkyscrapers,
+  distSkyscrapers,
+} = preprocessCityPlacements({ THREE, placements, convPos, convQuat, bakePrefab });
 const byPrefab = new Map();
-for (const pl of placements) {
+for (const pl of cityPlacements) {
   if (!byPrefab.has(pl.p)) byPrefab.set(pl.p, []);
   byPrefab.get(pl.p).push(pl);
 }
@@ -1125,6 +1140,24 @@ for (const [prefabName, list] of byPrefab) {
     }
   }
 }
+buildArticulatedSkyscrapers({
+  THREE,
+  world,
+  heroSkyscrapers,
+  distSkyscrapers,
+  towerAnchors,
+  matFor,
+  bakePrefab,
+});
+enrichCombinedBuildings({
+  THREE,
+  world,
+  SCENE,
+  bakePrefab,
+  matFor,
+  convPos,
+  convQuat,
+});
 console.log(`city built: ${drawMeshes} instanced meshes from ${placements.length}/${SCENE.placements.length} placements ` +
             `(${SCENE.placements.length - placements.length} duplicates dropped, ${skipped} FX-only skipped, ` +
             `${fixCount}/${SIGN_FIXES.length} sign fixes applied)`);
@@ -1554,7 +1587,7 @@ import { Input } from './input.js?v=3';
 // base down to whatever is below (slab at worst). Added to `world` BEFORE the
 // box build so podiums collide, occlude and take webs like real structure.
 {
-  const SKIP_RE = /Signboard|Wires|Canopy|Air_Traffic|Cloud|Overhang|Cable|Lamp|Light|Antenna|Vent|Conditioner|Pipe|Feeder|Camera|Banner|Decal|Track|Train|Rail|Tunnel|Smoke|Dust/i;
+  const SKIP_RE = /Signboard|Wires|Canopy|Air_Traffic|Cloud|Overhang|Cable|Lamp|Light|Antenna|Vent|Conditioner|Pipe|Feeder|Camera|Banner|Decal|Track|Train|Rail|Tunnel|Smoke|Dust|Skyscraper|__skyscrapers|__combined_building|__LOD/i;
   const ray = new THREE.Raycaster();
   const down = new THREE.Vector3(0, -1, 0);
   const org = new THREE.Vector3();
@@ -1587,7 +1620,7 @@ import { Input } from './input.js?v=3';
   }
   const pods = [];
   for (const im of [...world.children]) {
-    if (!im.isInstancedMesh) continue;
+    if (!im.isInstancedMesh || im.userData.skipBox) continue;
     if (SKIP_RE.test(im.userData.prefab || '')) continue;
     if (!im.geometry.boundingBox) im.geometry.computeBoundingBox();
     const bb = im.geometry.boundingBox;
@@ -1710,25 +1743,14 @@ import { Input } from './input.js?v=3';
   };
   const openPods = [marketVoid, stairwellVoid, suiteVoid].reduce(
     (pieces, opening) => pieces.flatMap(piece => cutPod(piece, opening)), pods);
-  if (openPods.length) {
-    // dress plinths in the pack's own concrete so they read as foundations,
-    // not gray boxes (box UVs are 0..1 per face; repeat 2×2 keeps grain)
-    const pt = tiledClone(texture('CP_Concrete_03_A.tga'), [2, 2]);
-    const pn = tiledClone(texture('CP_Concrete_03_N.tga', false), [2, 2]);
-    const mat = new THREE.MeshStandardMaterial({
-      map: pt, normalMap: pn, color: 0x8f959c, roughness: 0.92, metalness: 0.03 });
-    const pim = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), mat, openPods.length);
-    pim.userData.prefab = '__podium';
-    const q = new THREE.Quaternion();
-    openPods.forEach((p, i) => {
-      _bm.compose(_bc.set(p.cx, p.top - p.depth / 2, p.cz), q,
-                  new THREE.Vector3(p.sx, p.depth, p.sz));
-      pim.setMatrixAt(i, _bm);
-    });
-    pim.instanceMatrix.needsUpdate = true;
-    pim.computeBoundingSphere();
-    world.add(pim);
-  }
+  buildEnhancedPodiums({
+    THREE,
+    world,
+    openPods,
+    texture,
+    tiledClone,
+    bakePrefab,
+  });
   console.log(`foundation podiums: ${openPods.length}`);
 }
 

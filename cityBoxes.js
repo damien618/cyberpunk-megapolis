@@ -20,6 +20,7 @@ export function buildCityBoxes(world, cellSize = CELL) {
 
   for (const im of world.children) {
     if (!im.isInstancedMesh) continue;
+    if (im.userData.skipBox === true || im.userData.skipCollide === true) continue;
     if (!im.geometry.boundingBox) im.geometry.computeBoundingBox();
     const bb = im.geometry.boundingBox;
     const { min, max } = bb;
