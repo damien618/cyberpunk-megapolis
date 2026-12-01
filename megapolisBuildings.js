@@ -758,7 +758,7 @@ export function buildArticulatedSkyscrapers({
       cx,
       cz,
       yBottom: setbackY,
-      yTop,
+      yTop: topY,
       w: cw,
       d: cd,
       yaw,
@@ -1047,10 +1047,11 @@ export function enrichCombinedBuildings({
   const _bm = new THREE.Matrix4();
   const _s = new THREE.Vector3();
   const _wp = new THREE.Vector3();
-  const _wq = new THREE.Quaternion();
+  const _localP = new THREE.Vector3();
   const _localM = new THREE.Matrix4();
   const _localQ = new THREE.Quaternion();
   const _localS = new THREE.Vector3(1, 1, 1);
+  const UP_AXIS = new THREE.Vector3(0, 1, 0);
 
   let bIdx = 0;
   for (const pl of SCENE.placements) {
@@ -1064,8 +1065,8 @@ export function enrichCombinedBuildings({
     const cellAt = (r, c) => (r >= 0 && r < rows && c >= 0 && c < cols) ? roofGrid[r * cols + c] : null;
 
     const toWorldMatrix = (lx, ly, lz, rotY = 0, sx = 1, sy = 1, sz = 1) => {
-      _localQ.setFromAxisAngle(new THREE.Vector3(0, 1, 0), rotY);
-      _localM.compose(_wp.set(lx, ly, lz), _localQ, _localS.set(sx, sy, sz));
+      _localQ.setFromAxisAngle(UP_AXIS, rotY);
+      _localM.compose(_localP.set(lx, ly, lz), _localQ, _localS.set(sx, sy, sz));
       return new THREE.Matrix4().multiplyMatrices(_bm, _localM);
     };
 
