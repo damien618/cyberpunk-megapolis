@@ -75,7 +75,13 @@ function getKTX2ManifestSet() {
         const res = await fetch(KTX2_MANIFEST_URL);
         if (!res.ok) return set;
         const manifest = await res.json();
-        if (manifest && typeof manifest === 'object') {
+        if (Array.isArray(manifest)) {
+          for (const ktx2Path of manifest) {
+            if (typeof ktx2Path === 'string') {
+              set.add(normalizeManifestPath(ktx2Path));
+            }
+          }
+        } else if (manifest && typeof manifest === 'object') {
           if (manifest.pairs && typeof manifest.pairs === 'object') {
             for (const ktx2Path of Object.values(manifest.pairs)) {
               if (typeof ktx2Path === 'string') {
@@ -84,8 +90,13 @@ function getKTX2ManifestSet() {
             }
           }
           if (manifest.files && typeof manifest.files === 'object') {
-            for (const ktx2Path of Object.keys(manifest.files)) {
-              set.add(normalizeManifestPath(ktx2Path));
+            const entries = Array.isArray(manifest.files)
+              ? manifest.files
+              : Object.keys(manifest.files);
+            for (const ktx2Path of entries) {
+              if (typeof ktx2Path === 'string') {
+                set.add(normalizeManifestPath(ktx2Path));
+              }
             }
           }
           if (manifest.textures && typeof manifest.textures === 'object') {
@@ -248,7 +259,7 @@ export async function loadCompressedTexture(rendererOrUrl, pathOrRenderer, optio
   const normalizedKeyPath = normalizeManifestPath(url);
   const wrapKey = `${opts.wrapS ?? 'd'}:${opts.wrapT ?? 'd'}:${
     opts.repeat ? `${opts.repeat.x},${opts.repeat.y}` : '1,1'
-  }:${opts.flipY ?? 'auto'}`;
+  }:${opts.flipY ?? 'auto'}:${opts.anisotropy ?? 'd'}`;
   const cacheKey = `${normalizedKeyPath || url}::${opts.colorSpace || 'default'}::${wrapKey}`;
 
   if (!opts.forceReload && textureCache.has(cacheKey)) {
@@ -261,16 +272,29 @@ export async function loadCompressedTexture(rendererOrUrl, pathOrRenderer, optio
     const preferKTX2 = opts.preferKTX2 !== false;
 
     let ktx2Candidate = null;
-    let fallbackCandidate = url;
+    const fallbackCandidates = [];
 
     if (isDirectKTX2) {
       ktx2Candidate = url;
-      fallbackCandidate = url.replace(/\.ktx2(\?.*)?$/i, '.webp$1');
-    } else if (preferKTX2 && renderer && /\.(webp|png|jpg|jpeg)(\?.*)?$/i.test(url)) {
-      const potentialKtx2 = url.replace(/\.(webp|png|jpg|jpeg)(\?.*)?$/i, '.ktx2$2');
-      const manifestSet = await getKTX2ManifestSet();
-      if (manifestSet.has(normalizeManifestPath(potentialKtx2))) {
-        ktx2Candidate = potentialKtx2;
+      if (opts.fallbackUrl) {
+        fallbackCandidates.push(opts.fallbackUrl);
+      } else if (/ORM\.ktx2(\?.*)?$/i.test(url)) {
+        fallbackCandidates.push(url.replace(/\.ktx2(\?.*)?$/i, '.png$1'));
+      } else {
+        fallbackCandidates.push(url.replace(/\.ktx2(\?.*)?$/i, '.webp$1'));
+        fallbackCandidates.push(url.replace(/\.ktx2(\?.*)?$/i, '.png$1'));
+      }
+    } else {
+      if (preferKTX2 && renderer && /\.(webp|png|jpg|jpeg)(\?.*)?$/i.test(url)) {
+        const potentialKtx2 = url.replace(/\.(webp|png|jpg|jpeg)(\?.*)?$/i, '.ktx2$2');
+        const manifestSet = await getKTX2ManifestSet();
+        if (manifestSet.has(normalizeManifestPath(potentialKtx2))) {
+          ktx2Candidate = potentialKtx2;
+        }
+      }
+      fallbackCandidates.push(url);
+      if (opts.fallbackUrl && opts.fallbackUrl !== url) {
+        fallbackCandidates.push(opts.fallbackUrl);
       }
     }
 
@@ -283,7 +307,7 @@ export async function loadCompressedTexture(rendererOrUrl, pathOrRenderer, optio
       } catch (ktx2Err) {
         if (isDirectKTX2) {
           console.warn(
-            `[AssetManager] KTX2 unavailable for "${ktx2Candidate}", falling back to "${fallbackCandidate}":`,
+            `[AssetManager] KTX2 unavailable for "${ktx2Candidate}", falling back to "${fallbackCandidates[0]}":`,
             ktx2Err?.message || ktx2Err
           );
         }
@@ -291,7 +315,16 @@ export async function loadCompressedTexture(rendererOrUrl, pathOrRenderer, optio
     }
 
     if (!texture) {
-      texture = await standardTextureLoader.loadAsync(fallbackCandidate);
+      let lastErr = null;
+      for (const candidate of fallbackCandidates) {
+        try {
+          texture = await standardTextureLoader.loadAsync(candidate);
+          break;
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+      if (!texture && lastErr) throw lastErr;
     }
 
     // Apply common texture configuration
@@ -301,16 +334,25 @@ export async function loadCompressedTexture(rendererOrUrl, pathOrRenderer, optio
     if (opts.wrapS !== undefined) texture.wrapS = opts.wrapS;
     if (opts.wrapT !== undefined) texture.wrapT = opts.wrapT;
     if (opts.repeat) texture.repeat.copy(opts.repeat);
-    if (opts.minFilter !== undefined) texture.minFilter = opts.minFilter;
-    if (opts.magFilter !== undefined) texture.magFilter = opts.magFilter;
+    if (opts.anisotropy !== undefined) texture.anisotropy = opts.anisotropy;
 
     // Enforce flipY = false and generateMipmaps = false on GPU compressed textures
     if (texture.isCompressedTexture === true) {
       texture.flipY = false;
       texture.premultiplyAlpha = false;
       texture.generateMipmaps = false;
+      texture.minFilter =
+        opts.minFilter ??
+        (texture.mipmaps && texture.mipmaps.length > 1
+          ? THREE.LinearMipmapLinearFilter
+          : THREE.LinearFilter);
+      texture.magFilter = opts.magFilter ?? THREE.LinearFilter;
     } else {
-      if (opts.generateMipmaps !== undefined) texture.generateMipmaps = opts.generateMipmaps;
+      texture.generateMipmaps = opts.generateMipmaps ?? true;
+      texture.minFilter =
+        opts.minFilter ??
+        (texture.generateMipmaps ? THREE.LinearMipmapLinearFilter : THREE.LinearFilter);
+      texture.magFilter = opts.magFilter ?? THREE.LinearFilter;
       if (opts.flipY !== undefined) texture.flipY = opts.flipY;
     }
 

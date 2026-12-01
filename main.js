@@ -430,97 +430,199 @@ function texFile(file) {
   return WEBP_SET.has(base + '.webp') ? base + '.webp' : base + '.png';
 }
 
+const TEX_ANISO_HIGH = Math.min(renderer.capabilities.getMaxAnisotropy(), 8);
+const TEX_ANISO_MED = Math.min(renderer.capabilities.getMaxAnisotropy(), 4);
+const GRAZING_TEX_RE = /(?:Asphalt|Broken_Asphalt|Sidewalk|Curbstone|Road_Markings|City_Ground|Concrete|Brick_Wall|Plaster|Wall_Panel|Metal_Panel|Ceramic_Tile|Floor_Tiles|Ceiling|Skyscraper|Slums_Pack|Windows|Trim_Sheet|Metro_Colon)/i;
+const LOW_ANISO_TEX_RE = /(?:Cloud_|Dust)/i;
+function textureAnisotropy(file) {
+  if (LOW_ANISO_TEX_RE.test(file)) return 1;
+  return GRAZING_TEX_RE.test(file) ? TEX_ANISO_HIGH : TEX_ANISO_MED;
+}
+
 const clonedTextures = [];
 function syncCloneFromBase(clone, src, repeat) {
-  copyCompressedTextureProps(clone, src);
-  clone.wrapS = clone.wrapT = THREE.RepeatWrapping;
-  clone.anisotropy = MAXANISO;
-  clone.repeat.set(repeat[0], repeat[1]);
-  if (!src.isCompressedTexture) {
+  // Share the underlying THREE.Source (and match sampler state) so WebGLTextures
+  // reuses one GPU WebGLTexture without duplicating VRAM uploads.
+  clone.source = src.source;
+  if (src.isCompressedTexture) {
+    clone.isCompressedTexture = true;
     clone.flipY = false;
+    clone.premultiplyAlpha = false;
+    clone.mipmaps = src.mipmaps;
+    clone.format = src.format;
+    clone.type = src.type;
+    clone.internalFormat = src.internalFormat;
+    clone.minFilter = src.minFilter;
+    clone.magFilter = src.magFilter;
+    clone.generateMipmaps = false;
+  } else {
+    clone.isCompressedTexture = false;
+    clone.flipY = false;
+    clone.premultiplyAlpha = src.premultiplyAlpha;
+    clone.format = src.format;
+    clone.type = src.type;
+    clone.internalFormat = src.internalFormat;
+    clone.minFilter = src.minFilter;
+    clone.magFilter = src.magFilter;
+    clone.generateMipmaps = src.generateMipmaps;
   }
-  clone.needsUpdate = true;
+  clone.colorSpace = src.colorSpace;
+  clone.wrapS = src.wrapS;
+  clone.wrapT = src.wrapT;
+  clone.anisotropy = src.anisotropy;
+  clone.unpackAlignment = src.unpackAlignment;
+  clone.repeat.set(repeat[0], repeat[1]);
+  if (clone.source && clone.source.version === 0) {
+    clone.source.version = 1;
+  }
+  clone.version++;
 }
 
 function tiledClone(base, repeat) {
+  const rx = repeat[0], ry = repeat[1];
+  const repKey = `${rx},${ry}`;
+  const byRepeat = (base.userData._tiledByRepeat ??= new Map());
+  if (byRepeat.has(repKey)) return byRepeat.get(repKey);
+
   const t = new THREE.Texture();
   t.flipY = false;
   t.colorSpace = base.colorSpace;
-  t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.anisotropy = MAXANISO;
-  t.repeat.set(repeat[0], repeat[1]);
+  t.wrapS = base.wrapS ?? THREE.RepeatWrapping;
+  t.wrapT = base.wrapT ?? THREE.RepeatWrapping;
+  t.minFilter = base.minFilter ?? THREE.LinearMipmapLinearFilter;
+  t.magFilter = base.magFilter ?? THREE.LinearFilter;
+  t.anisotropy = base.anisotropy;
+  t.repeat.set(rx, ry);
   if (base.image || (base.mipmaps && base.mipmaps.length)) {
     syncCloneFromBase(t, base, repeat);
+  } else {
+    (base.userData.tiledClones ??= []).push({ tex: t, repeat: [rx, ry] });
   }
-  (base.userData.tiledClones ??= []).push({ tex: t, repeat: [repeat[0], repeat[1]] });
+  byRepeat.set(repKey, t);
   clonedTextures.push(t);
   return t;
 }
 
 const texCache = {};
+const texInFlight = new Map();
 function texture(file, srgb = true) {
   file = texFile(file);
   const colorSpace = srgb ? THREE.SRGBColorSpace : THREE.LinearSRGBColorSpace;
   const key = file + (srgb ? '' : '#lin');
   if (!texCache[key]) {
+    const aniso = textureAnisotropy(file);
     const url = './textures/' + encodeURIComponent(file);
     const t = new THREE.Texture();
     t.flipY = false;                       // glTF UV convention + KTX2 safe
     t.colorSpace = colorSpace;
     t.wrapS = t.wrapT = THREE.RepeatWrapping;
-    t.anisotropy = MAXANISO;
+    t.minFilter = THREE.LinearMipmapLinearFilter;
+    t.magFilter = THREE.LinearFilter;
+    t.anisotropy = aniso;
     texCache[key] = t;
 
-    loadMgr.itemStart(url);
-    AssetManager.loadCompressedTexture(renderer, url, {
-      colorSpace,
-      wrapS: THREE.RepeatWrapping,
-      wrapT: THREE.RepeatWrapping,
-      flipY: false,
-    }).then(loadedTex => {
-      if (worldDisposed || !loadedTex) return;
-      copyCompressedTextureProps(t, loadedTex);
-      t.wrapS = t.wrapT = THREE.RepeatWrapping;
-      t.anisotropy = MAXANISO;
-      if (!loadedTex.isCompressedTexture) {
-        t.flipY = false;
-        t.colorSpace = colorSpace;
-      }
-      for (const c of t.userData.tiledClones || []) {
-        syncCloneFromBase(c.tex, t, c.repeat);
-      }
-    }).catch(err => {
-      console.warn('[City] Texture load failed:', url, err);
-    }).finally(() => {
-      loadMgr.itemEnd(url);
-    });
+    if (!texInFlight.has(key)) {
+      loadMgr.itemStart(url);
+      const p = AssetManager.loadCompressedTexture(renderer, url, {
+        colorSpace,
+        wrapS: THREE.RepeatWrapping,
+        wrapT: THREE.RepeatWrapping,
+        flipY: false,
+        anisotropy: aniso,
+        minFilter: THREE.LinearMipmapLinearFilter,
+        magFilter: THREE.LinearFilter,
+      }).then(loadedTex => {
+        if (worldDisposed || !loadedTex) return;
+        t.source = loadedTex.source;
+        copyCompressedTextureProps(t, loadedTex);
+        t.wrapS = t.wrapT = THREE.RepeatWrapping;
+        t.anisotropy = aniso;
+        if (!loadedTex.isCompressedTexture) {
+          t.flipY = false;
+          t.colorSpace = colorSpace;
+          t.generateMipmaps = true;
+          t.minFilter = THREE.LinearMipmapLinearFilter;
+          t.magFilter = THREE.LinearFilter;
+        } else {
+          t.minFilter = (t.mipmaps?.length > 1) ? THREE.LinearMipmapLinearFilter : THREE.LinearFilter;
+          t.magFilter = THREE.LinearFilter;
+          t.generateMipmaps = false;
+        }
+        const pending = t.userData.tiledClones;
+        if (pending?.length) {
+          for (const c of pending) syncCloneFromBase(c.tex, t, c.repeat);
+          pending.length = 0;
+        }
+      }).catch(err => {
+        console.warn('[City] Texture load failed:', url, err);
+      }).finally(() => {
+        texInFlight.delete(key);
+        loadMgr.itemEnd(url);
+      });
+      texInFlight.set(key, p);
+    }
   }
   return texCache[key];
 }
 
 // Pre-baked glTF 2.0 ORM map loader (R=AO, G=Roughness, B=Metalness)
-// Eliminates CPU canvas getImageData swizzle loop
+// Prefers KTX2 (UASTC/BC7) via KTX2_SET with PNG fallback and in-flight dedup.
+function ormTexFile(file) {
+  const base = file.replace(/\.(tga|psd|tif|png|webp|ktx2)$/i, '').replace(/_MS$/i, '');
+  const ktx2Name = `${base}_ORM.ktx2`;
+  return KTX2_SET.has(ktx2Name) ? ktx2Name : `${base}_ORM.png`;
+}
+
 const ormCache = {};
 function loadOrmTexture(file, onReady) {
-  const base = file.replace(/\.(tga|psd|tif|png|webp|ktx2)$/i, '').replace(/_MS$/i, '');
-  const ormFile = `${base}_ORM.png`;
+  const ormFile = ormTexFile(file);
   const url = './textures/' + encodeURIComponent(ormFile);
-  if (ormCache[url]) return onReady(ormCache[url]);
+  const cached = ormCache[url];
+  if (cached) {
+    if (cached.tex) {
+      if (!worldDisposed) onReady(cached.tex);
+      return;
+    }
+    cached.callbacks.push(onReady);
+    return;
+  }
+
+  const entry = { tex: null, callbacks: [onReady] };
+  ormCache[url] = entry;
+  const aniso = textureAnisotropy(ormFile);
+  const pngFallback = ormFile.replace(/\.ktx2$/i, '.png');
+  const fallbackUrl = './textures/' + encodeURIComponent(pngFallback);
 
   AssetManager.loadCompressedTexture(renderer, url, {
     colorSpace: THREE.NoColorSpace,
     wrapS: THREE.RepeatWrapping,
     wrapT: THREE.RepeatWrapping,
     flipY: false,
+    anisotropy: aniso,
+    minFilter: THREE.LinearMipmapLinearFilter,
+    magFilter: THREE.LinearFilter,
+    fallbackUrl,
   }).then(t => {
-    if (worldDisposed) return;
-    if (!t.isCompressedTexture) t.flipY = false;
+    if (worldDisposed || !t) return;
+    if (!t.isCompressedTexture) {
+      t.flipY = false;
+      t.generateMipmaps = true;
+      t.minFilter = THREE.LinearMipmapLinearFilter;
+      t.magFilter = THREE.LinearFilter;
+    } else {
+      t.minFilter = (t.mipmaps?.length > 1) ? THREE.LinearMipmapLinearFilter : THREE.LinearFilter;
+      t.magFilter = THREE.LinearFilter;
+      t.generateMipmaps = false;
+    }
     t.wrapS = t.wrapT = THREE.RepeatWrapping;
     t.colorSpace = THREE.NoColorSpace;
-    t.anisotropy = MAXANISO;
-    ormCache[url] = t;
-    onReady(t);
+    t.anisotropy = aniso;
+    entry.tex = t;
+    const cbs = entry.callbacks;
+    entry.callbacks = [];
+    for (const cb of cbs) cb(t);
   }).catch(err => {
+    delete ormCache[url];
     console.warn('[AssetManager] ORM texture load failed for:', url, err);
   });
 }
@@ -542,9 +644,9 @@ function matFor(name) {
   if (i.tex) m.map = tiled ? tiledClone(texture(i.tex), rep) : texture(i.tex);
   if (i.normalTex) {
     m.normalMap = tiled ? tiledClone(texture(i.normalTex, false), rep) : texture(i.normalTex, false);
-    m.normalScale.setScalar((i.bumpScale ?? 1) * 1.4);
+    m.normalScale.setScalar(THREE.MathUtils.clamp((i.bumpScale ?? 1) * 1.15, 0.25, 1.6));
   }
-  if (i.metalTex) {
+  if (i.metalTex && !isGlass) {
     loadOrmTexture(i.metalTex, t => {
       const ormTex = tiled ? tiledClone(t, rep) : t;
       AssetManager.applyORMMap(m, ormTex, { aoMapIntensity: i.aoTex ? 1.25 : 1.0 });
@@ -557,7 +659,7 @@ function matFor(name) {
     m.aoMap = texture(i.aoTex, false);
     m.aoMapIntensity = 1.25;
   }
-  m.envMapIntensity = isAsphalt ? 1.45 : 0.92;
+  m.envMapIntensity = isAsphalt ? 1.45 : (!i.metalTex && m.roughness >= 0.85 ? 0.72 : 0.92);
   if (i.emission[0] + i.emission[1] + i.emission[2] > 0.03) {
     if (isHDRNeon) {
       const eMax = Math.max(i.emission[0], i.emission[1], i.emission[2], 1e-4);
@@ -585,7 +687,7 @@ function matFor(name) {
   }
   if (isAsphalt) {
     m = upgradeToWetAsphalt(m, {
-      roughness: m.roughness,
+      roughness: i.metalTex ? 0.45 : m.roughness,
       metalness: m.metalness,
       clearcoat: 0.85,
       clearcoatRoughness: 0.12,
