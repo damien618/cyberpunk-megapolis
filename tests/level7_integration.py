@@ -76,6 +76,33 @@ with sync_playwright() as p:
       const chargingHeights = [-54.35, -49.35, -43.85, -40.35].map(x => c.groundAt(x, 1.18, 1, 0, 0));
       check('charging bay infill still supports the player above the road',
         chargingHeights.every(y => Math.abs(y + .02) < .001), chargingHeights);
+      const streetSurfaces = c.collisionWorld.children.filter(mesh =>
+        /^CP_(Sidewalk_|Curbstone_|Road_[248]x)/.test(mesh.userData.prefab ?? '') ||
+        (mesh.userData.prefab === 'CP_Slums_Pack_100x100_01' && mesh.material?.name === 'CP_Deck'));
+      for (const [name, x, z, y, supportY = y] of [
+        ['vending machines', -25.5, 3.95, 0],
+        ['pavement at the vending-machine corner', -13.75, 3.925, 0],
+        ['curb cut', 20.374, 4, 0],
+        ['east sidewalk', 56.54, 14.648, 0],
+        ['south sidewalk', -25.229, 66.771, 0],
+        ['sidewalk over the concrete deck', 72.667, -40.333, 0],
+        ['east asphalt junction', 98.082, 4.459, -.1],
+        ['south asphalt junction beneath the platform', -4.25, -36.028, -.1, .2],
+      ]) {
+        const probe = new T.Raycaster(new T.Vector3(x, y + .09, z), new T.Vector3(0, -1, 0), .085, .095);
+        const topFaces = probe.intersectObjects(streetSurfaces, false);
+        const support = c.groundAt(x, z, y + .9, y, y);
+        check(`${name} has a single surface at the original height`, topFaces.length === 1,
+          topFaces.map(hit => [hit.object.userData.prefab, hit.instanceId, hit.point.y]));
+        check(`${name} supports the player near street level`, support !== null &&
+          Math.abs(support - supportY) < .12, support);
+      }
+      for (const name of ['CP_Road_Markings', 'CP_Metal_Pedestrian']) {
+        const markings = c.collisionWorld.children.filter(mesh => mesh.material?.name === name);
+        check(`${name} has its own depth bias`, markings.length > 0 &&
+          markings.every(mesh => mesh.material.polygonOffset && mesh.material.polygonOffsetUnits < 0),
+          markings.length);
+      }
       const direction = new T.Vector3();
       let sprint = false;
       const input = {pressed: () => false, down: k => k === 'KeyW' || (sprint && k === 'ShiftLeft'),
@@ -104,6 +131,70 @@ with sync_playwright() as p:
       ]) check(name, walk(target), c.ctrl.pos.toArray());
 
       const prompt = document.getElementById('furniturePrompt');
+      const entry = c.level7.entryDoor;
+      const entryLeaf = c.level7.interiorGroup.getObjectByName('Level7_EntranceDoor');
+      const entryRay = () => c.castRay(new T.Vector3(-54.05, 5.3, 13.65),
+        new T.Vector3(0, 0, 1), 0.9);
+      const useEntry = (click = false) => {
+        c.updateTravelInteraction(1/60);
+        if (click) prompt.click();
+        else c.input.justPressed.add('KeyE');
+        c.updateTravelInteraction(1/60);
+        c.input.endFrame();
+      };
+      const settleEntry = () => {
+        for (let i = 0; i < 40; i++) c.updateTravelInteraction(1/60);
+      };
+
+      standAt([-54.05, 4.22, 13.08]);
+      c.updateTravelInteraction(1/60);
+      check('suite entrance starts open and offers to close from inside', entry.isOpen() &&
+        !entryRay() && prompt.textContent === 'E · Fermer la porte de la suite 704', prompt.textContent);
+      standAt([-54.05, 4.22, 11.6]);
+      useEntry();
+      for (let i = 0; i < 8; i++) c.updateTravelInteraction(1/60);
+      check('suite entrance swings progressively', entry.moving() &&
+        entryLeaf.parent.rotation.y > -Math.PI && entryLeaf.parent.rotation.y < -Math.PI / 2,
+        entryLeaf.parent.rotation.y);
+      settleEntry();
+      check('closed suite entrance has a swept-ray surface', !entry.isOpen() &&
+        Math.abs((entryRay()?.point.z ?? 0) - 14.092) < .02, entryRay()?.point.toArray());
+      check('closed entrance blocks the walk out', !walk([-54.05, 4.22, 15.05]) &&
+        c.ctrl.pos.z < 13.72, c.ctrl.pos.toArray());
+      standAt([-54.05, 4.22, 15.05]);
+      check('closed entrance blocks the walk in', !walk([-54.05, 4.22, 12.75]) &&
+        c.ctrl.pos.z > 14.53, c.ctrl.pos.toArray());
+      standAt([-54.05, 4.22, 15.05]);
+      useEntry();
+      settleEntry();
+      check('E opens the suite entrance from the corridor', entry.isOpen() && !entryRay() &&
+        walk([-54.05, 4.22, 13.08]), c.ctrl.pos.toArray());
+      standAt([-54.05, 4.22, 14.13]);
+      useEntry();
+      settleEntry();
+      check('suite entrance waits while the player occupies the threshold',
+        entry.isOpen() && entry.moving() && !entryRay() &&
+        document.getElementById('msg').textContent.includes('se fermera'),
+        entryLeaf.parent.rotation.y);
+      const backedAway = walk([-54.05, 4.22, 10.85]);
+      settleEntry();
+      check('one command closes the suite entrance after backing out of its interaction range',
+        backedAway && !entry.inReach(c.ctrl.pos) && !entry.isOpen() && !entry.moving() && !!entryRay(),
+        c.ctrl.pos.toArray());
+      standAt([-54.05, 4.22, 15.05]);
+      useEntry(true);
+      settleEntry();
+      check('suite entrance can be reopened from the corridor with the prompt', entry.isOpen() && !entryRay(),
+        prompt.textContent);
+      standAt([-54.05, 4.22, 11.6]);
+      useEntry();
+      settleEntry();
+      check('E closes the suite entrance from inside when the swing is clear', !entry.isOpen() && !!entryRay(),
+        prompt.textContent);
+      useEntry();
+      settleEntry();
+      check('E reopens the suite entrance from inside', entry.isOpen() && !entryRay(), prompt.textContent);
+
       const fridge = c.level7.interiorGroup.getObjectByName('Level7_KitchenetteFridge');
       const microwave = c.level7.interiorGroup.getObjectByName('Level7_KitchenetteMicrowaveDoor');
       const water = c.level7.interiorGroup.getObjectByName('Level7_KitchenetteWater');

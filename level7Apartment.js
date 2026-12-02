@@ -2,6 +2,7 @@
 // upper hallway, and hyper-realistic cozy pink gamer apartment inside LEVEL 07.
 import { buildBathroom } from './level7Bathroom.js';
 import { buildKitchenette } from './level7Kitchenette.js';
+import { buildHingedDoor } from './level7HingedDoor.js?v=2';
 import * as THREE from 'three';
 import * as BufferGeometryUtils from 'three/addons/utils/BufferGeometryUtils.js';
 
@@ -1287,7 +1288,6 @@ export function buildLevel7Interior({ THREE, scene, world, bw, MAXANISO = 8, ctr
   plate703.rotation.y = Math.PI / 2;
   interiorGroup.add(plate703);
 
-  // Door 704 is an open passage. Leave the full width clear between jambs.
   const DOOR_X0 = -55.15;
   const DOOR_X1 = -52.95;
   const DOOR_TOP_Y = 6.52;
@@ -1306,7 +1306,7 @@ export function buildLevel7Interior({ THREE, scene, world, bw, MAXANISO = 8, ctr
   interiorGroup.add(plate701);
 
   // ---------------------------------------------------------------------------
-  // 4. Door 704: Player's Apartment Entrance (Open Door!)
+  // 4. Door 704: Player's Apartment Entrance
   // ---------------------------------------------------------------------------
   // Wall segment west of Door 704
   createBox(CORR_X_END, DOOR_X0, 4.22, 7.02, CORR_Z0 - 0.25, CORR_Z0, M.wallPanels);
@@ -1314,14 +1314,38 @@ export function buildLevel7Interior({ THREE, scene, world, bw, MAXANISO = 8, ctr
   // Lintel above Door 704
   createBox(DOOR_X0, DOOR_X1, DOOR_TOP_Y, 7.02, CORR_Z0 - 0.25, CORR_Z0, M.wallPanels);
 
-  // Open Door Leaf (Swung inward into apartment, welcoming the player)
-  const openDoorMesh = new THREE.Mesh(
-    new THREE.BoxGeometry(0.08, 2.2, 1.1),
-    M.cyberGunmetal,
-  );
-  openDoorMesh.position.set(DOOR_X1 - 0.15, 5.32, CORR_Z0 - 0.55);
-  openDoorMesh.rotation.y = -0.4;
-  interiorGroup.add(openDoorMesh);
+  const doorFloor = 4.22;
+  const doorWidth = DOOR_X1 - DOOR_X0 - 0.028;
+  const doorHeight = DOOR_TOP_Y - doorFloor - 0.036;
+  const doorHinge = new THREE.Group();
+  doorHinge.position.set(DOOR_X1 - 0.014, doorFloor + 0.018 + doorHeight / 2, CORR_Z0 - 0.11);
+  interiorGroup.add(doorHinge);
+
+  const leaf = new THREE.Mesh(new THREE.BoxGeometry(0.076, doorHeight, doorWidth), M.cyberGunmetal);
+  leaf.name = 'Level7_EntranceDoor';
+  leaf.position.z = doorWidth / 2;
+  leaf.castShadow = leaf.receiveShadow = true;
+  leaf.userData.dynamic = true;
+  doorHinge.add(leaf);
+  const handleGeometry = new THREE.BoxGeometry(0.068, 0.027, 0.14);
+  const handleFinish = new THREE.MeshStandardMaterial({ color: 0xbfb5ac, metalness: 0.55, roughness: 0.38 });
+  for (const side of [-1, 1]) {
+    const handle = new THREE.Mesh(handleGeometry, handleFinish);
+    handle.position.set(0.058 * side, doorFloor + 1.04 - doorHinge.position.y, doorWidth - 0.2);
+    handle.userData.dynamic = true;
+    doorHinge.add(handle);
+  }
+  const entryDoor = buildHingedDoor({
+    hinge: doorHinge, leaf, bw, collisionMeshes, closedAngle: -Math.PI / 2,
+    openAngle: -Math.PI, initiallyOpen: true, duration: 0.55, camBlock: true, deferWhenBlocked: true,
+  });
+  entryDoor.inReach = ({ x, y, z }) => {
+    if (Math.abs(y - doorFloor) >= 0.6 || x <= DOOR_X0 || x >= DOOR_X1) return false;
+    const depth = z - doorHinge.position.z;
+    // Inside, the action is also reachable from behind the end of the swing.
+    const roomReach = x > DOOR_X0 + 0.7 ? 2.65 : 1.18;
+    return depth > -roomReach && depth < 1.18;
+  };
 
   // Illuminated Door Plate 704 on right jamb
   const plate704 = new THREE.Mesh(
@@ -2551,6 +2575,7 @@ export function buildLevel7Interior({ THREE, scene, world, bw, MAXANISO = 8, ctr
     interiorGroup,
     bathroom,
     kitchenette,
+    entryDoor,
     collisionMeshes,
     apartmentFurniture,
     allowsSideCamera({ x, y, z }) {

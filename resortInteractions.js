@@ -4,10 +4,16 @@ import { createIslandTravel } from './islandTravel.js';
 
 const WAKE_KEYS=['KeyW','KeyA','KeyS','KeyD','KeyZ','KeyQ','Space','KeyE'];
 export function createResortInteractions({ctrl,input,playerReady,getTime,onLeave,renderer}) {
+  const promptGroup=document.createElement('div');
+  promptGroup.className='action-prompt-anchor action-prompt-stack';
+  promptGroup.hidden=true;
+  document.body.appendChild(promptGroup);
   function button(id){
-    const b=document.createElement('button');b.id=id;b.className='resort-action';b.hidden=true;document.body.appendChild(b);return b;
+    const b=document.createElement('button');b.id=id;b.type='button';b.className='lie-prompt';b.hidden=true;promptGroup.appendChild(b);return b;
   }
   const prompt=button('resortAction'),liePrompt=button('resortLieAction');
+  liePrompt.textContent='R · S’allonger sur le transat';
+  liePrompt.setAttribute('aria-label',liePrompt.textContent);
   const travel=createIslandTravel({gate:FOREST_GATE,map:'jungle',arrival:'resort',getTime,onLeave});
   const hammock={yaw:HAMMOCK.yaw,
     lie:{x:HAMMOCK.x+Math.sin(HAMMOCK.yaw)*.85,y:HAMMOCK.y+.12,z:HAMMOCK.z+Math.cos(HAMMOCK.yaw)*.85},
@@ -32,16 +38,18 @@ export function createResortInteractions({ctrl,input,playerReady,getTime,onLeave
       Math.hypot(ctrl.pos.x-target.approach.x,ctrl.pos.z-target.approach.z)<target.approachRadius;
   }
   const near=key=>key==='hammock'?nearHammock():key==='lounger'?nearLounger():nearFurniture(targets[key]);
-  function hide(){prompt.hidden=true;liePrompt.hidden=true;hasPrompt=false;}
+  function hide(){promptGroup.hidden=true;prompt.hidden=true;liePrompt.hidden=true;hasPrompt=false;}
   function lock(){try{renderer?.domElement?.requestPointerLock?.()?.catch?.(()=>{});}catch(_){}}
   function show(){
-    hasPrompt=!!(restState||action);prompt.hidden=!hasPrompt;
+    hasPrompt=!!(restState||action);promptGroup.hidden=!hasPrompt;prompt.hidden=!hasPrompt;
     liePrompt.hidden=!!restState||action!=='lounger';
     const labels={travel:'E · Retour à la promenade tropicale',lounger:'E · S’asseoir sur le transat',
       bed:'E · S’allonger dans le lit',bench:'E · S’allonger sur la banquette',hammock:'E · S’allonger dans le hamac'};
-    prompt.textContent=restState?'E · Se relever':labels[action]??'';
-    liePrompt.textContent='R · S’allonger sur le transat';
-    prompt.setAttribute('aria-label',prompt.textContent);liePrompt.setAttribute('aria-label',liePrompt.textContent);
+    const label=restState?'E · Se relever':labels[action]??'';
+    if(prompt.textContent!==label){
+      prompt.textContent=label;
+      prompt.setAttribute('aria-label',label);
+    }
   }
   function stand(){
     if(!restState)return;
@@ -89,7 +97,7 @@ export function createResortInteractions({ctrl,input,playerReady,getTime,onLeave
     return false;
   }
   return {update,lie,stand,travel,prompt,liePrompt,lounger:PLAYER_LOUNGER,furniture:PLAYER_FURNITURE,
-    hide,get restState(){return restState;},get posture(){return pose()?.posture;},
+    hide,dispose:()=>promptGroup.remove(),get restState(){return restState;},get posture(){return pose()?.posture;},
     get restTarget(){return restTarget();},get facingYaw(){return restTarget()?.yaw;},
     get resting(){return restState!==null;},get hasPrompt(){return hasPrompt;}};
 }

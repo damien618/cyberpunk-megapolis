@@ -3,8 +3,8 @@ import { Player } from './player.js?v=20260906-seam-fix';
 import { harmoniseHair } from './hair.js?v=8';
 import { Input } from './input.js';
 import { Controller } from './controller.js?v=7';
-import { CameraRig } from './cameraRig.js?v=7';
-import { buildCityBoxes } from './cityBoxes.js?v=5';
+import { CameraRig } from './cameraRig.js?v=8-beach-canopy';
+import { buildCityBoxes } from './cityBoxes.js?v=6';
 import { buildCar, carBounds } from './cars.js?v=8-optics';
 import { cloneSkinned, makeVisitor, loadGuestRig, groundSitRig, lyingRig, customRig, rootBoneOf } from './crowd.js?v=59';
 import { AssetManager } from './src/loaders/AssetManager.js';
@@ -15,6 +15,11 @@ import {
   copyCompressedTextureProps,
 } from './src/scene/WorldLifecycleAdapter.js';
 import { createTerrainQuadtreeLOD } from './src/batching/TerrainQuadtreeLOD.js';
+import { createBeachShopInteriors } from './beachShopInteriors.js';
+import { createBeachWater, beachSeaGeometry } from './beachWater.js';
+import { createBeachWadeEffects } from './beachWadeEffects.js';
+import { createBeachParasols } from './beachParasols.js';
+import { createBeachRockContact } from './beachRockContact.js';
 import { mergeStaticAssembly } from './src/batching/StaticAssemblyMerger.js';
 import { CSMLightingManager } from './src/rendering/CSMLightingManager.js';
 import { PostProcessingPipeline } from './src/rendering/PostProcessingPipeline.js';
@@ -40,8 +45,8 @@ import { upgradeToPhysicalGlass, calibrateHDRNeon } from './src/rendering/PBRMat
 //    invisible barrier (see WADE_Z) stops the player at roughly waist depth.
 //    This is deliberately the villa pool's contract — "you wade, you don't
 //    drown" — because the alternative is a swim state in controller.js, which
-//    all five other maps share and none of them would want. NPC swimmers in
-//    phase 3 are scenery and can float well past the barrier.
+//    all five other maps share and none of them would want. NPCs also wade
+//    within this shelf.
 //
 // 2. TIME IS THREE STATES, NOT A BOOLEAN. The villa and the shrine each toggle
 //    day/night with two frozen tables; the beach needs `sunset` between them
@@ -877,11 +882,14 @@ function makeVolleyballTexture() {
   return t;
 }
 
-const waterN = ntex('./textures/la/water_normal.jpg', 22, 14);
+const waterN = ntex('./textures/la/water_normal.jpg');
 const sidewalkA = tex('./textures/CP_Sidewalk_A.webp', 26, 3);
 const sidewalkN = ntex('./textures/CP_Sidewalk_N.webp', 26, 3);
 const concreteA = tex('./textures/CP_Concrete_01_A.webp', 10, 2);
 const concreteN = ntex('./textures/CP_Concrete_01_N.webp', 10, 2);
+const copingA = tex('./textures/CP_Concrete_02_A.webp');
+const copingN = ntex('./textures/CP_Concrete_02_N.webp');
+const copingORM = ntex('./textures/CP_Concrete_02_ORM.png');
 const asphaltA = tex('./textures/CP_Asphalt_A.webp', 22, 6);
 const asphaltN = ntex('./textures/CP_Asphalt_N.webp', 22, 6);
 const woodA = tex('./textures/nature/wood_diff.jpg', 3, 1);
@@ -898,27 +906,18 @@ const M = {
     // from the scrub on the bluffs without a second material.
     vertexColors: true,
   }),
-  // The wash zone: the same grain, soaked. Darker, and glossy enough to throw a
-  // low sun straight back at the camera — which is most of what sells a sunset.
-  wetSand: new THREE.MeshStandardMaterial({
-    map: sandMaps.albedo, normalMap: sandMaps.normal,
-    normalScale: new THREE.Vector2(0.35, 0.35),
-    color: 0x9c8a6a, roughness: 0.34, metalness: 0,
-    // Vertex alpha is what lets the band fade out instead of ending on a hard
-    // brown edge — see conformedStrip.
-    vertexColors: true, transparent: true, depthWrite: false,
-  }),
   // Sun-bleached, not city concrete: these maps are dark enough on their own
   // that at full strength the seawall reads as a black band against the sand.
   promenade: new THREE.MeshStandardMaterial({
     map: sidewalkA, normalMap: sidewalkN, color: 0xfff8ea, roughness: 0.9, metalness: 0,
   }),
-  // Normal map but NO albedo map. The seawall's only visible face is vertical,
-  // so it catches a glancing fraction of a high sun; multiply that by a city
-  // concrete albedo and it renders as a black band across a white beach. A
-  // flat sun-bleached tint keeps the relief and loses the soot.
   seawall: new THREE.MeshStandardMaterial({
-    normalMap: concreteN, color: 0xe9e1cf, roughness: 0.92, metalness: 0,
+    map: concreteA, normalMap: concreteN, normalScale: new THREE.Vector2(.45, .45),
+    color: 0xf0e7d5, roughness: .93, metalness: 0,
+  }),
+  coping: new THREE.MeshStandardMaterial({
+    map: copingA, normalMap: copingN, normalScale: new THREE.Vector2(.72, .72),
+    roughnessMap: copingORM, color: 0xf0e2c9, roughness: .99, metalness: 0,
   }),
   kerb: new THREE.MeshStandardMaterial({ color: 0xcfc8b8, roughness: 0.88 }),
   asphalt: new THREE.MeshStandardMaterial({
@@ -1093,6 +1092,9 @@ for (const mat of Object.values(M)) {
 // InstancedMeshes under `world`, so anything the player must collide with goes
 // through emit()/flushKits() rather than straight into the scene.
 // ---------------------------------------------------------------------------
+const cameraSurfaceRay = new THREE.Raycaster();
+const cameraSurfaceHits = [];
+
 function addInstancedPrimitive(geometry, material, items, propFlags) {
   if (!items.length) return null;
   const im = new THREE.InstancedMesh(geometry, material, items.length);
@@ -1109,11 +1111,32 @@ function addInstancedPrimitive(geometry, material, items, propFlags) {
     s.set(it.sx ?? 1, it.sy ?? 1, it.sz ?? 1);
     m.compose(p, q, s);
     im.setMatrixAt(i, m);
+    if (it.cameraSurface) {
+      // Reuse the visible triangles, including the cloth's current motion.
+      const surface = new THREE.Mesh(geometry, material);
+      surface.matrixWorld.copy(m);
+      (im.userData.cameraSurface ??= [])[i] = (from, to) => {
+        const ray = cameraSurfaceRay.ray;
+        ray.origin.copy(from);
+        ray.direction.subVectors(to, from);
+        const distance = ray.direction.length();
+        if (distance < 1e-6) return 1;
+        ray.direction.divideScalar(distance);
+        cameraSurfaceRay.far = distance;
+        cameraSurfaceHits.length = 0;
+        surface.raycast(cameraSurfaceRay, cameraSurfaceHits);
+        let nearest = distance;
+        for (const hit of cameraSurfaceHits) nearest = Math.min(nearest, hit.distance);
+        return nearest < distance ? Math.max(0, nearest - 0.18) / distance : 1;
+      };
+    }
   }
   im.castShadow = true;
   im.receiveShadow = true;
   im.instanceMatrix.needsUpdate = true;
   if (propFlags?.some(Boolean)) im.userData.prop = propFlags;
+  if (geometry.userData.animatedFabric) im.userData.groundOnly = items.map(() => true);
+  if (geometry.userData.visualOnly) im.userData.skipBox = true;
   world.add(im);
   return im;
 }
@@ -1125,9 +1148,8 @@ const G = {
   sphere: withUV2(new THREE.SphereGeometry(0.5, 14, 10)),
   card: withUV2(new THREE.PlaneGeometry(1, 1)),
   cone: withUV2(new THREE.ConeGeometry(0.5, 1, 14).translate(0, 0.5, 0)),
-  // Umbrella canopies want facets, not a smooth cone — a beach parasol is
-  // eight panels over eight ribs.
-  canopy: withUV2(new THREE.ConeGeometry(0.5, 1, 8).translate(0, 0.5, 0)),
+  // Open roof of a market stall.
+  canopy: withUV2(new THREE.ConeGeometry(0.5, 1, 8, 1, true).translate(0, 0.5, 0)),
   // Hoist at the origin, flying +X. Used as the pennant on the one free
   // parasol the player can lie under.
   pennant: withUV2((() => {
@@ -1223,6 +1245,7 @@ function shape(geo, mat, x, y, z, sx, sy, sz, rot = {}) {
   emit(geo, mat, {
     x: FX + x * c + z * s, y: y + LIFT, z: FZ - x * s + z * c,
     sx, sy, sz, ry: FR + (rot.ry || 0), rx: rot.rx || 0, rz: rot.rz || 0,
+    cameraSurface: rot.cameraSurface,
   });
 }
 function slab(mat, x0, x1, z0, z1, y0, y1) {
@@ -1264,6 +1287,7 @@ const SAND_TOP = 1.55;        // sand at the foot of the seawall
 
 const SEAWALL_Z0 = 27.6;      // sea face of the seawall
 const SEAWALL_Z1 = 30.4;      // inland face
+const SEAWALL_SUBBASE_Z = SEAWALL_Z0 + .16;
 const PROM_Z1 = 54;           // inland edge of the promenade. Deep enough to
                               // carry the shop terrace AND leave a walk in
                               // front of it — at 46 the buildings were founded
@@ -1311,6 +1335,10 @@ const CRUISE_X = 98;
 
 const BEACH_HALF_W = 150;     // sand runs ±150 m before the headlands close in
 const PROM_HALF_W = 110;      // built promenade is shorter than the sand
+const SEAWALL_END_BLEND = 12;
+const SAND_RISE_Z0 = 12;
+const SAND_RISE_Z1 = SEAWALL_Z1 + 1.2;
+const BLUFF_RISE_WIDTH = 34;
 
 // ---------------------------------------------------------------------------
 // Terrain. Analytic, because groundFn evaluates it directly rather than raying
@@ -1321,9 +1349,7 @@ const PROM_HALF_W = 110;      // built promenade is shorter than the sand
 // Nothing else needs to know the shape: the wet band and the foam find the
 // water by HEIGHT rather than by Z (see shoreAlpha), so they follow whatever
 // this does for free.
-function shoreAt(x) {
-  return SHORE_Z + Math.sin(x * 0.0163) * 5.5 + Math.cos(x * 0.0071) * 3.5;
-}
+const { shoreAt, heightAt: beachWaterHeight, shoreGLSL, surfaceGLSL, breakerGLSL } = createBeachWater(SHORE_Z, SHELF_Z, SHELF_Y, SEA_Y);
 
 // How much of a bluff we are on, 0 on the open beach to 1 up the headland.
 // Pulled out of terrainHeight because the terrain's VERTEX COLOURS need the
@@ -1331,7 +1357,7 @@ function shoreAt(x) {
 // the bluffs is the only way to stop them reading as more dunes. Damped
 // offshore so they do not surface again as islands out at the fog line.
 function headlandAt(x, z) {
-  const head = THREE.MathUtils.smoothstep(Math.abs(x), BEACH_HALF_W, BEACH_HALF_W + 34);
+  const head = THREE.MathUtils.smoothstep(Math.abs(x), BEACH_HALF_W, BEACH_HALF_W + BLUFF_RISE_WIDTH);
   if (head <= 0.001) return 0;
   return head * (1 - THREE.MathUtils.smoothstep(-z, 60, 190));
 }
@@ -1339,17 +1365,22 @@ function headlandAt(x, z) {
 function terrainHeight(x, z) {
   let y;
   const shore = shoreAt(x);
-  if (z >= SEAWALL_Z0) {
-    // Made ground, and deliberately the SUB-BASE rather than the finished
-    // level: the promenade deck and the car park asphalt are built slabs laid
-    // on top of this, so the terrain has to sit under them. Returning PROM_Y
-    // here instead buries both and parks the cars on sand.
-    y = PROM_Y - SUBBASE;
-  } else if (z >= shore) {
+  if (z >= shore) {
     // Dry sand. Real beaches are concave — steeper at the berm below the wall,
     // flattening as they reach the water — so the profile is eased, not linear.
-    const t = (z - shore) / (SEAWALL_Z0 - shore);
+    const t = (Math.min(z, SEAWALL_Z0) - shore) / (SEAWALL_Z0 - shore);
     y = SEA_Y + (SAND_TOP - SEA_Y) * (t * t * 0.55 + t * 0.45);
+    if (z > SAND_RISE_Z0) {
+      // The short rise to the sub-base belongs behind the seawall. Fade to a
+      // broad sand slope at its ends so the foundations meet the sand.
+      const openSand = THREE.MathUtils.smoothstep(
+        Math.abs(x), PROM_HALF_W - SEAWALL_END_BLEND, PROM_HALF_W,
+      );
+      const behindWall = THREE.MathUtils.smoothstep(z, SEAWALL_Z0, SEAWALL_SUBBASE_Z);
+      const sandRise = THREE.MathUtils.smoothstep(z, SAND_RISE_Z0, SAND_RISE_Z1);
+      const rise = THREE.MathUtils.lerp(behindWall, sandRise, openSand);
+      y = THREE.MathUtils.lerp(y, PROM_Y - SUBBASE, rise);
+    }
   } else {
     // Sea floor: a gentle wading shelf that steepens past the swimmers.
     const t = THREE.MathUtils.clamp((shore - z) / (shore - SHELF_Z), 0, 1);
@@ -1385,6 +1416,21 @@ function terrainHeight(x, z) {
 }
 
 const _bluffColorTmp = new THREE.Color();
+// Keep the steep rise and planted crest sampled at every LOD. The rocks and
+// plants take their height from terrainHeight, so a coarse triangle beneath
+// them can leave them suspended and stretch their shadows down the dune.
+const bluffRiseSamples = Array.from({ length: BLUFF_RISE_WIDTH / 2 + 1 }, (_, i) => BEACH_HALF_W + i * 2);
+const bluffCrestSamples = Array.from({ length: 11 }, (_, i) => BEACH_HALF_W + BLUFF_RISE_WIDTH + (i + 1) * 4);
+const sandDetailX = [-1, 1].flatMap(side => [
+  PROM_HALF_W - SEAWALL_END_BLEND, PROM_HALF_W - SEAWALL_END_BLEND / 2, PROM_HALF_W,
+  ...bluffRiseSamples, ...bluffCrestSamples,
+].map(x => side * x));
+const sandDetailZ = [
+  ...Array.from({ length: 53 }, (_, i) => -105 + i * 5),
+  SAND_RISE_Z0, SAND_RISE_Z1,
+  // Keep the rise to the sub-base behind the concrete face.
+  SEAWALL_Z0, SEAWALL_SUBBASE_Z - .05, SEAWALL_SUBBASE_Z,
+];
 const terrainLOD = createTerrainQuadtreeLOD({
   width: 900,
   depth: 900,
@@ -1397,6 +1443,8 @@ const terrainLOD = createTerrainQuadtreeLOD({
   midDistance: 150,
   lowDistance: 275,
   skirtDepth: 2.2,
+  detailX: sandDetailX,
+  detailZ: sandDetailZ,
   heightFn: terrainHeight,
   colorFn: (wx, wz, _h, target) => {
     const t = THREE.MathUtils.smoothstep(headlandAt(wx, wz), 0.04, 0.46);
@@ -1415,17 +1463,11 @@ const terrain = terrainLOD.root;
 scene.add(terrain);
 beachExtraDisposables.push(terrainLOD);
 
-// A strip of geometry laid ON the sand and following it. `alphaFor` receives
-// each vertex's SIGNED DISTANCE UP THE BEACH from the waterline, which is how
-// the wet band and the foam stay glued to a shore that bows along the bay.
-// Height above water was the obvious measure and the wrong one: this beach
-// climbs about 2 cm per metre, so a band defined as "under 60 cm" is forty
-// metres wide and runs off the end of its own geometry with a hard edge.
-function conformedStrip(mat, x0, x1, z0, z1, lift, segX, segZ, alphaFor, floatOnWater) {
-  const g = withUV2(new THREE.PlaneGeometry(x1 - x0, z1 - z0, segX, segZ));
+// The foam follows the water offshore and drapes onto the sand during run-up.
+function makeFoamStrip(mat, x0, x1, z0, z1, lift, segX, segZ) {
+  const g = new THREE.PlaneGeometry(x1 - x0, z1 - z0, segX, segZ);
   const pos = g.getAttribute('position');
   const cx = (x0 + x1) / 2, cz = (z0 + z1) / 2;
-  const colors = alphaFor ? new Float32Array(pos.count * 4) : null;
   const aD = new Float32Array(pos.count);
   const aX = new Float32Array(pos.count);
   for (let i = 0; i < pos.count; i++) {
@@ -1436,42 +1478,19 @@ function conformedStrip(mat, x0, x1, z0, z1, lift, segX, segZ, alphaFor, floatOn
     // the sea plane's depth write hid them completely — which is why the surf
     // kept looking invisible however far its opacity was pushed up.
     const bed = terrainHeight(wx, wz);
-    const h = floatOnWater ? Math.max(bed, SEA_Y) : bed;
-    pos.setZ(i, h + lift);
+    pos.setZ(i, Math.max(bed, SEA_Y) + lift);
     aD[i] = wz - shoreAt(wx);
     aX[i] = wx;
-    if (colors) {
-      colors[i * 4] = colors[i * 4 + 1] = colors[i * 4 + 2] = 1;
-      colors[i * 4 + 3] = alphaFor(aD[i]);
-    }
   }
   // The surf shaders need to know, per vertex, how far up the beach it is and
   // where along the bay — the swash is driven from those two numbers alone.
   g.setAttribute('aD', new THREE.BufferAttribute(aD, 1));
   g.setAttribute('aX', new THREE.BufferAttribute(aX, 1));
-  if (colors) g.setAttribute('color', new THREE.BufferAttribute(colors, 4));
-  g.computeVertexNormals();
   const mesh = new THREE.Mesh(g, mat);
   mesh.rotation.x = -Math.PI / 2;
   mesh.position.set(cx, 0, cz);
-  mesh.receiveShadow = true;
   return mesh;
 }
-
-// Wet sand: the band the wash has just left, opaque at the water and gone by
-// the time the sand is half a metre clear of it. Added to `scene`, not
-// `world` — it is a skin on ground that already collides, and giving
-// cityBoxes a second AABB at the same height would only slow the ground probe.
-// `d` is metres up the beach from the water: soaked for the first few metres,
-// dry by ten. Capped below 1 so the dry sand always shows through and the
-// band tints the beach rather than replacing it.
-// The alpha here is only a base wetness — how far up the sand is actually
-// dark is decided per frame by the swash's high-water mark (see uHigh below).
-const wetBand = conformedStrip(
-  M.wetSand, -BEACH_HALF_W, BEACH_HALF_W, -70, -14, 0.035, 130, 50,
-  () => 0.85,
-);
-scene.add(wetBand);
 
 // ---------------------------------------------------------------------------
 // The corniche — seawall, steps, promenade deck, car park.
@@ -1486,6 +1505,7 @@ scene.add(wetBand);
 const STAIRS = [-62, 0, 62];
 const STAIR_HALF = 3.4;
 const RAMP_X0 = 30, RAMP_X1 = 38;
+const LANDING_Z = SEAWALL_Z0 + 0.08;
 {
   const gaps = STAIRS.map(sx => [sx - STAIR_HALF - 0.05, sx + STAIR_HALF + 0.05])
     .concat([[RAMP_X0 - 0.05, RAMP_X1 + 0.05]])
@@ -1496,9 +1516,8 @@ const RAMP_X0 = 30, RAMP_X1 = 38;
       longSlab(M.seawall, cx, g0, SEAWALL_Z0, SEAWALL_Z1, SAND_TOP - 2.4, PROM_Y);
     }
     // Behind the treads the wall still has thickness, so the promenade does
-    // not open a hole you can walk through. The treads themselves end at
-    // SEAWALL_Z0 + 0.1; overlap them so the landing is continuous.
-    longSlab(M.seawall, g0, g1, SEAWALL_Z0 + 0.08, SEAWALL_Z1, SAND_TOP - 2.4, PROM_Y);
+    // not open a hole you can walk through. The final tread meets it flush.
+    longSlab(M.seawall, g0, g1, LANDING_Z, SEAWALL_Z1, SAND_TOP - 2.4, PROM_Y);
     cx = Math.max(cx, g1);
   }
   if (cx < PROM_HALF_W) {
@@ -1506,12 +1525,51 @@ const RAMP_X0 = 30, RAMP_X1 = 38;
   }
 }
 
-// Capping course, proud of the face — the ledge people sit on. It STOPS at
-// every opening, and that is not cosmetic: run through, this 14 cm lip sat
-// 53 cm above the last tread, and 53 cm is over the controller's 50 cm
-// step-up. The controller therefore read it as a wall and pushed the player
-// back one step short of the top, so not one of the three flights could be
-// climbed. A capping course does not run across a staircase in life either.
+// The precast coping is wide enough to sit on. Its chamfer follows the top
+// edges while a smaller bevel softens the joints between cast sections.
+function copingBlockGeometry(length, depth, height, phase) {
+  const endBevel = .010, chamfer = .027;
+  const left = -depth / 2 + endBevel, right = -left;
+  const bottom = -height / 2 + endBevel, top = -bottom;
+  const section = new THREE.Shape();
+  section.moveTo(left, bottom);
+  section.lineTo(right, bottom);
+  section.lineTo(right, top - chamfer);
+  section.lineTo(right - chamfer, top);
+  section.lineTo(left + chamfer, top);
+  section.lineTo(left, top - chamfer);
+  section.closePath();
+  const geo = new THREE.ExtrudeGeometry(section, {
+    depth: length - 2 * endBevel, bevelThickness: endBevel, bevelSize: endBevel, bevelSegments: 2,
+  }).rotateY(Math.PI / 2).center();
+
+  // Extruded sides and chamfers get the same metre-scale texture as the top.
+  const { position, normal, uv } = geo.attributes;
+  for (let i = 0; i < position.count; i++) {
+    const end = Math.abs(normal.getX(i)) > .62;
+    const upper = Math.abs(normal.getY(i)) >= Math.abs(normal.getZ(i));
+    uv.setXY(i, phase + (end ? position.getZ(i) : position.getX(i)) / 1.8,
+      phase * .43 + (!end && upper ? position.getZ(i) : position.getY(i)) / 1.8);
+  }
+  beachExtraDisposables.push(geo);
+  return withUV2(geo);
+}
+
+function copingRun(x0, x1) {
+  const depth = SEAWALL_Z1 - SEAWALL_Z0 + .36;
+  const centerZ = (SEAWALL_Z0 + SEAWALL_Z1) / 2;
+  const height = .14, joint = .016;
+  const count = Math.ceil((x1 - x0) / 2.4);
+  const span = (x1 - x0) / count;
+  const blocks = [.08, .37, .71].map(phase => copingBlockGeometry(span - joint, depth, height, phase));
+  // Mortar sits below the joint, leaving a continuous walking surface.
+  longSlab(M.seawall, x0, x1, centerZ - depth / 2 + .03, centerZ + depth / 2 - .03, PROM_Y, PROM_Y + .108);
+  for (let i = 0; i < count; i++)
+    shape(blocks[i % blocks.length], M.coping, x0 + (i + .5) * span, PROM_Y + height / 2, centerZ, 1, 1, 1);
+}
+
+// Keep the coping clear of the stair and ramp landings so the lip cannot
+// block the player at the last tread.
 {
   const gaps = STAIRS.map(sx => [sx - STAIR_HALF - 0.25, sx + STAIR_HALF + 0.25])
     .concat([[RAMP_X0 - 0.25, RAMP_X1 + 0.25]])
@@ -1519,12 +1577,12 @@ const RAMP_X0 = 30, RAMP_X1 = 38;
   let cx = -PROM_HALF_W;
   for (const [g0, g1] of gaps) {
     if (g0 > cx) {
-      longSlab(M.kerb, cx, g0, SEAWALL_Z0 - 0.18, SEAWALL_Z1 + 0.18, PROM_Y, PROM_Y + 0.14);
+      copingRun(cx, g0);
     }
     cx = Math.max(cx, g1);
   }
   if (cx < PROM_HALF_W) {
-    longSlab(M.kerb, cx, PROM_HALF_W, SEAWALL_Z0 - 0.18, SEAWALL_Z1 + 0.18, PROM_Y, PROM_Y + 0.14);
+    copingRun(cx, PROM_HALF_W);
   }
 }
 
@@ -1542,8 +1600,9 @@ for (const sx of STAIRS) {
   const rise = (PROM_Y - base) / STAIR_N;
   for (let i = 0; i < STAIR_N; i++) {
     const top = base + (i + 1) * rise;
-    const z0 = SEAWALL_Z0 - (STAIR_N - i) * STAIR_TREAD;
-    slab(M.seawall, sx - STAIR_HALF, sx + STAIR_HALF, z0, SEAWALL_Z0 + 0.1, base - 1.6, top);
+    const z0 = nose + i * STAIR_TREAD;
+    const z1 = i === STAIR_N - 1 ? LANDING_Z : nose + (i + 1) * STAIR_TREAD;
+    slab(M.seawall, sx - STAIR_HALF, sx + STAIR_HALF, z0, z1, base - 1.6, top);
   }
 }
 // One ramp, because a promenade with only steps has no skaters on it and phase
@@ -1554,19 +1613,20 @@ for (const sx of STAIRS) {
   for (let i = 0; i < steps; i++) {
     const t0 = i / steps, t1 = (i + 1) / steps;
     const z0 = SEAWALL_Z0 - 20 * (1 - t0);
-    const z1 = SEAWALL_Z0 - 20 * (1 - t1);
+    const z1 = i === steps - 1 ? LANDING_Z : SEAWALL_Z0 - 20 * (1 - t1);
     const top = SAND_TOP + (PROM_Y - SAND_TOP) * t1;
-    slab(M.seawall, rx0, rx1, z1, z0 + 0.05, SAND_TOP - 1.4, top);
+    slab(M.seawall, rx0, rx1, z0, z1, SAND_TOP - 1.4, top);
   }
 }
 
 // Promenade deck. Poured onto the sub-base, so it reaches below it — a slab
 // whose underside floats is a slab you can see under from the steps.
-longSlab(M.promenade, -PROM_HALF_W, PROM_HALF_W, SEAWALL_Z1, PROM_Z1, PROM_Y - SUBBASE - 0.2, PROM_Y);
+const PARK_KERB_Z = PROM_Z1 - 0.16;
+longSlab(M.promenade, -PROM_HALF_W, PROM_HALF_W, SEAWALL_Z1, PARK_KERB_Z, PROM_Y - SUBBASE - 0.2, PROM_Y);
 
 // Car park behind it, one kerb lower, and the kerb between the two.
 longSlab(M.asphalt, -PROM_HALF_W, PROM_HALF_W, PROM_Z1, PARK_Z1, PROM_Y - SUBBASE - 0.2, PROM_Y - 0.06);
-longSlab(M.kerb, -PROM_HALF_W, PROM_HALF_W, PROM_Z1 - 0.16, PROM_Z1, PROM_Y - SUBBASE - 0.2, PROM_Y + 0.02);
+longSlab(M.kerb, -PROM_HALF_W, PROM_HALF_W, PARK_KERB_Z, PROM_Z1, PROM_Y - SUBBASE - 0.2, PROM_Y + 0.02);
 // Bay markings — two rows, nose to nose.
 for (let i = -11; i <= 11; i++) {
   slab(M.paint, i * 2.6 - 0.06, i * 2.6 + 0.06, PROM_Z1 + 2, PROM_Z1 + 7, PROM_Y - 0.05, PROM_Y - 0.035);
@@ -1687,14 +1747,40 @@ function duneGrass(s) {
 // Dressing the bluffs: scree, marram grass and low scrub, all of it in
 // CLUSTERS. An even scatter reads as polka dots however good the individual
 // rock is — real scree collects in gullies and real scrub grows in patches.
-// Boulder centres go at or just under the surface so they emerge from the
-// slope; sitting them proud is what made them look like beads on a dune.
+const rockUp = new THREE.Vector3(0, 1, 0);
+const screeNormal = new THREE.Vector3();
+const screeSlope = new THREE.Quaternion();
+const screeTurn = new THREE.Quaternion();
+const screeAngles = new THREE.Euler(0, 0, 0, 'YXZ');
+const screePosition = new THREE.Vector3(), screeSize = new THREE.Vector3();
+const screeMatrix = new THREE.Matrix4();
+const rockContact = createBeachRockContact(terrainHeight);
+
 function scree(x, z, s) {
-  const g = terrainHeight(x, z);
-  shape(pick(ROCKS), pick([M.rock, M.rockWarm, M.rockDark]),
-    x, g - s * 0.16, z,
-    s * (0.85 + rnd() * 0.5), s * (0.45 + rnd() * 0.3), s * (0.8 + rnd() * 0.45),
-    { ry: rnd() * 3, rz: (rnd() - 0.5) * 0.34, rx: (rnd() - 0.5) * 0.24 });
+  const geo = pick(ROCKS);
+  const mat = pick([M.rock, M.rockWarm, M.rockDark]);
+  const sx = s * (0.85 + rnd() * 0.5);
+  const sy = s * (0.45 + rnd() * 0.3);
+  const sz = s * (0.8 + rnd() * 0.45);
+  const yaw = rnd() * 3, roll = (rnd() - 0.5) * 0.12, pitch = (rnd() - 0.5) * 0.09;
+
+  // Sample the sand across the stone's footprint. A horizontal base at the
+  // centre height leaves most of the underside exposed on the downhill side.
+  const step = THREE.MathUtils.clamp(Math.min(sx, sz) * 0.35, 0.35, 2.2);
+  const west = terrainHeight(x - step, z), east = terrainHeight(x + step, z);
+  const north = terrainHeight(x, z - step), south = terrainHeight(x, z + step);
+  screeNormal.set(west - east, step * 2, north - south).normalize();
+  screeSlope.setFromUnitVectors(rockUp, screeNormal);
+  screeTurn.setFromEuler(screeAngles.set(pitch, yaw, roll));
+  screeAngles.setFromQuaternion(screeSlope.multiply(screeTurn));
+
+  // Bury the base along its new normal and seat it slightly deeper on crests.
+  const ground = Math.min(terrainHeight(x, z), (west + east + north + south) * 0.25);
+  const y = ground - (sy * 0.17 + 0.035) / screeNormal.y;
+  shape(geo, mat, x, y, z, sx, sy, sz,
+    { rx: screeAngles.x, ry: screeAngles.y, rz: screeAngles.z });
+  screeMatrix.compose(screePosition.set(x, y, z), screeSlope, screeSize.set(sx, sy, sz));
+  rockContact.add(geo, screeMatrix);
 }
 for (const side of [-1, 1]) {
   for (let c = 0; c < 34; c++) {
@@ -1771,19 +1857,21 @@ const beachLightPool = Array.from({ length: 8 }, () => {
   scene.add(light);
   return light;
 });
-function beachLight(x, y, z, power, radius) {
-  beachLightSources.push({ position: new THREE.Vector3(x, y, z), power, radius });
+function beachLight(x, y, z, power, radius, dayPower = 0) {
+  beachLightSources.push({ position: new THREE.Vector3(x, y, z), power, radius, dayPower });
 }
 function updateBeachLights() {
   const strength = beachTime === 'night' ? 1 : beachTime === 'sunset' ? 0.45 : 0;
   beachLightSources.sort((a, b) => a.position.distanceToSquared(ctrl.pos) - b.position.distanceToSquared(ctrl.pos));
-  beachLightPool.forEach((light, i) => {
-    const source = beachLightSources[i];
-    if (!source) { light.intensity = 0; return; }
+  let i = 0;
+  for (const light of beachLightPool) {
+    while (!strength && i < beachLightSources.length && !beachLightSources[i].dayPower) i++;
+    const source = beachLightSources[i++];
+    if (!source) { light.intensity = 0; continue; }
     light.position.copy(source.position);
     light.distance = source.radius;
-    light.intensity = source.power * strength;
-  });
+    light.intensity = THREE.MathUtils.lerp(source.dayPower, source.power, strength);
+  }
 }
 // Promenade lamp. Doubles as the only web anchor on the corniche, which is why
 // it is a real mast rather than a bollard.
@@ -2277,7 +2365,8 @@ function pipeRack(cx, z, width, count) {
   });
   for (let i = 0; i < count; i++) {
     const tx = cx - width / 2 + 0.26 + i * ((width - 0.52) / Math.max(1, count - 1));
-    hangingTee(mpick(TEE_MATS), tx, 1.58, z);
+    // Adjacent shirts overlap at the sleeves, so alternate their depth.
+    hangingTee(mpick(TEE_MATS), tx, 1.58, z + (i % 2 ? 0.042 : -0.042));
   }
 }
 function foldedStack(x, y, z) {
@@ -2315,13 +2404,6 @@ function skateComplete(mat, x, y, z) {
     for (const s of [-1, 1])
       shape(G.cyl, M.black, x + dx, y - 0.055, z + s * 0.08, 0.048, 0.04, 0.048, { rz: Math.PI / 2 });
   }
-}
-function sunglassPair(x, y, z, ry, lens) {
-  shape(G.lens, lens, x - 0.055, y, z, 0.1, 0.03, 0.08, { ry });
-  shape(G.lens, lens, x + 0.055, y, z, 0.1, 0.03, 0.08, { ry });
-  box(M.black, x, y, z, 0.04, 0.018, 0.03, ry);
-  box(M.black, x - 0.11, y, z + 0.04, 0.08, 0.012, 0.012, ry);
-  box(M.black, x + 0.11, y, z + 0.04, 0.08, 0.012, 0.012, ry);
 }
 function addMesh(parent, geo, mat, x, y, z, sx, sy, sz, rot = {}) {
   const m = new THREE.Mesh(geo, mat);
@@ -2376,152 +2458,175 @@ function vinylDisc(x, y, z) {
   shape(G.disc, mpick(POST_MATS), x, y + 0.01, z, 0.1, 0.008, 0.1);
   shape(G.cyl, M.chrome, x, y + 0.012, z, 0.018, 0.01, 0.018);
 }
-function displayTable(x, y, z, w, d, h = 0.78) {
-  prop(() => {
-    box(M.deckWood, x, y + h, z, w, 0.05, d);
-    box(M.chrome, x, y + h - 0.04, z, w - 0.04, 0.03, d - 0.04);
-    for (const [dx, dz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]])
-      shape(G.cylBase, M.chrome, x + dx * (w / 2 - 0.06), y, z + dz * (d / 2 - 0.06),
-        0.04, h - 0.02, 0.04);
-  });
-}
+const buildShopInterior = createBeachShopInteriors({
+  box, shape, prop, G, tex, ntex, canvasMat,
+  keep: resource => { beachExtraDisposables.push(resource); return resource; },
+});
 
-function shopStock(kind, w) {
-  const zf = -SHOP_D / 2 + 0.45;         // out under the arches, on the walk
-  const zg = -SHOP_D / 2 + ARC_D - 0.15; // at the opening, still in the bay
-  const zi = 0.4;                        // deep in the shop, seen through the opening
+function shopStock(kind, w, { shelf, cabinet, sideSign, backWall }) {
+  const zf = -SHOP_D / 2 + 0.45;
+  const rear = backWall - .31;
+  const sides = [-1, 1];
 
   if (kind === 'tees') {
-    pipeRack(-w * 0.28, zf, 2.7, 8);
-    pipeRack(w * 0.28, zf, 2.7, 8);
-    pipeRack(0, zg + 0.15, 3.4, 9);
-    mannequin(-w * 0.42, zf - 0.55, TEE_MATS[0]);
-    mannequin(w * 0.42, zf - 0.55, TEE_MATS[1]);
-    for (let i = 0; i < 4; i++) foldedStack(-w / 2 + 1.8 + i * ((w - 3.6) / 3), 0.55, zg);
-    // Interior wall of hanging tees, visible through the opening.
-    for (let row = 0; row < 2; row++)
-      for (let i = 0; i < 10; i++)
-        hangingTee(mpick(TEE_MATS), -w / 2 + 1.4 + i * ((w - 2.8) / 9), 1.3 + row * 0.85, zi);
-    shape(G.card, PRICE_TEES, 0, 2.35, zf - 0.05, 1.1, 0.38, 1, { ry: Math.PI });
-  } else if (kind === 'shades') {
-    spinnerRack(-w * 0.22, zf);
-    spinnerRack(w * 0.22, zf);
-    displayTable(0, 0, zg, w - 2.4, 0.72, 0.92);
-    for (let i = 0; i < 14; i++)
-      sunglassPair(-w / 2 + 1.5 + i * ((w - 3) / 13), 1.06, zg - 0.2, 0,
-        i % 2 ? M.lensDark : M.lensGold);
-    // Hat wall — every Venice sunglass stall also sells $5 lids.
-    for (let i = 0; i < 8; i++)
-      hat(mpick([M.fabricWhite, M.fabricRed, M.fabricNavy, M.fabricYellow, M.fabricBlack]),
-        -w / 2 + 1.6 + i * ((w - 3.2) / 7), 1.7, zg + 0.15);
-    for (let i = 0; i < 6; i++)
-      hat(mpick([M.fabricWhite, M.fabricNavy, M.fabricBlack]),
-        -w / 2 + 2.0 + i * ((w - 4) / 5), 1.35, zi);
-    shape(G.card, PRICE_SHADES, 0, 2.3, zf - 0.1, 1.1, 0.38, 1, { ry: Math.PI });
-  } else if (kind === 'surf') {
-    // Shortboards on end in a rack, the signature of Boardwalk Skate & Surf.
-    prop(() => {
-      box(M.steel, 0, 0.08, zf + 0.15, w - 1.8, 0.1, 0.55);
-      box(M.steel, 0, 1.15, zf + 0.15, w - 1.8, 0.05, 0.05);
-    });
-    for (let i = 0; i < 9; i++) {
-      const bx = -w / 2 + 1.15 + i * ((w - 2.3) / 8);
-      surfboard(BOARD_MATS[i % BOARD_MATS.length], bx, 0.12, zf + 0.15, (i - 4) * 0.035);
+    for (const side of sides) {
+      pipeRack(side * w * .28, zf, 2.7, 8);
+      mannequin(side * w * .42, zf - .55, TEE_MATS[side === -1 ? 0 : 1]);
+      const x = side * w * .29;
+      const top = cabinet(x, rear - .04, 2.9, .56, .88);
+      for (let i = -2; i <= 2; i++) foldedStack(x + i * .51, top + .018, rear - .11);
+      box(M.steel, x, 2.58, rear + .05, 2.84, .035, .04);
+      for (let i = -2; i <= 2; i++) hangingTee(mpick(TEE_MATS), x + i * .54, 2.14, rear + .05);
     }
-    // Complete skateboards on a low bench out front, decks hung on the wall.
-    displayTable(0, 0, zf - 0.15, 2.4, 0.7, 0.42);
+    sideSign(PRICE_TEES, 1);
+  } else if (kind === 'shades') {
+    for (const side of sides) {
+      spinnerRack(side * w * .25, zf);
+      const x = side * w * .28;
+      cabinet(x, rear, 2.25, .48, .85);
+      for (const y of [1.18, 1.63, 2.08]) {
+        shelf(x, y, 2.25);
+        for (let i = -3; i <= 3; i++) {
+          const px = x + i * .286;
+          box(M.kiosk, px, y + .021, rear - .08, .235, .04, .16);
+          const lens = (i + 3) % 2 ? M.lensGold : M.lensDark;
+          for (const eye of sides) {
+            shape(G.lens, lens, px + eye * .057, y + .087, rear - .135, .107, .069, .018);
+            box(M.black, px + eye * .109, y + .097, rear - .075, .013, .013, .12);
+          }
+          box(M.black, px, y + .095, rear - .135, .025, .014, .016);
+        }
+      }
+      shelf(x, 2.56, 2.25);
+      for (let i = -2; i <= 2; i++)
+        hat(mpick([M.fabricWhite, M.fabricNavy, M.fabricRed]), x + i * .43, 2.574, rear);
+    }
+    sideSign(PRICE_SHADES, -1);
+  } else if (kind === 'surf') {
+    for (const side of sides) {
+      const x = side * w * .29;
+      prop(() => box(M.deckWood, x, .13, rear - .10, 3.13, .125, .66));
+      for (let i = 0; i < 4; i++)
+        surfboard(BOARD_MATS[(i + (side + 1) * 2) % BOARD_MATS.length],
+          side * (w * .17 + i * .82), .14, rear - .11, side * .06);
+      box(M.steel, x, 1.15, rear + .17, 3, .044, .044);
+    }
+    const tableX = w * .31;
+    const top = cabinet(tableX, -.05, 2.1, .65, .71);
     for (let i = 0; i < 3; i++)
-      skateComplete(DECK_MATS[i % DECK_MATS.length], -0.7 + i * 0.7, 0.48, zf - 0.15);
-    for (let i = 0; i < 5; i++)
-      shape(G.skate, DECK_MATS[i % DECK_MATS.length],
-        -w * 0.3 + i * (w * 0.15), 1.62, zf, 1, 1, 1);
-    // Wetsuits hanging inside.
-    for (let i = 0; i < 4; i++)
-      hangingTee(mpick([M.fabricBlack, M.fabricNavy]), -1.6 + i * 1.05, 1.45, zi);
+      skateComplete(DECK_MATS[i % DECK_MATS.length], tableX - .59 + i * .59, top + .08, -.05);
+    const deckRackX = -w * .25;
+    const deckScale = .80, deckSpacing = .72;
+    // The decks hang horizontally in the same plane. Leave a gap between
+    // their noses and tails so their printed faces never overlap.
+    for (let i = 0; i < DECK_MATS.length; i++)
+      shape(G.skate, DECK_MATS[i],
+        deckRackX + (i - (DECK_MATS.length - 1) / 2) * deckSpacing, 1.67, -2.02,
+        deckScale, deckScale, deckScale, { rz: Math.PI / 2 });
+    box(M.black, deckRackX, 1.67, -1.96, DECK_MATS.length * deckSpacing, .065, .065);
   } else if (kind === 'tattoo') {
-    // Dark parlour: blacked-out interior, flash on the walls, a chair.
-    box(M.black, 0, 1.7, zi + 0.8, w - 1.2, 3.4, 0.2);
-    box(M.shopWarm, 0, 3.4, 0.2, w - 2.4, 0.08, 3.0);
-    for (let i = 0; i < 6; i++)
-      shape(G.card, FLASH_MAT, -w / 2 + 1.8 + i * ((w - 3.6) / 5), 1.85, zg - 0.02, 0.7, 0.9, 1, { ry: Math.PI });
-    for (let i = 0; i < 4; i++)
-      shape(G.card, FLASH_MAT, -w * 0.32 + i * (w * 0.2), 1.8, zi + 0.7, 0.8, 1.05, 1, { ry: Math.PI });
-    displayTable(0, 0, zf + 0.2, 2.2, 0.7, 0.9);
+    for (const side of sides) {
+      for (let i = 0; i < 3; i++) {
+        const x = side * (1.66 + i * .82);
+        box(M.counter, x, 2.16, backWall - .07, .72, .98, .07);
+        shape(G.card, FLASH_MAT, x, 2.16, backWall - .114, .64, .89, 1, { ry: Math.PI });
+      }
+    }
+    const chairX = -2.35;
     prop(() => {
-      shape(G.cylBase, M.steel, 0.9, 0, zg + 0.4, 0.08, 0.46, 0.08);
-      box(M.black, 0.9, 0.55, zg + 0.4, 0.55, 0.1, 0.55);
-      box(M.black, 0.9, 0.85, zg + 0.62, 0.5, 0.5, 0.08);
+      box(M.black, chairX, .18, .40, .78, .20, 1.05);
+      shape(G.cylBase, M.steel, chairX, .28, .40, .26, .53, .26);
+      box(M.black, chairX, .86, .47, .77, .17, .85);
+      shape(G.box, M.black, chairX, 1.25, .94, .72, .83, .14, { rx: -.35 });
+      shape(G.box, M.black, chairX, .67, -.15, .55, .50, .14, { rx: .71 });
     });
-    box(M.black, -1.1, 1.15, zf + 0.2, 0.08, 2.2, 0.08);
-    shape(G.sphere, M.shopWarm, -1.1, 2.35, zf + 0.2, 0.16, 0.16, 0.16);
+    const top = cabinet(3.0, rear, 2.65, .60, .94);
+    for (let i = 0; i < 6; i++)
+      shape(G.cylBase, i % 2 ? M.black : M.paper, 2.2 + i * .32, top, rear, .08, .13, .08);
+    box(M.black, -1.65, 1.32, .91, .055, 2.50, .055);
+    box(M.black, -1.89, 2.51, .91, .52, .058, .058);
+    shape(G.sphere, M.lampGlass, -2.15, 2.38, .91, .18, .12, .18);
   } else if (kind === 'henna') {
-    displayTable(0, 0, zf + 0.1, w - 3.2, 0.8, 0.86);
+    const top = cabinet(w * .25, .60, w * .37, .73, .86);
+    for (let i = 0; i < 5; i++)
+      shape(G.cone, M.paper, w * .25 - .71 + i * .35, top, .53, .055, .15, .055);
     for (let i = 0; i < 3; i++)
       prop(() => {
-        shape(G.cylBase, M.steel, STOOL.henna.xs[i], 0, zf + STOOL.henna.dz, 0.08, 0.62, 0.08);
-        shape(G.cyl, M.deckWood, STOOL.henna.xs[i], 0.66, zf + STOOL.henna.dz, 0.58, 0.08, 0.58);
+        shape(G.cylBase, M.steel, STOOL.henna.xs[i], 0, zf + STOOL.henna.dz, .08, .62, .08);
+        shape(G.cyl, M.deckWood, STOOL.henna.xs[i], .66, zf + STOOL.henna.dz, .58, .08, .58);
       });
-    for (let i = 0; i < 6; i++)
-      shape(G.card, HENNA_MAT, -w / 2 + 1.8 + i * ((w - 3.6) / 5), 1.75, zg, 0.42, 0.55, 1, { ry: Math.PI });
-    // Henna cones on the trestle.
-    for (let i = 0; i < 5; i++)
-      shape(G.cone, M.paper, -0.8 + i * 0.4, 1.0, zf + 0.1, 0.07, 0.16, 0.07);
-    for (let i = 0; i < 4; i++)
-      shape(G.card, HENNA_MAT, -1.2 + i * 0.8, 1.5, zi, 0.5, 0.7, 1, { ry: Math.PI });
+    for (const side of sides) for (let i = 0; i < 3; i++) {
+      const x = side * (1.67 + i * .65);
+      box(M.counter, x, 2.0, backWall - .073, .49, .64, .065);
+      shape(G.card, HENNA_MAT, x, 2.0, backWall - .112, .42, .55, 1, { ry: Math.PI });
+    }
   } else if (kind === 'pizza') {
-    displayTable(0, 0, zg, w - 2.2, 0.82, 0.92);
-    box(M.chrome, 0, 1.22, zg, w - 2.15, 0.03, 0.84);
-    box(M.glassPane, 0, 1.4, zg - 0.4, w - 2.35, 0.42, 0.03);
-    box(M.shopWarm, 0, 0.98, zg, w - 2.5, 0.03, 0.5);
-    for (let i = 0; i < 4; i++)
-      pizzaPie(-w / 2 + 2.2 + i * ((w - 4.4) / 3), 1.12, zg, 0.48);
-    for (let i = 0; i < 3; i++)
-      pizzaSlice(-0.7 + i * 0.7, 1.14, zg - 0.22, (i - 1) * 0.4);
-    // Soda fridge.
-    box(M.steel, w / 2 - 1.6, 1.0, zg + 0.5, 0.7, 2.0, 0.6);
-    box(M.glassPane, w / 2 - 1.6, 1.15, zg + 0.18, 0.6, 1.5, 0.04);
+    const counterX = w * .16, counterWidth = w * .57, z = 1.46;
+    const top = cabinet(counterX, z, counterWidth, .82, 1.02);
+    box(M.glassPane, counterX, top + .35, z, counterWidth, .02, .80);
+    for (const edge of [-.40, .40])
+      box(M.chrome, counterX, top + .37, z + edge, counterWidth + .04, .035, .035);
+    box(M.glassPane, counterX, top + .176, z - .40, counterWidth - .05, .347, .025);
+    for (let i = 0; i < 4; i++) pizzaPie(counterX + (i - 1.5) * 1.16, top + .028, z, .48);
+    for (let i = 0; i < 3; i++) pizzaSlice(counterX + (i - 1) * .46, top + .025, z - .22, (i - 1) * .4);
+    cabinet(w * .10, rear, w * .44, .52, .98);
+    const fridgeX = w * .39;
+    box(M.black, fridgeX, 1.39, rear + .18, .83, 2.64, .09);
+    for (const side of sides)
+      box(M.steel, fridgeX + side * .39, 1.39, rear, .065, 2.64, .42);
+    box(M.steel, fridgeX, 2.74, rear, .83, .07, .42);
+    box(M.glassPane, fridgeX, 1.57, rear - .22, .72, 1.96, .03);
+    for (const y of [.85, 1.28, 1.71, 2.14]) {
+      box(M.steel, fridgeX, y - .025, rear, .70, .05, .39);
+      for (let i = 0; i < 5; i++)
+        shape(G.cylBase, [M.fabricRed, M.fabricYellow, M.fabricBlue][i % 3],
+          fridgeX - .26 + i * .13, y, rear - .09, .09, .19, .09);
+    }
     for (let i = 0; i < 2; i++)
       prop(() => {
-        shape(G.cylBase, M.steel, STOOL.pizza.xs[i], 0, zf + STOOL.pizza.dz, 0.08, 0.72, 0.08);
-        shape(G.disc, M.deckWood, STOOL.pizza.xs[i], 0.76, zf + STOOL.pizza.dz, 1.05, 0.07, 1.05);
+        shape(G.cylBase, M.steel, STOOL.pizza.xs[i], 0, zf + STOOL.pizza.dz, .08, .72, .08);
+        shape(G.disc, M.deckWood, STOOL.pizza.xs[i], .76, zf + STOOL.pizza.dz, 1.05, .07, 1.05);
       });
-    pizzaPie(STOOL.pizza.xs[0], 0.84, zf + STOOL.pizza.dz, 0.36);
-    shape(G.card, PRICE_PIZZA, 0, 2.15, zg - 0.5, 1.2, 0.4, 1, { ry: Math.PI });
+    pizzaPie(STOOL.pizza.xs[0], .84, zf + STOOL.pizza.dz, .36);
+    box(M.kioskTrim, 1.56, 2.27, backWall - .07, 2.46, .84, .09);
+    shape(G.card, PRICE_PIZZA, 1.56, 2.27, backWall - .121, 2.35, .73, 1, { ry: Math.PI });
   } else if (kind === 'vintage') {
-    pipeRack(-w * 0.26, zf, 2.5, 7);
-    pipeRack(w * 0.26, zf, 2.5, 7);
-    for (let i = 0; i < 5; i++)
-      hat(mpick([M.fabricWhite, M.frondDry, M.fabricNavy, M.fabricRed]),
-        -w / 2 + 1.6 + i * ((w - 3.2) / 4), 1.55, zg);
-    // Vinyl crate and posters — Boardwalk Vintage's actual mix.
-    box(M.deckWood, 0, 0.35, zf - 0.35, 1.4, 0.7, 0.55);
-    for (let i = 0; i < 8; i++)
-      box(mpick(POST_MATS), -0.5 + i * 0.14, 0.72, zf - 0.35, 0.02, 0.32, 0.32);
-    for (let i = 0; i < 4; i++)
-      shape(G.card, mpick(POST_MATS), -w * 0.3 + i * (w * 0.2), 1.7, zi, 0.55, 0.78, 1, { ry: Math.PI });
-    vinylDisc(-0.35, 0.78, zf - 0.5);
-    vinylDisc(0.35, 0.78, zf - 0.2);
-  } else {
-    // Souvenirs: snow globes, postcards, stacked trinkets, a "VENICE" magnet wall.
-    for (let sh = 0; sh < 3; sh++)
-      for (let i = 0; i < 8; i++) {
-        const px = -w / 2 + 1.4 + i * ((w - 2.8) / 7);
-        shape(G.sphere, mpick(FABRICS), px, 0.95 + sh * 0.55, zg, 0.16, 0.16, 0.16);
-        shape(G.cyl, M.glassPane, px, 1.08 + sh * 0.55, zg, 0.18, 0.22, 0.18);
+    for (const side of sides) {
+      pipeRack(side * w * .26, zf, 2.5, 7);
+      const x = side * w * .28;
+      for (const y of [1.0, 1.59, 2.18]) {
+        shelf(x, y, 2.62);
+        for (let i = -2; i <= 2; i++) {
+          const px = x + i * .46;
+          shape(G.card, mpick(POST_MATS), px, y + .23, rear + .09, .40, .40, 1,
+            { ry: Math.PI, rx: -.15 });
+        }
       }
-    for (let i = 0; i < 10; i++)
-      shape(G.card, mpick(POST_MATS), -w * 0.38 + (i % 5) * 0.32, 1.15 + Math.floor(i / 5) * 0.42, zf,
-        0.22, 0.3, 1, { rx: -0.2, ry: Math.PI });
-    shape(G.cylBase, M.black, -w * 0.1, 0, zf, 0.14, 1.15, 0.14);
+    }
+    const top = cabinet(-2.15, .09, 1.55, .72, .74);
     for (let i = 0; i < 8; i++)
-      shape(G.card, mpick(POST_MATS), -w * 0.1 + Math.cos(i) * 0.28, 0.7 + (i % 4) * 0.28,
-        zf + Math.sin(i) * 0.28, 0.18, 0.26, 1);
-    // Letter magnets / "VENICE" block on the counter.
-    box(M.counter, w * 0.28, 0.45, zf + 0.2, 2.2, 0.9, 0.55);
-    const letters = 'VENICE';
-    for (let i = 0; i < letters.length; i++)
+      box(mpick(POST_MATS), -2.72 + i * .16, top + .16, .08, .025, .32, .32);
+    const recordTop = cabinet(3.10, .45, 1.6, .61, .85);
+    vinylDisc(2.72, recordTop + .009, .45);
+    vinylDisc(3.30, recordTop + .009, .45);
+  } else {
+    for (const side of sides) {
+      const x = side * w * .29;
+      cabinet(x, rear, 2.80, .58, .85);
+      for (const y of [1.17, 1.69, 2.24]) {
+        shelf(x, y, 2.8);
+        for (let i = -2; i <= 2; i++) {
+          const px = x + i * .50;
+          shape(G.cylBase, mpick(FABRICS), px, y, rear, .16, .05, .16);
+          if (y < 2) shape(G.sphere, M.glassPane, px, y + .13, rear, .17, .17, .17);
+          else shape(G.card, mpick(POST_MATS), px, y + .122, rear + .07, .24, .24, 1, { ry: Math.PI });
+        }
+      }
+    }
+    const x = w * .27, top = cabinet(x, .05, 2.20, .56, .88);
+    for (let i = 0; i < 'VENICE'.length; i++)
       box(mpick([M.fabricRed, M.fabricYellow, M.fabricBlue, M.fabricWhite]),
-        w * 0.28 - 0.75 + i * 0.26, 1.02, zf + 0.2, 0.22, 0.22, 0.08);
+        x - .70 + i * .28, top + .11, .05, .21, .22, .08);
   }
 }
 
@@ -2537,16 +2642,8 @@ function shopUnit(s, muralMat) {
   box(stucco, 0, (GF + FASCIA + UF) / 2, D / 2 - 0.15, w, H, 0.3);          // back
   for (const dx of [-w / 2 + 0.15, w / 2 - 0.15])
     box(stucco, dx, H / 2, 0, 0.3, H, D);                                    // party walls
-  // Shopfront: an OPENING, not a sealed wall. Venice dumps its stock onto
-  // the walk and you see into the shop — a glass decal on a blank wall is
-  // what made the first pass read as a facade.
-  const winW = Math.max(2.8, w - 2.6), winH = 3.15, winY = 1.9;
-  box(stucco, 0, 0.4, zGlass, w - 0.6, 0.8, 0.28);                          // bulkhead
-  box(stucco, -w / 2 + 0.75, winY, zGlass, 1.5, winH + 0.15, 0.28);          // jambs
-  box(stucco,  w / 2 - 0.75, winY, zGlass, 1.5, winH + 0.15, 0.28);
-  box(stucco, 0, winY + winH * 0.5 + 0.15, zGlass, w - 0.6, 1.05, 0.28);    // lintel
-  box(M.deckWood, 0, 0.04, 0.5, w - 0.9, 0.08, D - 1.4);                    // interior floor
-  box(M.shopWarm, 0, GF - 0.2, 0.3, w - 2.0, 0.06, D - 2.2);                // interior glow
+  // Keep the front open from floor to lintel so the arcade leads into the room.
+  const interior = buildShopInterior(s.kind, w, zGlass, D / 2 - .30);
   // Arcade: piers at the bay ends, arches between.
   const bays = Math.max(2, Math.round(w / 4.2));
   const span = (w - 0.9) / bays;
@@ -2563,15 +2660,15 @@ function shopUnit(s, muralMat) {
   if (muralMat) box(muralMat, 0, GF + FASCIA + UF / 2 + 0.1, zFront - 0.05, w - 1.0, UF - 0.9, 0.06);
   for (let i = 0; i < 2; i++) {
     const wx = -w / 4 + i * (w / 2);
-    box(M.glassPane, wx, GF + FASCIA + UF - 1.0, zFront - 0.06, 1.1, 1.3, 0.06);
+    box(M.glassPane, wx, GF + FASCIA + UF - 1.0, zFront - 0.10, 1.1, 1.24, 0.08);
     box(stucco, wx, GF + FASCIA + UF - 0.28, zFront - 0.1, 1.4, 0.14, 0.16);
   }
   box(stucco, 0, H + PARAPET / 2, zFront + 0.12, w, PARAPET, 0.34);
-  box(M.arcade, 0, H + PARAPET, zFront + 0.1, w, 0.16, 0.5);
+  box(M.arcade, 0, H + PARAPET + 0.04, zFront + 0.1, w, 0.08, 0.5);
   // Roof slab, closing the shell from above — without it the Ferris wheel
   // looks straight down into an empty box.
   box(stucco, 0, H + 0.06, 0, w, 0.12, D);
-  shopStock(s.kind, w);
+  shopStock(s.kind, w, interior);
 }
 
 // Lay the terrace out as one continuous run, party wall to party wall.
@@ -2589,7 +2686,7 @@ function shopUnit(s, muralMat) {
       shopUnit(s, i % 3 === 1 ? null : MURALS[i % MURALS.length]));
     fasciaSign(x, PROM_Y + GF + FASCIA / 2, SHOP_Z - 0.18,
       s.w - 0.15, FASCIA, s.label, PALETTE[s.c], s.ink);
-    beachLight(x, PROM_Y + 3.8, SHOP_Z + 1.2, 65, 17);
+    beachLight(x, PROM_Y + 2.68, SHOP_Z + 4.1, 39, 7.5, 27);
     onDeck(x, SHOP_Z - 0.25, 0, () => prop(() =>
       box(M.lampGlass, 0, 3.8, 0, 1.2, 0.12, 0.35)));
     beachLight(x, PROM_Y + 3.7, SHOP_Z - 0.8, 45, 15);
@@ -2600,24 +2697,27 @@ function shopUnit(s, muralMat) {
 // Independent vendor stalls out on the walk itself — the artists, jewellers
 // and incense sellers who are as much the strip as the shops behind them.
 function vendorStall(canopy) {
+  const top = 0.78;
   prop(() => {
     for (const [dx, dz] of [[-1.5, -1.2], [1.5, -1.2], [-1.5, 1.2], [1.5, 1.2]])
       shape(G.cylBase, M.steel, dx, 0, dz, 0.07, 2.35, 0.07);
-    box(M.deckWood, 0, 0.74, 0, 3.0, 0.08, 1.5);           // trestle
-    box(M.fabricWhite, 0, 0.4, 0.1, 3.0, 0.66, 1.3);       // cloth to the ground
+    // Recess the cloth under the worktop so their front and side faces
+    // cannot occupy the same plane.
+    box(M.deckWood, 0, top - 0.04, 0, 3.0, 0.08, 1.5);
+    box(M.fabricWhite, 0, 0.385, 0, 2.94, 0.63, 1.44);
   });
   box(canopy, 0, 2.42, 0, 3.6, 0.1, 2.9);
-  shape(G.canopy, canopy, 0, 2.46, 0, 3.6, 0.5, 2.9);
+  shape(G.canopy, canopy, 0, 2.47, 0, 3.6, 0.5, 2.9);
   // Framed work leaning at the back, small goods laid out on the trestle.
   for (let i = 0; i < 5; i++)
-    shape(G.card, MURALS[i % MURALS.length], -1.1 + i * 0.55, 1.28, 0.62,
+    shape(G.card, MURALS[i % MURALS.length], -1.1 + i * 0.55, top + 0.32 * Math.cos(0.16), 0.57,
       0.5, 0.64, 1, { rx: -0.16 });
   for (let i = 0; i < 8; i++)
     box(pick(FABRICS), -1.25 + i * 0.36, 0.82, -0.3, 0.26, 0.08, 0.4);
 }
 const VENDOR_STALLS = [
   [-58, 36.2], [-41, 35.8], [-25, 36.3], [-8, 35.9],
-  [9, 36.3], [24, 35.8], [40, 36.2], [55, 35.9],
+  [9, 36.3], [24, 35.8], [40, 36.2], [48.5, 35.9],
 ];
 for (const [vx, vz] of VENDOR_STALLS) {
   if (!clearOfFerris(vx, vz)) continue;
@@ -3214,7 +3314,10 @@ function lifeguardTower(n) {
   // step-up, so it can simply be walked.
   for (let i = 1; i <= STEPS; i++) {
     const f = i / STEPS;
-    box(M.deckWood, 0, F * f - 0.07, rampZ(f), 1.7, 0.14, RUN / STEPS + 0.14);
+    const halfTread = (RUN / STEPS + 0.14) / 2;
+    const z0 = Math.max(DKZ, rampZ(f) - halfTread);
+    const z1 = rampZ(f) + halfTread;
+    slab(M.deckWood, -0.85, 0.85, z0, z1, F * f - 0.14, F * f);
   }
   const rampTilt = Math.atan2(F, RUN);
   for (const dx of [-0.88, 0.88]) {
@@ -3321,16 +3424,21 @@ TOWERS.forEach(([x, z], i) => onGround(x, z, 0, () => lifeguardTower(i)));
 // ---------------------------------------------------------------------------
 // The sand itself: parasols, towels, coolers, and one volleyball court.
 // ---------------------------------------------------------------------------
-function parasol(fabric, tilt) {
+const CANOPY_R = 2.35;
+const CANOPY_H = 2.0;
+const beachParasols = createBeachParasols();
+beachExtraDisposables.push(...beachParasols.disposables);
+
+function parasol(design, tilt) {
   const lean = Math.sin(tilt) * -1.9;
-  shape(G.cylBase, M.deckWood, 0, 0, 0, 0.08, 3.3, 0.08, { rz: tilt });
-  // A beach parasol is a shallow CONE, not a disc: at 60 cm of rise over a 5 m
-  // span it read as a dinner plate floating on a stick.
-  shape(G.canopy, fabric, lean, 2.0, 0, 4.7, 1.25, 4.7, { rz: tilt });
-  // Scalloped white edge, a hand's width proud of the panels.
-  shape(G.canopy, M.fabricWhite, lean, 1.94, 0, 4.88, 0.34, 4.88, { rz: tilt });
-  // Canopy and edge are NOT props. Their volume sits above head height, and
-  // making a 5 m disc solid would hang an invisible ceiling over the beach.
+  const span = CANOPY_R * 2;
+  // Lift the eave for the hanging valance while keeping the crown on the mast.
+  const eave = CANOPY_H + .20, rise = 1.05;
+  const pose = { rz: tilt, cameraSurface: true };
+  shape(G.cylBase, M.deckWood, 0, 0, 0, 0.08, 3.3, 0.08, pose);
+  shape(design.geo, design.material, lean, eave, 0, span, rise, span, pose);
+  const { geometry, material } = beachParasols.ribs;
+  shape(geometry, material, lean, eave, 0, span, rise, span, { rz: tilt });
   shape(G.sphere, M.deckWood, lean, 3.24, 0, 0.17, 0.2, 0.17, { rz: tilt });
 }
 // Marker flags for the free shaded towel. MeshBasic so they stay readable at
@@ -3403,8 +3511,6 @@ const PITCHES = [];
 // later, but shade has to be laid now, with the towels. West-facing beach, so
 // the shadow of a 2 m canopy falls about a metre east and a little inland.
 const DAY_SUN = new THREE.Vector3(-80, 155, -20).normalize();
-const CANOPY_R = 2.35;
-const CANOPY_H = 2.0;
 function canopyShadeCenter(canopyX, canopyZ) {
   return {
     x: canopyX - CANOPY_H * DAY_SUN.x / DAY_SUN.y,
@@ -3417,16 +3523,31 @@ function inCanopyShade(tx, tz, canopyX, canopyZ) {
 }
 
 const shadedPitches = [];
+const parasolPitches = [];
+function pickParasolPitch(x, z) {
+  const clearance = CANOPY_R * 2 + .75;
+  for (const radius of [0, 2.1, 3.7, 5.4, 7.3]) {
+    const directions = radius ? 8 : 1;
+    for (let i = 0; i < directions; i++) {
+      const a = i * Math.PI / 4;
+      const px = x + radius * Math.cos(a), pz = z + radius * Math.sin(a);
+      if (Math.abs(px) > BEACH_HALF_W - 14 || pz < -34 || pz > 14 || !clearOfPier(px)) continue;
+      if (parasolPitches.every(([qx, qz]) => Math.hypot(px - qx, pz - qz) >= clearance))
+        return [px, pz];
+    }
+  }
+  return null;
+}
 for (let g = 0; g < 22; g++) {
-  const gx = -128 + rnd() * 256;
-  const gz = -34 + rnd() * 48;
-  if (Math.abs(gx) > BEACH_HALF_W - 14) continue;
-  if (!clearOfPier(gx)) continue;
-  const fabric = pick(FABRICS);
+  const pitchCenter = pickParasolPitch(-128 + rnd() * 256, -34 + rnd() * 48);
+  if (!pitchCenter) continue;
+  const [gx, gz] = pitchCenter;
+  parasolPitches.push(pitchCenter);
+  const design = pick(beachParasols.designs);
   const tilt = (rnd() - 0.5) * 0.24;
   const pyaw = rnd() * 6.3;
   const lean = Math.sin(tilt) * -1.9;
-  onGround(gx, gz, pyaw, () => parasol(fabric, tilt));
+  onGround(gx, gz, pyaw, () => parasol(design, tilt));
   const pc = Math.cos(pyaw), ps = Math.sin(pyaw);
   const canopyX = gx + lean * pc;
   const canopyZ = gz - lean * ps;
@@ -3506,6 +3627,14 @@ let beachLieInteraction = null;
       halfDepth: 1.05,
       triggerDistance: 0.95,
       label: "S'allonger",
+      camera: {
+        target: new THREE.Vector3(tx, gy + TOWEL_TOP, tz),
+        // Keep the eye line above the low towel and its rolled pillow even
+        // with the collision rig's clearance around small objects.
+        lookHeight: 0.43,
+        minY: gy + 0.38,
+        distance: 3.1,
+      },
     };
   }
 }
@@ -3544,12 +3673,13 @@ let beachLieInteraction = null;
   for (let i = 0; i < rampSteps; i++) {
     const t0 = i / rampSteps, t1 = (i + 1) / rampSteps;
     const z0 = PIER_Z0 - 10 * t0, z1 = PIER_Z0 - 10 * t1;
-    slab(M.deckWood, PIER_X - PIER_HALF, PIER_X + PIER_HALF, z1, z0 + 0.05,
+    slab(M.deckWood, PIER_X - PIER_HALF, PIER_X + PIER_HALF, z1, z0,
       PROM_Y - 0.6, PROM_Y + (PIER_Y - PROM_Y) * t1);
   }
-  // Deck.
-  longSlab(M.deckWood, PIER_X - PIER_HALF, PIER_X + PIER_HALF, PIER_Z1, PIER_Z0 - 10,
-    PIER_Y - 0.34, PIER_Y);
+  // The head deck replaces this stretch of the pier, at the same elevation.
+  const HZ = PIER_Z1 + 16;
+  for (const [z0, z1] of [[PIER_Z1, HZ - 8], [HZ + 8, PIER_Z0 - 10]])
+    longSlab(M.deckWood, PIER_X - PIER_HALF, PIER_X + PIER_HALF, z0, z1, PIER_Y - 0.34, PIER_Y);
   // Pilings in pairs, all the way down to whatever the bed is doing.
   for (let z = PIER_Z0 - 12; z > PIER_Z1; z -= 8.5) {
     for (const dx of [-PIER_HALF + 1.4, PIER_HALF - 1.4]) {
@@ -3573,7 +3703,6 @@ let beachLieInteraction = null;
     atY(PIER_Y, PIER_X + PIER_HALF - 1.1, z, 0, () => prop(() => lampPost(4.4)));
   }
   // Pavilion at the head — the thing you walk out to.
-  const HZ = PIER_Z1 + 16;
   atY(PIER_Y, PIER_X, HZ, 0, () => {
     prop(() => {
       for (const [dx, dz] of [[-5, -5], [5, -5], [-5, 5], [5, 5]])
@@ -3588,8 +3717,11 @@ let beachLieInteraction = null;
   // A wider deck around the pavilion so it is a place, not a corridor.
   slab(M.deckWood, PIER_X - 11, PIER_X + 11, HZ - 8, HZ + 8, PIER_Y - 0.34, PIER_Y);
   for (const dx of [-11, 11]) {
-    slab(M.piling, PIER_X + dx - 0.07, PIER_X + dx + 0.07, HZ - 8, HZ + 8,
-      PIER_Y + 0.92, PIER_Y + 1.04);
+    const px = PIER_X + dx - Math.sign(dx) * 0.12;
+    slab(M.piling, px - 0.07, px + 0.07, HZ - 8, HZ + 8, PIER_Y + 0.92, PIER_Y + 1.04);
+    slab(M.piling, px - 0.05, px + 0.05, HZ - 8, HZ + 8, PIER_Y + 0.5, PIER_Y + 0.58);
+    for (let z = HZ - 7.5; z <= HZ + 7.5; z += 3)
+      box(M.piling, px, PIER_Y + 0.5, z, 0.11, 1, 0.11);
   }
 }
 
@@ -3808,53 +3940,75 @@ function updateSwash(t, dt) {
   SWASH.high = Math.max(SWASH.edge, SWASH.high - dt * 0.5);
 }
 
-// Mottled cloud for breaking up the foam. Drawn nine times per blob so the
-// tile wraps — a seam in this reads as a hard line running out to sea.
+// Periodic, softly mottled foam. Two scales in the surf shader break
+// the edge into wisps without putting a network of lines on the sand.
 function makeFoamTexture() {
-  const S = 256;
-  const c = Object.assign(document.createElement('canvas'), { width: S, height: S });
-  const g = c.getContext('2d');
-  g.fillStyle = '#000';
-  g.fillRect(0, 0, S, S);
-  g.globalCompositeOperation = 'lighter';
-  let sd = 24680;
-  const r = () => ((sd = (sd * 1664525 + 1013904223) >>> 0) / 4294967296);
-  for (let i = 0; i < 150; i++) {
-    const x = r() * S, y = r() * S, rad = 5 + r() * 20, k = 0.35 + r() * 0.5;
-    for (const ox of [-S, 0, S]) for (const oy of [-S, 0, S]) {
-      const gr = g.createRadialGradient(x + ox, y + oy, 0, x + ox, y + oy, rad);
-      gr.addColorStop(0, `rgba(255,255,255,${k})`);
-      gr.addColorStop(1, 'rgba(255,255,255,0)');
-      g.fillStyle = gr;
-      g.beginPath();
-      g.arc(x + ox, y + oy, rad, 0, Math.PI * 2);
-      g.fill();
-    }
+  const size = 128;
+  const canvas = Object.assign(document.createElement('canvas'), { width: size, height: size });
+  const ctx = canvas.getContext('2d');
+  const img = ctx.createImageData(size, size);
+  let seed = 24680;
+  const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
+  const noise = [9, 21, 43].map(count => {
+    const grid = Float32Array.from({ length: count * count }, random);
+    const at = (x, y) => grid[(y % count) * count + x % count];
+    return (u, v) => {
+      const px = u * count, py = v * count;
+      const x = Math.floor(px), y = Math.floor(py);
+      const tx = THREE.MathUtils.smoothstep(px - x, 0, 1);
+      const ty = THREE.MathUtils.smoothstep(py - y, 0, 1);
+      const top = THREE.MathUtils.lerp(at(x, y), at(x + 1, y), tx);
+      const bottom = THREE.MathUtils.lerp(at(x, y + 1), at(x + 1, y + 1), tx);
+      return THREE.MathUtils.lerp(top, bottom, ty);
+    };
+  });
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const u = x / size, v = y / size;
+    const density = noise[0](u, v) * .52 + noise[1](u, v) * .32 + noise[2](u, v) * .16;
+    const i = (y * size + x) * 4;
+    img.data[i] = img.data[i + 1] = img.data[i + 2] = Math.round(density * 255);
+    img.data[i + 3] = 255;
   }
-  const t = new THREE.CanvasTexture(c);
-  t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = maxAniso;
-  return t;
+  ctx.putImageData(img, 0, 0);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.anisotropy = maxAniso;
+  return texture;
 }
 
-const wetUniforms = { uHigh: { value: 0 } };
-M.wetSand.onBeforeCompile = sh => {
-  sh.uniforms.uHigh = wetUniforms.uHigh;
+// Wetness is a property of the existing sand surface. Its colour, grain and
+// sheen blend continuously into the dry beach as the high-water mark recedes.
+const wetUniforms = { uHigh: { value: 0 }, uWetTint: { value: new THREE.Color(0x9c8a6a) } };
+const { texture: rockContactTexture, uvTransform: rockContactUV } = rockContact.bake();
+beachExtraDisposables.push(rockContactTexture);
+M.sand.onBeforeCompile = sh => {
+  Object.assign(sh.uniforms, wetUniforms);
+  sh.uniforms.uRockContact = { value: rockContactTexture };
+  sh.uniforms.uRockContactUV = { value: rockContactUV };
   sh.vertexShader = sh.vertexShader
-    .replace('#include <common>', `#include <common>
-      attribute float aD; attribute float aX;
-      varying float vD; varying float vX;`)
+    .replace('#include <common>', '#include <common>\n varying vec2 vSandXZ;')
     .replace('#include <begin_vertex>', `#include <begin_vertex>
-      vD = aD; vX = aX;`);
+      vSandXZ = (modelMatrix * vec4(position, 1.0)).xz;`);
   sh.fragmentShader = sh.fragmentShader
     .replace('#include <common>', `#include <common>
       uniform float uHigh;
-      varying float vD; varying float vX;`)
-    .replace('vec4 diffuseColor = vec4( diffuse, opacity );', `
-      vec4 diffuseColor = vec4( diffuse, opacity );
-      float hi = uHigh + sin(vX * 0.037) * 1.7 + sin(vX * 0.0136 + 2.1) * 2.5;
-      diffuseColor.a *= 1.0 - smoothstep(hi - 1.2, hi + 3.0, vD);`);
+      uniform vec3 uWetTint;
+      uniform sampler2D uRockContact;
+      uniform vec4 uRockContactUV;
+      varying vec2 vSandXZ;
+      ${shoreGLSL}`)
+    .replace('#include <color_fragment>', `#include <color_fragment>
+      float d = vSandXZ.y - beachShore(vSandXZ.x);
+      float hi = uHigh + sin(vSandXZ.x * .037) * 1.7 + sin(vSandXZ.x * .0136 + 2.1) * 2.5;
+      float wetness = (1.0 - smoothstep(hi - 2.3, hi + 3.2, d)) * smoothstep(-30.0, -11.0, d) *
+        (1.0 - smoothstep(132.0, 150.0, abs(vSandXZ.x)));
+      diffuseColor.rgb *= mix(vec3(1.0), uWetTint, wetness * .51);
+      float rockContact = texture2D(uRockContact, (vSandXZ - uRockContactUV.xy) * uRockContactUV.zw).r;
+      diffuseColor.rgb *= 1.0 - rockContact * .36;`)
+    .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+      roughnessFactor = mix(roughnessFactor, .37, wetness);`)
+    .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+      normal = normalize(mix(normal, nonPerturbedNormal, .60 * wetness));`);
 };
 
 const seaUniforms = {
@@ -3862,104 +4016,71 @@ const seaUniforms = {
   uSwell: { value: 1 },
   uShallow: { value: new THREE.Color(0x74d2d4) },
 };
-// Same wave phases, amplitudes and shore attenuation as seaH in the shader.
-// Offset the entire boat, including fittings, rather than just its hull.
+function waterSurfaceAt(x, z, time) {
+  return beachWaterHeight(x, z, time, seaUniforms.uSwell.value);
+}
 function updateFloatingBoats(t) {
-  for (const { boat, x, z } of floatingBoats) {
-    const h = Math.sin(z * 0.085 + t * 1.05) * 0.46
-      + Math.sin((z * 0.96 + x * 0.28) * 0.052 - t * 0.72) * 0.32
-      + Math.sin((z + x * 0.5) * 0.24 + t * 2.1) * 0.09;
-    boat.position.y = h * (1 - THREE.MathUtils.smoothstep(z, -104, -58))
-      * seaUniforms.uSwell.value;
-  }
+  for (const { boat, x, z } of floatingBoats)
+    boat.position.y = waterSurfaceAt(x, z, t) - SEA_Y;
 }
 const seaMat = new THREE.MeshPhysicalMaterial({
-  color: 0x2d7fa8,
-  roughness: 0.16,
-  metalness: 0,
-  transparent: true,
-  opacity: 0.86,
-  normalMap: waterN,
-  normalScale: new THREE.Vector2(0.5, 0.5),
-  clearcoat: 0.9,
-  clearcoatRoughness: 0.12,
+  color: 0x2d7fa8, roughness: 0.16, transparent: true, opacity: 0.86,
+  normalMap: waterN, normalScale: new THREE.Vector2(.56, .56),
+  clearcoat: .64, clearcoatRoughness: .22,
 });
-// Swell on the GPU. The plane is rotated -90° about X, so its local +Z is
-// world +Y: displacing `transformed.z` raises the water. Normals are derived
-// analytically from the same wave sum, because a displaced surface with its
-// original flat normal is still lit like a mirror.
 seaMat.onBeforeCompile = sh => {
   sh.uniforms.uTime = seaUniforms.uTime;
-  sh.uniforms.uSwell = seaUniforms.uSwell;
+  sh.uniforms.uWaveScale = seaUniforms.uSwell;
   sh.uniforms.uShallow = seaUniforms.uShallow;
+  sh.uniforms.uWaterSky = skyUniforms.uHorizon;
   sh.vertexShader = sh.vertexShader
     .replace('#include <common>', `#include <common>
       uniform float uTime;
-      uniform float uSwell;
-      varying float vWz;
-      float seaH(vec2 p, float t, out vec2 grad) {
-        float h = 0.0;
-        grad = vec2(0.0);
-        float k1 = 0.085, a1 = 0.46, s1 = 1.05;
-        float p1 = p.y * k1 + t * s1;
-        h += sin(p1) * a1;  grad.y += cos(p1) * a1 * k1;
-        float k2 = 0.052, a2 = 0.32, s2 = 0.72;
-        float p2 = (p.y * 0.96 + p.x * 0.28) * k2 - t * s2;
-        h += sin(p2) * a2;
-        grad.y += cos(p2) * a2 * k2 * 0.96;
-        grad.x += cos(p2) * a2 * k2 * 0.28;
-        float k3 = 0.24, a3 = 0.09, s3 = 2.1;
-        float p3 = (p.y + p.x * 0.5) * k3 + t * s3;
-        h += sin(p3) * a3;
-        grad.y += cos(p3) * a3 * k3;
-        grad.x += cos(p3) * a3 * k3 * 0.5;
-        return h;
-      }`)
-    .replace('#include <begin_vertex>', `#include <begin_vertex>
-      vec2 wpos = (modelMatrix * vec4(position, 1.0)).xz;
-      vWz = wpos.y;
-      vec2 sGrad;
-      float sH = seaH(wpos, uTime, sGrad);
-      // Flatten into the shallows: at full height the swell lifted the sheet
-      // above the sand and flooded the beach, and dropped it below the bed on
-      // the trough so you saw straight through the water into the ground.
-      float deep = 1.0 - smoothstep(-104.0, -58.0, wpos.y);
-      float amp = deep * uSwell;
-      transformed.z += sH * amp;
-      sGrad *= amp;`)
+      varying vec2 vWaterXZ;
+      varying float vWaterDepth, vWaveY;
+      ${surfaceGLSL}`)
     .replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>
-      {
-        vec2 g2;
-        vec2 wp2 = (modelMatrix * vec4(position, 1.0)).xz;
-        seaH(wp2, uTime, g2);
-        float dp = 1.0 - smoothstep(-104.0, -58.0, wp2.y);
-        g2 *= dp * uSwell;
-        objectNormal = normalize(vec3(-g2.x, g2.y, 1.0));
-      }`);
+      vWaterXZ = (modelMatrix * vec4(position, 1.0)).xz;
+      vWaterDepth = beachDepth(vWaterXZ);
+      vec2 waveGradient;
+      beachSwell(vWaterXZ, uTime, vWaveY, waveGradient);
+      objectNormal = normalize(vec3(-waveGradient.x, waveGradient.y, 1.0));`)
+    .replace('#include <begin_vertex>', `#include <begin_vertex>
+      transformed.z += vWaveY;`);
   sh.fragmentShader = sh.fragmentShader
     .replace('#include <common>', `#include <common>
-      varying float vWz;
-      uniform vec3 uShallow;`)
+      uniform float uTime;
+      uniform vec3 uShallow, uWaterSky;
+      varying vec2 vWaterXZ;
+      varying float vWaterDepth, vWaveY;`)
     .replace('vec4 diffuseColor = vec4( diffuse, opacity );', `
-      vec4 diffuseColor = vec4( diffuse, opacity );
-      // Shallows read pale TURQUOISE, not transparent. Fading the alpha out
-      // instead simply revealed the sand of the sea bed, and since that bed is
-      // the same bright sand as the beach the whole bay turned into more
-      // beach. Shallow water is pale because of what it scatters back.
-      float dep = clamp((-46.0 - vWz) / 34.0, 0.0, 1.0);
-      diffuseColor.rgb = mix(uShallow, diffuseColor.rgb, dep);
-      diffuseColor.a *= mix(0.66, 1.0, dep);`);
+      float absorption = 1.0 - exp(-vWaterDepth * .25);
+      vec3 coastalColor = mix(uShallow, diffuse, absorption);
+      float depthDetail = sin(vWaterXZ.x * .31 + vWaterXZ.y * .43 + uTime * .68) *
+        sin(vWaterXZ.x * .53 - vWaterXZ.y * .75 - uTime * .49);
+      coastalColor *= 1.0 + depthDetail * .06 * (1.0 - smoothstep(.3, 3.0, vWaterDepth));
+      vec4 diffuseColor = vec4(coastalColor, mix(.42, mix(.965, .995, opacity),
+        1.0 - exp(-vWaterDepth * .68)));`)
+    .replace('#include <normal_fragment_maps>', `
+      vec2 rippleUV = vec2(vWaterXZ.x, -vWaterXZ.y);
+      vec3 windChop = texture2D(normalMap, rippleUV * vec2(.18, .27) + vec2(.047, -.086) * uTime).xyz * 2.0 - 1.0;
+      vec3 crossRipples = texture2D(normalMap, vec2(rippleUV.y, -rippleUV.x) * .46 +
+        vec2(-.085, .047) * uTime).xyz * 2.0 - 1.0;
+      vec2 textureSlope = (windChop.xy + .5 * vec2(-crossRipples.y, crossRipples.x)) * normalScale;
+      float farFade = 1.0 - smoothstep(110.0, 330.0, length(vViewPosition));
+      normal = normalize(tbn * vec3(textureSlope * farFade, 1.0));`)
+    .replace('#include <opaque_fragment>', `
+      float grazing = pow(1.0 - clamp(dot(normalize(vViewPosition), normal), 0.0, 1.0), 4.0);
+      float crest = smoothstep(.26, .56, vWaveY + .057 * windChop.x) *
+        smoothstep(1.15, 2.5, vWaterDepth) * (1.0 - smoothstep(4.0, 9.0, vWaterDepth));
+      outgoingLight = mix(outgoingLight, uWaterSky, grazing * .29);
+      outgoingLight += crest * vec3(.16, .21, .22);
+      diffuseColor.a = mix(diffuseColor.a, .994, grazing * .49);
+      #include <opaque_fragment>`);
 };
-// 200 x 140 segments: the swell's shortest component is a 26 m wave, and at
-// one segment per 9 m that still resolves. One segment, as it was, cannot
-// displace at all.
-const sea = new THREE.Mesh(new THREE.PlaneGeometry(1800, 1200, 200, 140), seaMat);
+const sea = new THREE.Mesh(beachSeaGeometry(), seaMat);
 sea.rotation.x = -Math.PI / 2;
-// Reaches well inland of the waterline so the shore edge is where the sand
-// rises through it, not where the mesh happens to stop — and far enough to
-// still cover the bay where shoreAt bows the water furthest up the beach.
-sea.position.set(0, SEA_Y, SHORE_Z + 26 - 600);
-sea.receiveShadow = false;
+sea.position.y = SEA_Y;
 scene.add(sea);
 
 // The wash. Everything about where it is comes from uEdge; the texture only
@@ -3970,6 +4091,7 @@ const foamUniforms = {
   uEdge: { value: 0 },
   uMap: { value: foamTex },
   uColor: { value: new THREE.Color(0xf2fbff) },
+  uWaveScale: seaUniforms.uSwell,
   uOpacity: { value: 0.5 },
 };
 const foamMat = new THREE.ShaderMaterial({
@@ -3980,46 +4102,56 @@ const foamMat = new THREE.ShaderMaterial({
   vertexShader: `
     attribute float aD;
     attribute float aX;
+    uniform float uTime;
+    ${surfaceGLSL}
     varying float vD;
     varying float vX;
-    varying vec2 vUv;
     void main() {
-      vD = aD; vX = aX; vUv = uv;
-      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      vD = aD; vX = aX;
+      vec3 surface = position;
+      vec2 gradient;
+      float waterY;
+      beachSwell((modelMatrix * vec4(position, 1.0)).xz, uTime, waterY, gradient);
+      surface.z = max(surface.z, waterY + .036);
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(surface, 1.0);
     }`,
   fragmentShader: `
     uniform float uTime, uEdge, uOpacity;
     uniform sampler2D uMap;
     uniform vec3 uColor;
+    ${breakerGLSL}
     varying float vD;
     varying float vX;
-    varying vec2 vUv;
     void main() {
       // A run-up does not arrive along three hundred metres of bay at once.
       float edge = uEdge + sin(vX * 0.037) * 1.7 + sin(vX * 0.0136 + 2.1) * 2.5;
-      float d = vD;
-      float lead  = 1.0 - smoothstep(0.0, 1.8, abs(d - edge));      // the edge itself
-      float sheet = (1.0 - smoothstep(edge - 0.3, edge + 0.6, d))
-                  * smoothstep(-11.0, -1.5, d) * 0.16;              // draining behind it
-      // Where the small waves are breaking. Two lines a few metres apart, as
-      // a calm shore break usually is, and they travel in as the swell does.
-      float bl1 = -14.0 + sin(uTime * 0.52 + vX * 0.045) * 2.8;
-      float bl2 = -25.0 + sin(uTime * 0.38 + vX * 0.031 + 1.4) * 3.4;
-      float brk = (1.0 - smoothstep(0.0, 2.4, abs(d - bl1))) * 0.42
-                + (1.0 - smoothstep(0.0, 2.8, abs(d - bl2))) * 0.24;
-      float a = clamp(lead * 1.0 + sheet + brk, 0.0, 1.0);
-      float n = texture2D(uMap, vUv * vec2(60.0, 2.5)
-                + vec2(uTime * 0.013, uTime * 0.05)).r;
-      a *= 0.55 + 0.45 * n;
-      if (a < 0.01) discard;
+      vec2 foamUV = vec2(vX * .132, vD * .156);
+      float lace = texture2D(uMap, foamUV + vec2(uTime * .011, -uTime * .038)).r;
+      float grain = texture2D(uMap, foamUV * 3.4 + vec2(-uTime * .031, uTime * .061)).r;
+      float d = vD + (lace - .45) * .19;
+      float lead = (1.0 - smoothstep(.08, .68, abs(d - edge)))
+        * smoothstep(.22, .62, lace);
+      // Two successive crests travel inland, thinning before the swash.
+      float drift = beachBreakerDrift(vX, uTime);
+      float phase1 = fract(drift);
+      float phase2 = fract(drift + .5);
+      float crest1 = beachBreakerCenter(phase1);
+      float crest2 = beachBreakerCenter(phase2);
+      float b1 = smoothstep(-2.2, -.15, d - crest1) * (1.0 - smoothstep(.08, .74, d - crest1));
+      float b2 = smoothstep(-2.2, -.15, d - crest2) * (1.0 - smoothstep(.08, .74, d - crest2));
+      float breakers = (b1 * sin(phase1 * 3.14159) + b2 * sin(phase2 * 3.14159)) * .65;
+      float detail = smoothstep(.21, .73, lace * .68 + grain * .32);
+      float a = (lead * .90 + breakers) * detail;
+      if (a < .01) discard;
       gl_FragColor = vec4(uColor, a * uOpacity);
     }`,
 });
-const foam = conformedStrip(
-  foamMat, -BEACH_HALF_W, BEACH_HALF_W, -78, -14, 0.09, 220, 70, null, true,
+const foam = makeFoamStrip(
+  foamMat, -BEACH_HALF_W, BEACH_HALF_W, -85, -14, 0.031, 220, 91,
 );
 foam.renderOrder = 2;
 scene.add(foam);
+const wadeEffects = createBeachWadeEffects(scene, waterSurfaceAt, renderer);
 
 // ---------------------------------------------------------------------------
 // Collision world, ground probe, controller.
@@ -4090,7 +4222,7 @@ const bw = buildCityBoxes(world);
 // hundreds of color-variant beach/car/boat parts into a handful of draw calls.
 const _flatStdBucketCache = new Map();
 const _dynamicBeachMats = new Set([
-  M.lampGlass, M.shopWarm, M.wetSand, M.glassPane, M.yachtGlass,
+  M.lampGlass, M.shopWarm, M.glassPane, M.yachtGlass,
   M.navRed, M.navGreen, M.navWhite, ...ferrisBulbMats,
 ]);
 function bakeFlatStandardColors(root, excludePredicate = null) {
@@ -4191,7 +4323,7 @@ function bakeFlatStandardColors(root, excludePredicate = null) {
   const toRemove = [];
 
   for (const child of world.children) {
-    if (!child.isInstancedMesh) continue;
+    if (!child.isInstancedMesh || child.geometry.userData.animatedFabric) continue;
     toRemove.push(child);
     if (child.material === M.collider || child.material?.visible === false) continue;
     child.geometry.computeBoundingBox();
@@ -4292,7 +4424,12 @@ const spawnPoint = arrivedFromTravel
   : new THREE.Vector3(0, PROM_Y + 1.4, 34);
 ctrl.rescueTo(spawnPoint);
 
-const rig = new CameraRig(camera, bw);
+const nearParasol = pos =>
+  parasolPitches.some(([x, z]) => Math.hypot(pos.x - x, pos.z - z) < CANOPY_R + 1);
+const rig = new CameraRig(camera, bw, nearParasol, ({ mode, pos, furnitureCamera }, underParasol) => {
+  if (mode === 'lie') return furnitureCamera?.minY;
+  return mode === 'ground' && underParasol ? terrainHeight(pos.x, pos.z) + 0.4 : null;
+});
 const input = new Input(renderer.domElement);
 function requestGamePointerLock() {
   try {
@@ -4323,9 +4460,9 @@ const TIME_STATES = {
     fog: { color: 0xc8dcea, near: 190, far: 900 },
     exposure: 0.98,
     env: 0.5,
-    sea: { color: 0x2d7fa8, roughness: 0.16, opacity: 0.86 },
+    sea: { color: 0x16769d, roughness: 0.23, opacity: 0.86 },
     wetSand: 0x9c8a6a,
-    shallow: 0x74d2d4,
+    shallow: 0x78c9c3,
     foam: 0.72,
     lamp: 0,
   },
@@ -4408,7 +4545,7 @@ function setBeachTime(name) {
   seaMat.color.setHex(s.sea.color);
   seaMat.roughness = s.sea.roughness;
   seaMat.opacity = s.sea.opacity;
-  M.wetSand.color.setHex(s.wetSand);
+  wetUniforms.uWetTint.value.setHex(s.wetSand);
   seaUniforms.uShallow.value.setHex(s.shallow);
   foamUniforms.uOpacity.value = s.foam;
   // Luminous glass follows the same time of day as the nearby light pool.
@@ -4465,8 +4602,14 @@ player.addWardrobePart('hairCrown', harmoniseHair(player, {
 // ===========================================================================
 const beachPeople = [];      // { group, mixer, pose, kind, ... } — ticked below
 const nightPeople = [];      // shown only after dark
-const dayPeople = [];        // hidden after dark (the swimmers)
+const dayPeople = [];        // hidden after dark (the waders)
 let cruiseSeller = null;     // the one NPC the player can talk to
+
+// Each side of the wheel has its own patrol. Choose both ends at spawn so
+// the route can reverse in place instead of jumping to the next stretch.
+function promenadePatrol(x, limit) {
+  return x <= FERRIS_WEST ? { x0: -limit, x1: FERRIS_WEST } : { x0: FERRIS_EAST, x1: limit };
+}
 
 // The Ready Player Me guests ship BAREFOOT: one mesh, one 1024 atlas, no shoe
 // geometry and nothing in the texture to tint. Measured, their foot is 0.127 of
@@ -4602,6 +4745,62 @@ function standSolesOn(p, targetY) {
   if (!isFinite(m)) return;
   p.body.position.y += targetY - (m - p.ankleH);
 }
+
+// Each wader follows a short, curved circuit parallel to the shore. The
+// cross-shore offset stays in the shallows even as the shore line bends.
+function placeWader(p, angle) {
+  const x = p.centerX + p.alongRadius * Math.cos(angle);
+  const z = shoreAt(x) - p.shoreOffset + p.acrossRadius * Math.sin(angle);
+  p.group.position.set(x, terrainHeight(x, z), z);
+}
+
+function advanceWader(p, dt) {
+  const pos = p.group.position;
+  const x = pos.x, z = pos.z;
+  const depth = SEA_Y - pos.y;
+  const pace = p.pace * (1 - 0.26 * THREE.MathUtils.smoothstep(depth, .20, .80));
+  // The ellipse is much wider than it is deep. Scale the angular speed
+  // by the tangent length so the wader doesn't burst forward at each end.
+  const dx = -p.alongRadius * Math.sin(p.angle);
+  const shoreSlope = (shoreAt(x + .25) - shoreAt(x - .25)) * 2;
+  const dz = p.acrossRadius * Math.cos(p.angle) + shoreSlope * dx;
+  p.angle += p.direction * pace * dt / Math.hypot(dx, dz);
+  placeWader(p, p.angle);
+  const heading = Math.atan2(pos.x - x, pos.z - z);
+  const turn = heading - p.group.rotation.y;
+  p.group.rotation.y += Math.atan2(Math.sin(turn), Math.cos(turn)) * (1 - Math.exp(-7 * dt));
+  p.walkPhase = (p.walkPhase + Math.hypot(pos.x - x, pos.z - z) / p.cycleLength) % 1;
+}
+
+function addWaderFootEffects(p, time, near) {
+  const continuous = time - p.lastFootSample < .22;
+  p.lastFootSample = near ? time : -Infinity;
+  if (!near) return;
+  p.group.updateMatrixWorld(true);
+  for (const contact of p.contacts) {
+    let clearance = Infinity, x = 0, z = 0, bed = 0;
+    for (const bone of contact.bones) {
+      bone.getWorldPosition(_footV);
+      const bottom = terrainHeight(_footV.x, _footV.z);
+      const gap = _footV.y - p.ankleH - bottom;
+      if (gap < clearance) {
+        clearance = gap;
+        x = _footV.x;
+        z = _footV.z;
+        bed = bottom;
+      }
+    }
+    if (!continuous || clearance > .090) contact.grounded = false;
+    if (clearance >= .043 || contact.grounded) continue;
+    contact.grounded = true;
+    const depth = waterSurfaceAt(x, z, time) - bed;
+    if (continuous && depth > .085 && time - contact.lastStep > .31) {
+      contact.lastStep = time;
+      wadeEffects.step(x, z, time, depth);
+    }
+  }
+}
+
 // Mixamo hip-flex throws the feet FORWARD (character +Z = board WIDTH). A
 // Y-only plant left them hovering beside the deck. Each frame: reset the
 // body, pose, then slide it so the foot cluster sits on the board.
@@ -4760,7 +4959,10 @@ try {
       v.group.position.set(wx, PROM_Y, z);
       v.group.rotation.y = dir > 0 ? Math.PI / 2 : -Math.PI / 2;
       scene.add(v.group);
-      beachPeople.push({ ...v, kind: 'walk', dir, z, speed: v.speed * (0.85 + rnd() * 0.4) });
+      beachPeople.push({
+        ...v, kind: 'walk', dir, z, ...promenadePatrol(wx, 108),
+        speed: v.speed * (0.85 + rnd() * 0.4),
+      });
     }
 
     // --- Shopkeepers and browsers. Keepers IDLE in the arch (the clip is
@@ -4881,30 +5083,37 @@ try {
       }
     }
 
-    // --- In the water. Waders stand chest-deep; nobody swims after dark. ----
-    for (let i = 0; i < 12; i++) {
-      const wx = -110 + rnd() * 220;
-      if (!clearOfPier(wx)) continue;
-      const wz = shoreAt(wx) - (6 + rnd() * 16);
-      const bed = terrainHeight(wx, wz);
-      const p = poseHolder(G(i), customRig, (holder, body) => {
-        holder.position.set(wx, bed, wz);
-        holder.rotation.y = Math.PI + (rnd() - 0.5) * 1.6;
-        body.position.y = 0;
-      });
-      if (!p) continue;
-      // Mixamo: flex X brings the arm forward/up out of the water. Negative
-      // flex on this rig buried the arms in the torso.
-      p.pose.state.arm = [0.55 + rnd() * 0.25, 0.5 + rnd() * 0.25];
-      p.pose.state.armOut = [0.4, 0.38];
-      p.pose.state.forearm = [0.55, 0.6];
-      p.pose.state.lean = 0.12;
-      p.pose.state.hip = [0.15, 0.2];
-      p.pose.state.knee = [-0.25, -0.3];
-      p.pose();
-      p.kind = 'wade';
-      p.bed = bed;
-      p.d = wz - shoreAt(wx);
+    // Leave room between the circuits and keep them away from the pier.
+    const wadeCenters = [-113, -99, -61, -46, -26, -8, 12, 31, 51, 72, 92, 111];
+    for (const [i, centerX] of wadeCenters.entries()) {
+      const v = guestVisitor(G(i), { barefoot: true });
+      const group = new THREE.Group();
+      group.add(v.group);
+      scene.add(group);
+      const alongRadius = 4.1 + rnd() * 1.7;
+      const acrossRadius = 1.2 + rnd() * .65;
+      const minShore = Math.min(shoreAt(centerX), shoreAt(centerX - alongRadius), shoreAt(centerX + alongRadius));
+      const shoreOffset = Math.min(7.5 + (i % 4) * 3.1 + rnd() * 1.1, minShore - WADE_Z - acrossRadius - 1.2);
+      const clipDuration = v.walkAction.getClip().duration;
+      const p = {
+        kind: 'wade', group, body: v.group, mixer: v.mixer, walkAction: v.walkAction, clipDuration,
+        centerX, alongRadius, acrossRadius, shoreOffset, angle: rnd() * 2 * Math.PI,
+        direction: i % 2 ? -1 : 1, pace: .66 + rnd() * .25,
+        cycleLength: THREE.MathUtils.clamp(v.speed * clipDuration / v.walkAction.timeScale, .85, 2.0),
+        walkPhase: v.walkAction.time / clipDuration,
+      };
+      placeWader(p, p.angle);
+      const { x, z } = group.position;
+      placeWader(p, p.angle + .01 * p.direction);
+      group.rotation.y = Math.atan2(group.position.x - x, group.position.z - z);
+      placeWader(p, p.angle);
+      measureAnkle(p);
+      p.contacts = [/^Left|_l$/i, /^Right|_r$/i].map(side => ({
+        bones: p.feet.filter(bone => side.test(bone.name)), grounded: false, lastStep: -Infinity,
+      }));
+      p.lastFootSample = -Infinity;
+      p.mixer.update(0);
+      standSolesOn(p, group.position.y);
       beachPeople.push(p);
       dayPeople.push(p.group);
     }
@@ -5065,7 +5274,8 @@ try {
       holder.add(boardGroup);
       beachPeople.push({
         group: holder, body: v.group, mixer: v.mixer, pose,
-        kind: 'skate', dir, faceYaw, speed: 3.6 + rnd() * 2.0,
+        kind: 'skate', dir, z: SKATE_Z, ...promenadePatrol(sx, 103),
+        faceYaw, initialDir: dir, speed: 3.6 + rnd() * 2.0,
         goofy, crouch: 0.5 + rnd() * 0.22, phase: rnd() * 6.28,
         feet: rec.feet, ankleH: rec.ankleH, deckTop: 0.075,
       });
@@ -5202,37 +5412,89 @@ try {
   console.warn('[beach] crowd unavailable', e);
 }
 
-// Pre-collect skinned meshes and tiny bone accessories per actor so visibility
-// and shadow casting can be gated cheaply per frame.
+// Render the whole character while they are readable. Blend into the distant
+// scene with a coverage fade, retaining depth writes for self-occlusion.
+const CROWD_FADE_START = 74, CROWD_FADE_END = 104;
+const crowdMaterials = new WeakSet();
+function setupCrowdFade(mesh) {
+  if (!mesh.isMesh) return;
+  for (const mat of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+    if (!mat?.isMeshStandardMaterial || crowdMaterials.has(mat)) continue;
+    crowdMaterials.add(mat);
+    const compile = mat.onBeforeCompile;
+    mat.onBeforeCompile = function (shader, renderer) {
+      compile.call(this, shader, renderer);
+      shader.fragmentShader = shader.fragmentShader.replace('#include <alphatest_fragment>', `
+        #include <alphatest_fragment>
+        float beachDistance = length(vViewPosition);
+        if (beachDistance > ${CROWD_FADE_START}.0) {
+          float coverage = 1.0 - smoothstep(${CROWD_FADE_START}.0, ${CROWD_FADE_END}.0, beachDistance);
+          float threshold = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+          if (threshold >= coverage) discard;
+        }
+      `);
+    };
+  }
+}
+
 const _nightPeopleSet = new Set(nightPeople);
 const _dayPeopleSet = new Set(dayPeople);
-const _gondolaSet = new Set();
-for (const car of ferris.gondolas) _gondolaSet.add(car.cabin);
 for (const p of beachPeople) {
-  if (!p.group) continue;
-  const sk = [];
-  const acc = [];
+  if (!p.group || p.kind === 'fire') continue;
+  p._skinned = [];
   p.group.traverse(o => {
-    if (o.isSkinnedMesh) sk.push(o);
-    else if (o.isMesh) {
-      let cur = o.parent;
-      while (cur && cur !== p.group) {
-        if (cur.isBone) { acc.push(o); break; }
-        cur = cur.parent;
-      }
-    }
+    if (o.isSkinnedMesh) p._skinned.push(o);
+    setupCrowdFade(o);
   });
-  p._skinned = sk;
-  p._accessories = acc;
-  p._onFerris = _gondolaSet.has(p.group.parent);
 }
 const _crowdWorldPos = new THREE.Vector3();
 const _peopleFrustum = new THREE.Frustum();
 const _peopleViewProj = new THREE.Matrix4();
 const _peopleSphere = new THREE.Sphere(new THREE.Vector3(), 2.2);
 
-// Everything the crowd does per frame. Walkers are the only ones that travel;
-// the rest hold a pose and are given just enough motion not to read as statues.
+function advancePromenade(p, dt) {
+  const pos = p.group.position;
+  const skating = p.kind === 'skate';
+  let laneZ = p.z + p.dir * (skating ? .32 : .26);
+  if (p.kind === 'walk') {
+    for (const [vx, vz] of VENDOR_STALLS) {
+      const gap = Math.abs(pos.x - vx);
+      const dz = laneZ - vz;
+      if (gap < 3.6 && Math.abs(dz) < 1.85)
+        laneZ += (Math.sign(dz || 1) * 1.85 - dz) * THREE.MathUtils.smoothstep(3.6 - gap, 0, 1.3);
+    }
+  }
+  let pace = p.speed;
+  // Give an approaching player the same space as a pedestrian would on the
+  // boardwalk. Keep the chosen side until they've passed.
+  const along = (ctrl.pos.x - pos.x) * p.dir;
+  const lateral = ctrl.pos.z - laneZ;
+  if (p.kind === 'walk' && Math.abs(ctrl.pos.y - pos.y) < 1.7 &&
+      along > -.85 && along < 3.5 && Math.abs(lateral) < .80) {
+    const seawardWalk = p.z < 32;
+    p.avoidSide ||= seawardWalk || Math.abs(lateral) <= .15 ? 1 : -Math.sign(lateral);
+    laneZ += p.avoidSide * .88;
+    if (seawardWalk) laneZ = Math.min(laneZ, 32.6);
+    if (Math.abs(ctrl.pos.z - pos.z) < .65)
+      pace = Math.min(pace, Math.max(0, along - .55) * 2.2);
+  } else {
+    p.avoidSide = 0;
+  }
+
+  const end = p.dir > 0 ? p.x1 : p.x0;
+  const remaining = Math.max(0, (end - pos.x) * p.dir);
+  const travel = Math.min(remaining, pace * dt);
+  const previousZ = pos.z;
+  pos.x += p.dir * travel;
+  pos.z = THREE.MathUtils.damp(pos.z, laneZ, 5, dt);
+  if (travel === remaining) p.dir *= -1;
+  const desiredYaw = skating ? p.faceYaw + (p.dir === p.initialDir ? 0 : Math.PI) :
+    Math.atan2(p.dir * Math.max(travel, dt * .30), pos.z - previousZ);
+  const turn = desiredYaw - p.group.rotation.y;
+  p.group.rotation.y += Math.atan2(Math.sin(turn), Math.cos(turn)) * (1 - Math.exp(-7 * dt));
+  p.walkRate = pace / p.speed;
+}
+
 function tickPeople(dt, t) {
   camera.updateMatrixWorld();
   _peopleViewProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
@@ -5259,49 +5521,19 @@ function tickPeople(dt, t) {
       }
     }
 
-    // Advance patrol positions even when off-frustum so walkers never freeze behind the camera.
-    if (p.kind === 'walk') {
-      p.group.position.x += p.speed * p.dir * dt;
-      if (p.group.position.x > FERRIS_WEST && p.group.position.x < FERRIS_EAST)
-        p.group.position.x = p.dir > 0 ? FERRIS_EAST : FERRIS_WEST;
-      if (p.group.position.x > 108) p.group.position.x = -108;
-      if (p.group.position.x < -108) p.group.position.x = 108;
-      let curZ = p.z;
-      for (const [vx, vz] of VENDOR_STALLS) {
-        const dx = p.group.position.x - vx;
-        const dz = curZ - vz;
-        if (Math.abs(dx) < 2.5 && Math.abs(dz) < 1.7) {
-          curZ = vz + (dz >= 0 ? 1.75 : -1.75);
-        }
-      }
-      p.group.position.z = curZ;
-    } else if (p.kind === 'skate') {
-      p.group.position.x += p.speed * p.dir * dt;
-      p.group.position.z = SKATE_Z;
-      if (p.group.position.x > FERRIS_WEST && p.group.position.x < FERRIS_EAST)
-        p.group.position.x = p.dir > 0 ? FERRIS_EAST : FERRIS_WEST;
-      if (p.group.position.x > 100) p.group.position.x = -100;
-      if (p.group.position.x < -100) p.group.position.x = 100;
-    } else if (p.kind === 'shopWalk') {
-      p.group.position.x += p.speed * p.dir * dt;
-      if (p.group.position.x > p.x1) {
-        p.dir = -1;
-        p.group.rotation.y = -Math.PI / 2;
-        p.group.position.x = p.x1;
-      } else if (p.group.position.x < p.x0) {
-        p.dir = 1;
-        p.group.rotation.y = Math.PI / 2;
-        p.group.position.x = p.x0;
-      }
-    }
+    // Positions advance even when the actor is behind the camera.
+    if (p.kind === 'walk' || p.kind === 'skate' || p.kind === 'shopWalk') advancePromenade(p, dt);
+    else if (p.kind === 'wade' && dt > 0) advanceWader(p, dt);
 
+    let poseDt = dt, nearWaterEffects = false;
     if (p.group) {
       const wp = p.group.parent === scene ? p.group.position : p.group.getWorldPosition(_crowdWorldPos);
       const dx = wp.x - camX, dy = wp.y - camY, dz = wp.z - camZ;
       const distSq = dx * dx + dy * dy + dz * dz;
-      const maxDist = (p.kind === 'cruiseSeller' || p._onFerris) ? 50 : 24;
+      nearWaterEffects = distSq < 36 ** 2;
       _peopleSphere.center.set(wp.x, wp.y + (p.kind === 'rally' ? 0 : 0.9), wp.z);
-      const visibleNow = distSq < maxDist * maxDist && _peopleFrustum.intersectsSphere(_peopleSphere);
+      const visibleNow = distSq < (CROWD_FADE_END + _peopleSphere.radius) ** 2 &&
+        _peopleFrustum.intersectsSphere(_peopleSphere);
       if (p.group.visible !== visibleNow) p.group.visible = visibleNow;
       if (!visibleNow) continue;
 
@@ -5312,18 +5544,17 @@ function tickPeople(dt, t) {
           for (const sm of p._skinned) sm.castShadow = nearShadow;
         }
       }
-      if (p._accessories?.length) {
-        const showAcc = distSq < 16 * 16;
-        if (p._lastAcc !== showAcc) {
-          p._lastAcc = showAcc;
-          for (const acc of p._accessories) acc.visible = showAcc;
-        }
+      if (p.kind !== 'rally') {
+        p.poseDt = (p.poseDt || 0) + dt;
+        if (distSq > 32 ** 2 && p.poseDt < 1 / 12) continue;
+        poseDt = p.poseDt;
+        p.poseDt = 0;
       }
     }
 
     switch (p.kind) {
       case 'walk': {
-        p.mixer.update(dt);
+        p.mixer.update(poseDt * p.walkRate);
         break;
       }
       case 'skate': {
@@ -5373,15 +5604,10 @@ function tickPeople(dt, t) {
         break;
       }
       case 'wade': {
+        p.walkAction.time = p.walkPhase * p.clipDuration;
         p.mixer.update(0);
-        const w = Math.sin(t * 1.05 + p.phase);
-        p.pose.state.arm[0] = 0.6 + w * 0.14;
-        p.pose.state.arm[1] = 0.55 - w * 0.12;
-        p.pose.state.armOut[0] = 0.4 + w * 0.06;
-        p.pose.state.armOut[1] = 0.38 - w * 0.05;
-        p.pose();
-        p.group.position.y = p.bed + Math.sin(t * 0.9 + p.phase) * 0.07;
-        p.group.rotation.z = Math.sin(t * 0.7 + p.phase) * 0.04;
+        standSolesOn(p, p.group.position.y);
+        addWaderFootEffects(p, t, nearWaterEffects);
         break;
       }
       case 'player': {
@@ -5466,7 +5692,7 @@ function tickPeople(dt, t) {
         break;
       }
       case 'tend': {
-        p.mixer.update(dt);
+        p.mixer.update(poseDt);
         p.group.rotation.y = p.baseYaw + Math.sin(t * 0.38 + p.phase) * 0.22;
         break;
       }
@@ -5474,7 +5700,7 @@ function tickPeople(dt, t) {
       // to them and holds it. Eased rather than snapped: a head that whips
       // round the moment you cross a line reads as a trigger, not a greeting.
       case 'cruiseSeller': {
-        p.mixer.update(dt);
+        p.mixer.update(poseDt);
         const want = atCruiseDesk()
           ? Math.atan2(ctrl.pos.x - p.group.position.x, ctrl.pos.z - p.group.position.z)
           : p.baseYaw + Math.sin(t * 0.38 + p.phase) * 0.22;
@@ -5485,12 +5711,12 @@ function tickPeople(dt, t) {
         break;
       }
       case 'shopWalk': {
-        p.mixer.update(dt * (p.gait || 0.5));
+        p.mixer.update(poseDt * p.gait);
         break;
       }
       case 'sit':
       case 'play': {
-        p.mixer.update(dt);
+        p.mixer.update(poseDt);
         if (p.kind === 'play') {
           p.pose.state.forearm = 1.5 + Math.sin(t * 3.1 + p.phase) * 0.28;
         } else {
@@ -5511,7 +5737,7 @@ function tickPeople(dt, t) {
   }
 }
 
-// Swimmers go in only by day; the fires and their circles only after dark.
+// Waders go in only by day; the fires and their circles only after dark.
 function setPeopleForTime(night) {
   for (const g of nightPeople) g.visible = night;
   for (const g of dayPeople) g.visible = !night;
@@ -5655,16 +5881,21 @@ function enterLie() {
     ...spot,
     source: spot,
     returnPosition: ctrl.pos.clone(),
+    returnYaw: input.yaw,
+    returnPitch: input.pitch,
     readyToExit: false,
   };
   ctrl.pos.set(spot.x, spot.y, spot.z);
   ctrl.prevY = spot.y;
   ctrl.vel.set(0, 0, 0);
   ctrl.mode = 'lie';
+  ctrl.furnitureCamera = spot.camera;
   ctrl.webOn = false;
   lieActionRequested = false;
+  rig.resetFraming(spot.camera.distance);
   if (Number.isFinite(spot.yaw)) {
-    input.yaw = spot.yaw + Math.PI;
+    input.yaw = spot.yaw + Math.PI + Math.PI / 3;
+    input.pitch = -0.32;
     if (player) player.yaw = spot.yaw;
   }
 }
@@ -5676,6 +5907,10 @@ function leaveLie() {
   ctrl.prevY = ctrl.pos.y;
   ctrl.vel.set(0, 0, 0);
   ctrl.mode = 'ground';
+  ctrl.furnitureCamera = null;
+  input.yaw = interaction.returnYaw;
+  input.pitch = interaction.returnPitch;
+  rig.resetFraming();
   releasedSpot = interaction.source;
   activeFurnitureInteraction = null;
   furnitureCooldown = 0.65;
@@ -5691,6 +5926,8 @@ function updateLieInteraction(dt) {
   setActionPrompt(null);
   if (input.pressed('KeyR')) {
     activeFurnitureInteraction = null;
+    ctrl.furnitureCamera = null;
+    rig.resetFraming();
     furnitureCooldown = 0.65;
     ctrl.rescueTo(spawnPoint);
     return true;
@@ -5944,6 +6181,7 @@ function animate() {
   updateBeachLights();
   const dt = Math.min(0.033, clock.getDelta());
   const t = clock.elapsedTime;
+  beachParasols.update(t);
   tickFerris(dt, t);
   for (const ring of shopSpinners) ring.rotation.y += 0.55 * dt;
   // Follow the car even while the overlay is up, or a pause would leave the
@@ -5963,13 +6201,6 @@ function animate() {
       }
     }
   }
-  // Two normal-map layers drifting at different rates: one swell rolling in,
-  // one chop crossing it. One layer alone reads as a moving photograph.
-  // Fine detail on the water still comes from the scrolling normal map; the
-  // swell itself is geometry now.
-  waterN.offset.x = t * 0.006;
-  waterN.offset.y = -t * 0.022;
-  seaMat.opacity = TIME_STATES[beachTime].sea.opacity + Math.sin(t * 0.9) * 0.02;
   seaUniforms.uTime.value = t;
   updateFloatingBoats(t);
   updateSwash(t, dt);
@@ -5977,10 +6208,12 @@ function animate() {
   foamUniforms.uEdge.value = SWASH.edge;
   wetUniforms.uHigh.value = SWASH.high;
 
-  // Keep the sky centred on the camera so its horizon never slides past us.
+  rig.update(dt, input, ctrl);
+  // Use the camera for this frame for both sky placement and crowd culling.
   skyDome.position.copy(camera.position);
 
   tickPeople(dt, t);
+  wadeEffects.update(t, beachTime !== 'night');
   if (beachLieFlag) {
     const flutter = Math.sin(t * 3.4) * 0.14;
     for (const part of [beachLieFlag.top, beachLieFlag.pin]) {
@@ -5990,7 +6223,6 @@ function animate() {
     }
   }
   updateAvatar(dt);
-  rig.update(dt, input, ctrl);
   csm.update();
   updateHud();
   postProcessing.render(dt);

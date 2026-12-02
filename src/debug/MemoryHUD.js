@@ -575,6 +575,7 @@ export class MemoryHUD {
       }
     }
 
+    if (this.populationLine) lines.splice(3, 0, this.populationLine());
     this._el.textContent = lines.join('\n');
   }
 
@@ -593,6 +594,7 @@ export class MemoryHUD {
     this.scene = null;
     this.postProcessing = null;
     this.csm = null;
+    this.populationLine = null;
     this.registries = null;
   }
 }

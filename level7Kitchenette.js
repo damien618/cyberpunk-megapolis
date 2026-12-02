@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { PLAYER_HEIGHT, PLAYER_RADIUS } from './controller.js?v=5';
+import { buildHingedDoor } from './level7HingedDoor.js';
 
 export function buildKitchenette({ group, createBox, makeCanvas, materials: M, wallX, floor, centerZ,
   bw, collisionMeshes }) {
@@ -35,7 +35,7 @@ export function buildKitchenette({ group, createBox, makeCanvas, materials: M, w
   }
 
   function hingedDoor(leaf, details, label) {
-    const { width: thickness, height, depth: width } = leaf.geometry.parameters;
+    const { depth: width } = leaf.geometry.parameters;
     const hinge = new THREE.Group();
     hinge.position.copy(leaf.position);
     hinge.position.z -= width / 2;
@@ -44,68 +44,11 @@ export function buildKitchenette({ group, createBox, makeCanvas, materials: M, w
       hinge.attach(panel);
       panel.userData.dynamic = true;
     }
-    collisionMeshes.push(leaf);
-
-    const { x, y, z } = hinge.position;
-    const halfThickness = thickness / 2;
-    const halfWidth = width / 2;
-    const openAngle = -Math.PI / 2;
-    // Index the full swing once. The live box and its orientation follow the leaf.
-    const obb = { x, z, w: thickness, d: width, yaw: 0 };
-    const bounds = {
-      x0: x - width - halfThickness, x1: x + halfThickness,
-      z0: z - halfThickness, z1: z + width + halfThickness,
-      y0: y - height / 2, y1: y + height / 2,
-      collide: true, prop: true, camBlock: false, obb,
-    };
-    bw.add(bounds);
-    function setAngle(angle) {
-      hinge.rotation.y = obb.yaw = angle;
-      const sin = Math.sin(angle), cos = Math.cos(angle);
-      obb.x = x + sin * halfWidth;
-      obb.z = z + cos * halfWidth;
-      const extentX = cos * halfThickness - sin * halfWidth;
-      const extentZ = cos * halfWidth - sin * halfThickness;
-      bounds.x0 = obb.x - extentX;
-      bounds.x1 = obb.x + extentX;
-      bounds.z0 = obb.z - extentZ;
-      bounds.z1 = obb.z + extentZ;
-      hinge.updateMatrixWorld(true);
-    }
-    setAngle(0);
-
-    function swingBlocked(position, from, to) {
-      if (position.y >= bounds.y1 || position.y + PLAYER_HEIGHT <= bounds.y0) return false;
-      const dx = position.x - x, dz = position.z - z;
-      const steps = Math.ceil(Math.abs(to - from) / 0.11);
-      for (let step = 1; step <= steps; step++) {
-        const angle = THREE.MathUtils.lerp(from, to, step / steps);
-        const sin = Math.sin(angle), cos = Math.cos(angle);
-        const localX = cos * dx - sin * dz;
-        const localZ = sin * dx + cos * dz;
-        const gapX = Math.max(0, Math.abs(localX) - halfThickness);
-        const gapZ = Math.max(0, -localZ, localZ - width);
-        if (Math.hypot(gapX, gapZ) < PLAYER_RADIUS + 0.02) return true;
-      }
-      return false;
-    }
-
-    let target = 0;
+    const door = buildHingedDoor({ hinge, leaf, bw, collisionMeshes });
     return {
-      label: () => `${target === 0 ? 'Ouvrir' : 'Fermer'} le ${label}`,
-      toggle(position) {
-        const next = target === 0 ? openAngle : 0;
-        if (swingBlocked(position, hinge.rotation.y, next)) return false;
-        target = next;
-        return true;
-      },
-      update(dt, position) {
-        const angle = hinge.rotation.y;
-        if (angle === target) return;
-        const step = dt * Math.abs(openAngle) / 0.38;
-        const next = angle + THREE.MathUtils.clamp(target - angle, -step, step);
-        if (!swingBlocked(position, angle, next)) setAngle(next);
-      },
+      label: () => `${door.targetOpen() ? 'Fermer' : 'Ouvrir'} le ${label}`,
+      toggle: door.toggle,
+      update: door.update,
     };
   }
 

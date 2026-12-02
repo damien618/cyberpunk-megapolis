@@ -13,9 +13,20 @@ with resort_page() as (page, errors):
         i.yaw=b.yaw;i.keys.add('KeyW');let exited=false;for(let n=0;n<300;n++){step(1);if(c.mode==='ground'&&c.pos.y>b.y-.2){exited=true;break;}}r.poolExit.push(exited);console.log('pool exit',p.id,c.mode,c.pos.y,JSON.stringify(v.layout.toLocal(b,c.pos.x,c.pos.z)));i.keys.clear();}
       c.pos.set(0,-1.1,-60);c.mode='swim';c.vel.set(0,0,0);i.justPressed.add('KeyE');i.keys.add('Space');step(60);r.webDisabled=!c.webOn&&c.mode==='swim';i.keys.clear();
       v.rig.update(.1,i,c);r.cameraAboveWater=v.camera.position.y>c.waterY;
-      v.player.update({dt:1/60,mode:'swim',pos:c.pos,vel:c.vel,webOn:false,anchor:c.anchor,elapsedTime:1});
-      v.player.group.updateMatrixWorld(true);
-      r.headAboveWater=v.player.bones.head.getWorldPosition(new T.Vector3()).y>c.waterY;
+      const poseAtSpeed=speed=>{
+        const vel=new T.Vector3(0,0,speed);
+        for(let n=0;n<100;n++)v.player.update({
+          dt:1/60,mode:'swim',pos:c.pos,vel,webOn:false,anchor:c.anchor,waterSurface:c.waterY,
+        });
+        v.player.group.updateMatrixWorld(true);
+        const height=name=>v.player.bones[name].getWorldPosition(new T.Vector3()).y-c.waterY;
+        return {pitch:v.player.poseRoot.rotation.x,head:height('head'),hip:height('pelvis'),
+          feet:Math.max(height('foot_l'),height('foot_r'))};
+      };
+      const tread=poseAtSpeed(0), stroke=poseAtSpeed(2.2);
+      r.headAboveWater=tread.head>.08&&stroke.head>.06;
+      r.treadsUpright=tread.pitch<.2&&tread.hip<-.35&&tread.feet<-.6;
+      r.swimsAtTheSurface=stroke.pitch>.85&&stroke.pitch<1.35&&stroke.hip<-.06&&stroke.feet<-.20;
       // Swim into a real support pile beneath a bungalow, with its deck above us.
       const b=v.layout.BUNGALOWS[0],px=b.w/2-.2,pz=-b.d/2+.2;
       const a=v.layout.localPoint(b,px-1.8,pz);c.pos.set(a.x,-1.1,a.z);c.prevY=c.pos.y;c.mode='swim';c.vel.set(0,0,0);

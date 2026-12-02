@@ -1,0 +1,323 @@
+{
+  "method": {
+    "renderer": "Chrome headless, WebGL, 1060 x 595, DPR 1",
+    "timing": "Three paired passes after warmup, alternating empty and populated in the same renderer. FPS = visible game frames per elapsed time. The table reports the median of three passes.",
+    "memory": "Separate runs before and after. Cycle street, suite and roof for at least ten minutes. Collect garbage before sampling. Resident memory sums Chrome renderer processes for the test browser, in MiB."
+  },
+  "actors": {
+    "cars": 12,
+    "air": 8,
+    "walkers": 24,
+    "characters": 6
+  },
+  "timings": {
+    "street-empty": [
+      {
+        "fps": 31.71,
+        "frameP95": 38.8,
+        "populationP95": 0,
+        "mainBusyPct": 99.9
+      },
+      {
+        "fps": 23.58,
+        "frameP95": 55.0,
+        "populationP95": 0,
+        "mainBusyPct": 99.9
+      },
+      {
+        "fps": 26.23,
+        "frameP95": 51.5,
+        "populationP95": 0,
+        "mainBusyPct": 99.9
+      }
+    ],
+    "street": [
+      {
+        "fps": 30.95,
+        "frameP95": 38.5,
+        "populationP95": 0.2,
+        "mainBusyPct": 99.9
+      },
+      {
+        "fps": 23.17,
+        "frameP95": 53.1,
+        "populationP95": 0.2,
+        "mainBusyPct": 99.9
+      },
+      {
+        "fps": 25.33,
+        "frameP95": 52.3,
+        "populationP95": 0.2,
+        "mainBusyPct": 99.9
+      }
+    ],
+    "junction-empty": [
+      {
+        "fps": 28.02,
+        "frameP95": 45.7,
+        "populationP95": 0,
+        "mainBusyPct": 99.9
+      },
+      {
+        "fps": 24.05,
+        "frameP95": 54.5,
+        "populationP95": 0,
+        "mainBusyPct": 99.9
+      },
+      {
+        "fps": 24.95,
+        "frameP95": 54.3,
+        "populationP95": 0,
+        "mainBusyPct": 100.0
+      }
+    ],
+    "junction": [
+      {
+        "fps": 23.41,
+        "frameP95": 52.0,
+        "populationP95": 0.3,
+        "mainBusyPct": 99.9
+      },
+      {
+        "fps": 16.74,
+        "frameP95": 81.0,
+        "populationP95": 0.4,
+        "mainBusyPct": 99.9
+      },
+      {
+        "fps": 31.15,
+        "frameP95": 36.5,
+        "populationP95": 0.3,
+        "mainBusyPct": 100.0
+      }
+    ],
+    "roof-empty": [
+      {
+        "fps": 30.96,
+        "frameP95": 40.3,
+        "populationP95": 0,
+        "mainBusyPct": 90.6
+      },
+      {
+        "fps": 26.89,
+        "frameP95": 52.6,
+        "populationP95": 0,
+        "mainBusyPct": 97.5
+      },
+      {
+        "fps": 27.58,
+        "frameP95": 84.8,
+        "populationP95": 0,
+        "mainBusyPct": 91.3
+      }
+    ],
+    "roof": [
+      {
+        "fps": 25.5,
+        "frameP95": 47.5,
+        "populationP95": 0.1,
+        "mainBusyPct": 99.9
+      },
+      {
+        "fps": 23.25,
+        "frameP95": 55.6,
+        "populationP95": 0.1,
+        "mainBusyPct": 99.9
+      },
+      {
+        "fps": 25.72,
+        "frameP95": 115.0,
+        "populationP95": 0.2,
+        "mainBusyPct": 91.9
+      }
+    ]
+  },
+  "before": {
+    "memory": [
+      {
+        "seconds": 0,
+        "heapMiB": 45.7,
+        "rendererRSSMiB": 1627.19,
+        "geometries": 387,
+        "textures": 548
+      },
+      {
+        "seconds": 59,
+        "heapMiB": 45.01,
+        "rendererRSSMiB": 1630.16,
+        "geometries": 393,
+        "textures": 552
+      },
+      {
+        "seconds": 117,
+        "heapMiB": 45.03,
+        "rendererRSSMiB": 1630.98,
+        "geometries": 393,
+        "textures": 552
+      },
+      {
+        "seconds": 176,
+        "heapMiB": 43.89,
+        "rendererRSSMiB": 1631.33,
+        "geometries": 393,
+        "textures": 552
+      },
+      {
+        "seconds": 235,
+        "heapMiB": 44.83,
+        "rendererRSSMiB": 1631.05,
+        "geometries": 393,
+        "textures": 552
+      },
+      {
+        "seconds": 294,
+        "heapMiB": 44.79,
+        "rendererRSSMiB": 1631.3,
+        "geometries": 393,
+        "textures": 552
+      },
+      {
+        "seconds": 353,
+        "heapMiB": 44.83,
+        "rendererRSSMiB": 1631.44,
+        "geometries": 393,
+        "textures": 552
+      },
+      {
+        "seconds": 411,
+        "heapMiB": 43.9,
+        "rendererRSSMiB": 1631.59,
+        "geometries": 393,
+        "textures": 552
+      },
+      {
+        "seconds": 470,
+        "heapMiB": 44.84,
+        "rendererRSSMiB": 1635.47,
+        "geometries": 393,
+        "textures": 552
+      },
+      {
+        "seconds": 529,
+        "heapMiB": 43.86,
+        "rendererRSSMiB": 740.11,
+        "geometries": 393,
+        "textures": 552
+      },
+      {
+        "seconds": 588,
+        "heapMiB": 44.81,
+        "rendererRSSMiB": 740.52,
+        "geometries": 393,
+        "textures": 552
+      },
+      {
+        "seconds": 602,
+        "heapMiB": 45.39,
+        "rendererRSSMiB": 740.81,
+        "geometries": 393,
+        "textures": 552
+      }
+    ],
+    "reload": {
+      "heapMiB": 42.16,
+      "rendererRSSMiB": 1771.11,
+      "geometries": 334,
+      "textures": 506
+    }
+  },
+  "after": {
+    "memory": [
+      {
+        "seconds": 0,
+        "heapMiB": 52.07,
+        "rendererRSSMiB": 1792.31,
+        "geometries": 452,
+        "textures": 674
+      },
+      {
+        "seconds": 59,
+        "heapMiB": 53.63,
+        "rendererRSSMiB": 1795.69,
+        "geometries": 458,
+        "textures": 693
+      },
+      {
+        "seconds": 118,
+        "heapMiB": 52.83,
+        "rendererRSSMiB": 1796.55,
+        "geometries": 458,
+        "textures": 730
+      },
+      {
+        "seconds": 177,
+        "heapMiB": 52.79,
+        "rendererRSSMiB": 1799.16,
+        "geometries": 458,
+        "textures": 730
+      },
+      {
+        "seconds": 236,
+        "heapMiB": 53.68,
+        "rendererRSSMiB": 1798.89,
+        "geometries": 458,
+        "textures": 730
+      },
+      {
+        "seconds": 295,
+        "heapMiB": 52.82,
+        "rendererRSSMiB": 1798.81,
+        "geometries": 458,
+        "textures": 730
+      },
+      {
+        "seconds": 354,
+        "heapMiB": 52.76,
+        "rendererRSSMiB": 1799.31,
+        "geometries": 458,
+        "textures": 730
+      },
+      {
+        "seconds": 413,
+        "heapMiB": 53.73,
+        "rendererRSSMiB": 1789.11,
+        "geometries": 458,
+        "textures": 730
+      },
+      {
+        "seconds": 472,
+        "heapMiB": 52.88,
+        "rendererRSSMiB": 1461.09,
+        "geometries": 458,
+        "textures": 730
+      },
+      {
+        "seconds": 531,
+        "heapMiB": 52.81,
+        "rendererRSSMiB": 1461.62,
+        "geometries": 458,
+        "textures": 730
+      },
+      {
+        "seconds": 590,
+        "heapMiB": 52.79,
+        "rendererRSSMiB": 1461.44,
+        "geometries": 458,
+        "textures": 730
+      },
+      {
+        "seconds": 604,
+        "heapMiB": 52.92,
+        "rendererRSSMiB": 1461.2,
+        "geometries": 458,
+        "textures": 730
+      }
+    ],
+    "reload": {
+      "heapMiB": 50.58,
+      "rendererRSSMiB": 1981.61,
+      "geometries": 386,
+      "textures": 574
+    }
+  }
+}

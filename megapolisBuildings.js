@@ -359,12 +359,12 @@ function createModuleLibrary(THREE, bakePrefab) {
 function createInstanceCollector(THREE, world) {
   const buckets = new Map();
 
-  function push(geo, mat, matrix, { skipBox = true, skipCollide = true, renderOrder = 0 } = {}) {
+  function push(geo, mat, matrix, { skipBox = true, skipCollide = true, renderOrder = 0, detailRange = 0 } = {}) {
     if (!geo || !mat) return;
-    const key = `${geo.uuid}|${mat.uuid}|${skipBox ? 1 : 0}|${skipCollide ? 1 : 0}|${renderOrder}`;
+    const key = `${geo.uuid}|${mat.uuid}|${skipBox ? 1 : 0}|${skipCollide ? 1 : 0}|${renderOrder}|${detailRange}`;
     let b = buckets.get(key);
     if (!b) {
-      b = { geo, mat, skipBox, skipCollide, renderOrder, matrices: [] };
+      b = { geo, mat, skipBox, skipCollide, renderOrder, detailRange, matrices: [] };
       buckets.set(key, b);
     }
     b.matrices.push(matrix);
@@ -386,6 +386,7 @@ function createInstanceCollector(THREE, world) {
       im.userData.prefab = tag;
       if (b.skipBox) im.userData.skipBox = true;
       if (b.skipCollide) im.userData.skipCollide = true;
+      if (b.detailRange) im.userData.detailRange = b.detailRange;
       for (let i = 0; i < b.matrices.length; i++) {
         im.setMatrixAt(i, b.matrices[i]);
       }
@@ -791,16 +792,16 @@ export function buildArticulatedSkyscrapers({
 
     // Tier C: Equipped Skyscraper Rooftop (at topY)
     if (modPavilion) {
-      collector.pushModule(modPavilion, composeWorld(-cw * 0.16, topY, -cd * 0.14, (idx % 4) * Math.PI * 0.5, 1.35, 1.3, 1.35), { skipBox: true, skipCollide: true });
+      collector.pushModule(modPavilion, composeWorld(-cw * 0.16, topY, -cd * 0.14, (idx % 4) * Math.PI * 0.5, 1.35, 1.3, 1.35), { skipBox: false, skipCollide: false });
     }
     if (modAntenna) {
       collector.pushModule(modAntenna, composeWorld(cw * 0.24, topY, cd * 0.22, idx * 0.9, 0.9, 0.9, 0.9), { skipBox: true, skipCollide: true });
     }
     if (modCond8) {
-      collector.pushModule(modCond8, composeWorld(cw * 0.22, topY, -cd * 0.22, 0, 1.15, 1.15, 1.15), { skipBox: true, skipCollide: true });
+      collector.pushModule(modCond8, composeWorld(cw * 0.22, topY, -cd * 0.22, 0, 1.15, 1.15, 1.15), { detailRange: 80 });
     }
     if (modCond7) {
-      collector.pushModule(modCond7, composeWorld(-cw * 0.24, topY, cd * 0.22, Math.PI * 0.5, 1.15, 1.15, 1.15), { skipBox: true, skipCollide: true });
+      collector.pushModule(modCond7, composeWorld(-cw * 0.24, topY, cd * 0.22, Math.PI * 0.5, 1.15, 1.15, 1.15), { detailRange: 80 });
     }
     // Comms spire + HDR neon beacon
     const spireH = 11 + (idx % 4) * 3.5;
@@ -1111,7 +1112,7 @@ export function enrichCombinedBuildings({
           collector.pushModule(
             modCond8,
             toWorldMatrix(bestCenter.x, bestCenter.y - 0.02, bestCenter.z, (bIdx % 2) * Math.PI * 0.5, 0.85, 0.85, 0.85),
-            { skipBox: true, skipCollide: true }
+            { detailRange: 80 }
           );
         }
       }
@@ -1125,11 +1126,11 @@ export function enrichCombinedBuildings({
         if (inProtectedZone(_wp.x, _wp.y, _wp.z) || nearExistingProp(_wp, 3.0)) continue;
 
         if (placedExtras === 0 && modCond7) {
-          collector.pushModule(modCond7, toWorldMatrix(cand.x, cand.y - 0.02, cand.z, (bIdx % 4) * Math.PI * 0.5, 0.85, 0.85, 0.85), { skipBox: true, skipCollide: true });
+          collector.pushModule(modCond7, toWorldMatrix(cand.x, cand.y - 0.02, cand.z, (bIdx % 4) * Math.PI * 0.5, 0.85, 0.85, 0.85), { detailRange: 80 });
         } else if (placedExtras === 1 && modAntenna && variant !== 2) {
           collector.pushModule(modAntenna, toWorldMatrix(cand.x, cand.y - 0.02, cand.z, bIdx * 1.1, 0.55, 0.55, 0.55), { skipBox: true, skipCollide: true });
         } else if (placedExtras === 2 && (modVent1 || modVent3)) {
-          collector.pushModule(bIdx % 2 === 0 ? modVent1 : modVent3, toWorldMatrix(cand.x, cand.y - 0.01, cand.z, bIdx * 0.8, 1.3, 1.3, 1.3), { skipBox: true, skipCollide: true });
+          collector.pushModule(bIdx % 2 === 0 ? modVent1 : modVent3, toWorldMatrix(cand.x, cand.y - 0.01, cand.z, bIdx * 0.8, 1.3, 1.3, 1.3), { detailRange: 80 });
         } else if (placedExtras === 3) {
           collector.push(mastGeo, mastMat, toWorldMatrix(cand.x, cand.y - 0.05, cand.z), { skipBox: true, skipCollide: true });
           collector.push(beaconGeo, beaconMats[bIdx % beaconMats.length], toWorldMatrix(cand.x, cand.y + 4.7, cand.z), { skipBox: true, skipCollide: true });
@@ -1207,14 +1208,14 @@ export function enrichCombinedBuildings({
           const pick = hashInt(bIdx * 53 + fIdx * 19 + bandIdx * 7 + si) % 5;
           if (variant === 0 && pick < 2 && (modBalcony3 || modBalcony4)) {
             const bMod = pick === 0 ? modBalcony3 : modBalcony4;
-            collector.pushModule(bMod, toWorldMatrix(lx, fy, lz, yawOut, 0.85, 0.85, 0.85), { skipBox: true, skipCollide: true });
+            collector.pushModule(bMod, toWorldMatrix(lx, fy, lz, yawOut, 0.85, 0.85, 0.85), { detailRange: 120 });
           } else if (variant === 1 && pick < 2 && modScreen4) {
-            collector.pushModule(modScreen4, toWorldMatrix(lx, fy, lz, yawOut, 0.9, 0.9, 0.9), { skipBox: true, skipCollide: true });
+            collector.pushModule(modScreen4, toWorldMatrix(lx, fy, lz, yawOut, 0.9, 0.9, 0.9), { detailRange: 120 });
           } else if (variant === 2 && pick === 0 && (modCanopyInd4 || modCanopy4)) {
             const canMod = modCanopyInd4 || modCanopy4;
             collector.pushModule(canMod, toWorldMatrix(lx, fy + 0.6, lz, yawOut, 0.85, 0.85, modCanopyInd4 ? 1.0 : 0.52), { skipBox: true, skipCollide: true });
           } else if (pick === 3 && modCond2) {
-            collector.pushModule(modCond2, toWorldMatrix(lx, fy + 0.3, lz, yawOut), { skipBox: true, skipCollide: true });
+            collector.pushModule(modCond2, toWorldMatrix(lx, fy + 0.3, lz, yawOut), { detailRange: 80 });
           } else if (pick === 4 && wallSigns.length && bandIdx >= 1 && Math.abs(u - uMid) < 3.5) {
             const sg = wallSigns[(bIdx + fIdx + bandIdx) % wallSigns.length];
             collector.pushModule(sg, toWorldMatrix(lx + fc.nx * 0.08, fy + 1.0, lz + fc.nz * 0.08, yawOut, 1, 1.1, 1.1), { skipBox: true, skipCollide: true });
@@ -1293,7 +1294,7 @@ export function buildEnhancedPodiums({
             collector.pushModule(
               modColB,
               new THREE.Matrix4().compose(_p.set(p.cx + sx * hx, yBase, p.cz + sz * hz), qId, _s.set(1.1, colScaleY, 1.1)),
-              { skipBox: true, skipCollide: true }
+              { detailRange: 95 }
             );
           }
         }
@@ -1314,7 +1315,7 @@ export function buildEnhancedPodiums({
             collector.pushModule(
               modCornice,
               new THREE.Matrix4().compose(_p.set(px, p.top - 0.05, pz), q, _s.set(1.2, 1.2, (len / reps) / 4.0)),
-              { skipBox: true, skipCollide: true }
+              { detailRange: 95 }
             );
           }
         }

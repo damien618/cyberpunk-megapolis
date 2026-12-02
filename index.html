@@ -617,22 +617,23 @@
   #crosshair::before { left: 6px; top: 0; width: 2px; height: 14px; }
   #crosshair::after { left: 0; top: 6px; width: 14px; height: 2px; }
   html.is-seated #crosshair { opacity: 0; }
-  #furniturePrompt, .lie-prompt {
+  #furniturePrompt, .action-prompt-button, .lie-prompt {
     padding: 10px 20px; border: 2px solid #000; border-radius: 2px;
     background: #fff; color: #000; cursor: pointer;
     font-family: var(--mono); font-size: 14px; font-style: italic; font-weight: 600;
     box-shadow: 0 3px 0 rgba(0, 0, 0, 0.28);
   }
-  #furniturePrompt {
+  #furniturePrompt, .action-prompt-anchor {
     position: fixed; left: 50%; top: calc(50% + 42px); z-index: 9;
     transform: translate(-50%, 8px);
     opacity: 0; visibility: hidden; pointer-events: none;
     transition: opacity .14s ease, transform .14s ease, visibility .14s;
   }
-  #furniturePrompt.show {
+  #furniturePrompt.show, .action-prompt-anchor:not([hidden]) {
     transform: translate(-50%, 0); opacity: 1; visibility: visible; pointer-events: auto;
   }
   #furniturePrompt:hover, #furniturePrompt:focus-visible,
+  .action-prompt-button:hover, .action-prompt-button:focus-visible,
   .lie-prompt:hover, .lie-prompt:focus-visible {
     background: #f1f1f1; outline: 2px solid #fff; outline-offset: 2px;
   }
@@ -649,6 +650,9 @@
     transform: translate(-50%, 0); opacity: 1; visibility: visible; pointer-events: auto;
   }
   .lie-prompt { width: 100%; }
+  .action-prompt-anchor { max-width: min(470px, calc(100vw - 32px)); }
+  .action-prompt-stack { display: flex; flex-direction: column; gap: 9px; width: max-content; }
+  .action-prompt-anchor[hidden], .action-prompt-stack > [hidden] { display: none; }
   /* The cruise seller ASKS something, so his rows need a line above them that
      is the question. It is styled as speech — dark plate, quoted — rather than
      as another button, or the player reads it as a fourth thing to click. */
@@ -794,11 +798,16 @@
   #resortTimeControls button.active { color: #073441; background: #b4ede7; }
   .resort-action { position: fixed; left: 50%; bottom: 85px; transform: translateX(-50%); z-index: 16; padding: 15px 22px; border: 1px solid #e8d7b388; border-radius: 6px; color: #fff8df; background: #153c3ded; font-size: 13px; }
   .resort-action[hidden] { display: none; }
-  #resortLieAction { bottom: 140px; }
   html[data-mode="resort"] #overlay { background: radial-gradient(circle at 65% 25%,#16778355,#061722ee 65%); }
   html[data-mode="resort"] #panel .tag { color: #83edf0; }
   @media (max-width: 1000px) { #panelResort { grid-column: 1 / -1; grid-row: 9; justify-self: center; } }
   @media (max-width: 600px) { #resortTimeControls { left: 8px; bottom: 10px; } #resortTimeControls button { padding: 8px; } }
+  @media (orientation: landscape) and (max-height: 480px) {
+    html[data-mode="resort"] .action-prompt-anchor {
+      left: auto; right: 16px; top: auto; bottom: 20px;
+      max-width: calc(50vw - 16px); transform: none;
+    }
+  }
 </style>
 <script type="importmap">
 { "imports": {

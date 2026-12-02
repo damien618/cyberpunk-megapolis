@@ -9,9 +9,9 @@ import { CSMLightingManager } from './src/rendering/CSMLightingManager.js';
 import { PostProcessingPipeline } from './src/rendering/PostProcessingPipeline.js';
 import { calibrateScenePBR } from './src/rendering/PBRMaterialCalibrator.js';
 import { AssetManager } from './src/loaders/AssetManager.js';
-import { Player } from './player.js?v=20261001-resort';
+import { Player } from './player.js?v=20261202-swim';
 import { harmoniseHair } from './hair.js?v=8';
-import { Controller } from './controller.js?v=20261001-resort';
+import { Controller } from './controller.js?v=20261202-swim';
 import { Input } from './input.js';
 import { CameraRig } from './cameraRig.js?v=20261001-resort';
 import * as layout from './resortLayout.js';
@@ -26,15 +26,17 @@ import { buildResortArchitecture } from './resortArchitecture.js';
 import { buildResortBoardwalks } from './resortBoardwalks.js';
 import { buildResortPools } from './resortPools.js';
 import { createResortGuests } from './resortGuests.js';
+import { createResortSurfShirt } from './resortSurfShirt.js';
 import { createResortWildlife } from './resortWildlife.js';
 import { buildResortProps } from './resortProps.js';
 import { buildResortVegetation } from './resortVegetation.js';
 import { createResortAtmosphere } from './resortAtmosphere.js';
 import { createWaterProbe } from './resortMovement.js';
-import { createResortInteractions } from './resortInteractions.js?v=20261003-matisse-v4';
+import { createBeachWadeEffects } from './beachWadeEffects.js';
+import { createResortInteractions } from './resortInteractions.js?v=20261202-actions';
 import { createIslandSign } from './islandTravel.js';
 import { islandTime } from './islandGeography.js';
-import * as galleryInteractionModule from './resortGalleryInteraction.js?v=20261003-matisse-v4';
+import * as galleryInteractionModule from './resortGalleryInteraction.js?v=20261202-actions';
 
 // Reconcile Matisse gallery works manifest with multiple-of-4 asset dimensions
 const _origFetch = window.fetch;
@@ -106,8 +108,9 @@ calibrateScenePBR(scene);
 const params=new URLSearchParams(location.search),arrival=params.get('arrival')==='jungle'?layout.FOREST_ARRIVAL:layout.SPAWN;
 const spawnPoint=new THREE.Vector3(arrival.x,layout.terrainHeight(arrival.x,arrival.z),arrival.z);
 const waterProbe=createWaterProbe(ocean,()=>clock.elapsedTime);
+const swimEffects=createBeachWadeEffects(scene,(x,z,t)=>waterProbe(x,z)?.surfaceY??ocean.waterHeightAt(x,z,t),renderer);
 let player=null,started=false,paused=false,leaving=false;
-const ctrl=new Controller(collision.bw,collision.groundFn,collision.castFn,{onReset:()=>{interactions.stand();ctrl.rescueTo(spawnPoint);},onLand:k=>player?.onLand(k)},{waterProbe,allowWeb:false});
+const ctrl=new Controller(collision.bw,collision.groundFn,collision.castFn,{onReset:()=>{interactions.stand();ctrl.rescueTo(spawnPoint);},onLand:k=>player?.onLand(k)},{waterProbe,allowWeb:false,stepProbeHeight:.15});
 ctrl.rescueTo(spawnPoint);ctrl.speedMult=.55;
 const input=new Input(renderer.domElement);input.yaw=arrival.yaw;
 const rig=new CameraRig(camera,collision.bw);
@@ -127,6 +130,7 @@ const initialTime=islandTime(params.get('time')??'day');setResortTime(initialTim
 // Reuse the avatar and wardrobe, with the same material records as the jungle.
 const records=await fetch('./chars/data/materials.json').then(r=>r.json());
 const textureCache=new Map(),loader=new THREE.TextureLoader();
+const surfShirt=createResortSurfShirt();
 function texture(file,srgb){
   const path=file.replace(/\.(tga|psd|tif|png)$/i,'.webp'),key=path+srgb;
   if(!textureCache.has(key)){
@@ -143,9 +147,32 @@ function texture(file,srgb){
   }
   return textureCache.get(key);
 }
-function avatarMaterial(name){const r=records[name];if(!r)return new THREE.MeshStandardMaterial({color:0xd6bb9d});const m=new THREE.MeshStandardMaterial({roughness:.8});m.color.setRGB(...r.color.slice(0,3));if(r.tex)m.map=texture(r.tex,true);if(r.normalTex)m.normalMap=texture(r.normalTex,false);if(r.mode===1){m.alphaTest=r.cutoff??.5;m.alphaToCoverage=true;}else if(r.mode>=2){m.transparent=true;m.opacity=Math.max(r.color[3]??1,.1);m.depthWrite=r.mode<3;}if(name.toLowerCase().includes('tshirt'))m.side=THREE.DoubleSide;return m;}
+function avatarMaterial(name){
+  const record=records[name];
+  if(!record)return new THREE.MeshStandardMaterial({color:0xd6bb9d});
+  const material=new THREE.MeshStandardMaterial({roughness:.8});
+  material.color.setRGB(...record.color.slice(0,3));
+  if(record.normalTex)material.normalMap=texture(record.normalTex,false);
+  if(name==='MAT_SurvGirl_Tshirt01'){
+    surfShirt.apply(material);
+    csm.setupMaterial(material);
+  }else if(record.tex)material.map=texture(record.tex,true);
+  if(record.mode===1){
+    material.alphaTest=record.cutoff??.5;
+    material.alphaToCoverage=true;
+  }else if(record.mode>=2){
+    material.transparent=true;
+    material.opacity=Math.max(record.color[3]??1,.1);
+    material.depthWrite=record.mode<3;
+  }
+  if(name.toLowerCase().includes('tshirt'))material.side=THREE.DoubleSide;
+  return material;
+}
 const loadingPlayer=new Player(scene);
-const playerReady=loadingPlayer.load('girl',avatarMaterial,undefined,{deferAnimations:true}).then(async()=>{player=loadingPlayer;
+const playerReady=loadingPlayer.load('girl',avatarMaterial,undefined,{deferAnimations:true}).then(async()=>{
+  const tshirt=loadingPlayer.clothing.tshirt.mesh;
+  if(tshirt)surfShirt.fit(tshirt);
+  player=loadingPlayer;
   const img=file=>new Promise(resolve=>{const i=new Image();i.onload=()=>resolve(i);i.onerror=()=>resolve(null);i.src='./chars/textures/'+file.replace(/\.(tga|psd|tif|png)$/i,'.webp');});
   const [scalp,strands,strandsAO]=await Promise.all([img(records.MAT_SurvGirl_Head.tex),img(records.MAT_SurvGirl_Hair.tex),img(records.MAT_SurvGirl_Hair.aoTex)]);
   player.addWardrobePart('hairCrown',harmoniseHair(player,{scalp,strands,strandsAO}));return player;
@@ -185,6 +212,8 @@ document.addEventListener('keydown',e=>{
   if(e.code==='Enter'&&paused)start();
 });
 const forward=new THREE.Vector3();
+const swimHand=new THREE.Vector3();
+let wasSwimming=false;
 function animate(){if(disposed)return;frameId=requestAnimationFrame(animate);const dt=Math.min(.033,clock.getDelta()),t=clock.elapsedTime;
   const inArtModal=galleryInteraction?.update(camera)??false;
   if(started&&!paused&&!leaving&&!inArtModal){input.updateLook(dt);rig.forward(forward,input);if(!interactions.update())ctrl.update(dt,input,input.yaw,forward);if(ctrl.pos.y < -30)ctrl.rescueTo(spawnPoint);}
@@ -197,10 +226,23 @@ function animate(){if(disposed)return;frameId=requestAnimationFrame(animate);con
     player.setOutfit({hat:false,backpack:false,pants:false,shoes:false,longSleeves:false,swim:true});
     player.update({dt,mode:ctrl.mode,pos:ctrl.pos,vel:ctrl.vel,webOn:false,anchor:ctrl.anchor,
       posture:interactions.posture,facingYaw:interactions.facingYaw,
-      floorY:target?.floorY,seatPose:target?.seatPose,liePose:target?.liePose,elapsedTime:t});
+      floorY:target?.floorY,seatPose:target?.seatPose,liePose:target?.liePose,waterSurface:ctrl.waterY});
     // Only the hammock sways the whole body; the lounger bends at the spine.
     player.group.rotation.x=interactions.restState==='hammock-lie'?props.hammock.rotation.x:0;
   }
+  const swimming=ctrl.mode==='swim';
+  if(swimming&&!wasSwimming)swimEffects.step(ctrl.pos.x,ctrl.pos.z,t,.85);
+  if(swimming&&player?.swimPose?.waterPush){
+    for(const side of ['l','r']){
+      const hand=player.bones[`hand_${side}`];
+      if(!hand)continue;
+      hand.getWorldPosition(swimHand);
+      const surface=waterProbe(swimHand.x,swimHand.z)?.surfaceY;
+      if(surface!==undefined&&Math.abs(swimHand.y-surface)<.22)swimEffects.step(swimHand.x,swimHand.z,t,.95);
+    }
+  }
+  wasSwimming=swimming;
+  swimEffects.update(t,true);
   rig.update(dt,input,ctrl);atmosphere.update(dt,ctrl.pos);vegetation.update(camera.position,dt);architecture.update(camera.position);batch.update(camera.position);
   document.getElementById('mode').textContent=ctrl.mode;document.getElementById('speed').textContent=Math.round(ctrl.vel.length()*3.6);document.getElementById('height').textContent=ctrl.pos.y.toFixed(1);
   csm.update();
@@ -219,6 +261,7 @@ function dispose(){
   csm?.dispose();
   postProcessing?.dispose();
   props.gallery.dispose();
+  interactions.dispose();
   galleryInteraction?.dispose();
   const geometries=new Set(),mats=new Set(),textures=new Set();
   scene.traverse(o=>{if(o.geometry)geometries.add(o.geometry);for(const m of (Array.isArray(o.material)?o.material:[o.material]))if(m){mats.add(m);for(const t of Object.values(m))if(t?.isTexture)textures.add(t);}});
@@ -232,7 +275,7 @@ registerWorldLifecycle('resort', {
   csm,
   input,
   mixers: [],
-  extraDisposables: [controls],
+  extraDisposables: [controls, surfShirt.texture],
   onDispose: () => {
     dispose();
   },

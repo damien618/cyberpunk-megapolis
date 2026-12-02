@@ -31,6 +31,8 @@ import * as THREE from 'three';
  * @param {number} [options.skirtDepth=1.5] - Downward boundary skirt depth in meters.
  * @param {Function} [options.heightFn=(x, z) => 0] - Height function returning elevation at (x, z).
  * @param {Function} [options.colorFn=null] - Optional function (x, z, y) => THREE.Color | [r, g, b].
+ * @param {number[]} [options.detailX=[]] - World X coordinates sampled at every LOD.
+ * @param {number[]} [options.detailZ=[]] - World Z coordinates sampled at every LOD.
  * @param {number[]} [options.uvScale=[1, 1]] - [uScale, vScale] UV repetition factors.
  * @param {THREE.Material} [options.material=null] - Material used for terrain meshes.
  * @param {boolean} [options.receiveShadow=true]
@@ -51,6 +53,7 @@ export function createTerrainQuadtreeLOD(options = {}) {
   const skirtDepth = options.skirtDepth ?? 1.5;
   const heightFn = typeof options.heightFn === 'function' ? options.heightFn : () => 0;
   const colorFn = typeof options.colorFn === 'function' ? options.colorFn : null;
+  const { detailX = [], detailZ = [] } = options;
   const uvScale = options.uvScale || [1, 1];
   const receiveShadow = options.receiveShadow !== undefined ? options.receiveShadow : true;
   const castShadow = options.castShadow !== undefined ? options.castShadow : false;
@@ -95,6 +98,15 @@ export function createTerrainQuadtreeLOD(options = {}) {
     return [nx / len, ny / len, nz / len];
   }
 
+  function gridCoordinates(min, max, segs, detail) {
+    const samples = new Set([min, max]);
+    for (let i = 1; i < segs; i++) samples.add(min + (max - min) * i / segs);
+    for (const point of detail) {
+      if (point > min && point < max) samples.add(point);
+    }
+    return [...samples].sort((a, b) => a - b);
+  }
+
   /**
    * Builds a single tile BufferGeometry with surface grid and downward boundary skirts.
    */
@@ -105,21 +117,19 @@ export function createTerrainQuadtreeLOD(options = {}) {
     const colors = colorFn ? [] : null;
     const indices = [];
 
-    const vertCols = segs + 1;
-    const vertRows = segs + 1;
+    const xs = gridCoordinates(pMinX, pMaxX, segs, detailX);
+    const zs = gridCoordinates(pMinZ, pMaxZ, segs, detailZ);
+    const vertCols = xs.length, vertRows = zs.length;
+    const lastCol = vertCols - 1, lastRow = vertRows - 1;
 
     // Helper to calculate grid vertex index
     const gridIndex = (gx, gz) => gz * vertCols + gx;
 
     // 1. Generate Surface Grid Vertices
-    for (let gz = 0; gz <= segs; gz++) {
-      const v = gz / segs;
-      const wz = pMinZ + v * patchD;
+    for (const wz of zs) {
       const lz = wz - pCenterZ;
 
-      for (let gx = 0; gx <= segs; gx++) {
-        const u = gx / segs;
-        const wx = pMinX + u * patchW;
+      for (const wx of xs) {
         const lx = wx - pCenterX;
 
         const wy = heightFn(wx, wz);
@@ -149,8 +159,8 @@ export function createTerrainQuadtreeLOD(options = {}) {
     }
 
     // 2. Generate Surface Grid Quads / Triangles
-    for (let gz = 0; gz < segs; gz++) {
-      for (let gx = 0; gx < segs; gx++) {
+    for (let gz = 0; gz < lastRow; gz++) {
+      for (let gx = 0; gx < lastCol; gx++) {
         const a = gridIndex(gx, gz);
         const b = gridIndex(gx + 1, gz);
         const c = gridIndex(gx + 1, gz + 1);
@@ -162,7 +172,6 @@ export function createTerrainQuadtreeLOD(options = {}) {
     }
 
     // 3. Generate Downward Boundary Skirts around tile perimeter
-    // Perimeter has 4 edges: North (gz=0), East (gx=segs), South (gz=segs), West (gx=0)
     function addSkirtQuad(t0, t1) {
       const lx0 = positions[t0 * 3];
       const ly0 = positions[t0 * 3 + 1];
@@ -189,23 +198,23 @@ export function createTerrainQuadtreeLOD(options = {}) {
       indices.push(t1, b0, b1);
     }
 
-    // North Edge (gz = 0): gx from 0 to segs-1
-    for (let gx = 0; gx < segs; gx++) {
+    // North edge.
+    for (let gx = 0; gx < lastCol; gx++) {
       addSkirtQuad(gridIndex(gx, 0), gridIndex(gx + 1, 0));
     }
 
-    // East Edge (gx = segs): gz from 0 to segs-1
-    for (let gz = 0; gz < segs; gz++) {
-      addSkirtQuad(gridIndex(segs, gz), gridIndex(segs, gz + 1));
+    // East edge.
+    for (let gz = 0; gz < lastRow; gz++) {
+      addSkirtQuad(gridIndex(lastCol, gz), gridIndex(lastCol, gz + 1));
     }
 
-    // South Edge (gz = segs): gx from segs-1 down to 0
-    for (let gx = segs - 1; gx >= 0; gx--) {
-      addSkirtQuad(gridIndex(gx + 1, segs), gridIndex(gx, segs));
+    // South edge.
+    for (let gx = lastCol - 1; gx >= 0; gx--) {
+      addSkirtQuad(gridIndex(gx + 1, lastRow), gridIndex(gx, lastRow));
     }
 
-    // West Edge (gx = 0): gz from segs-1 down to 0
-    for (let gz = segs - 1; gz >= 0; gz--) {
+    // West edge.
+    for (let gz = lastRow - 1; gz >= 0; gz--) {
       addSkirtQuad(gridIndex(0, gz + 1), gridIndex(0, gz));
     }
 
@@ -274,11 +283,10 @@ export function createTerrainQuadtreeLOD(options = {}) {
     }
   }
 
-  // Exact analytical triangle counts per patch: (2 * segs * segs) surface + (8 * segs) skirt
-  const triCountPerPatch = (s) => 2 * s * s + 8 * s;
-  const totalPatches = patchGrid * patchGrid;
-  const highTriCount = totalPatches * triCountPerPatch(highSegs);
-  const lowTriCount = totalPatches * triCountPerPatch(lowSegs);
+  const countLevelTriangles = level =>
+    lods.reduce((sum, lod) => sum + lod.levels[level].object.geometry.index.count / 3, 0);
+  const highTriCount = countLevelTriangles(0);
+  const lowTriCount = countLevelTriangles(2);
 
   /**
    * Helper to query active visible triangle count, optionally updating against camera position.

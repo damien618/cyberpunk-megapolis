@@ -50,6 +50,7 @@ export function buildCityBoxes(world, cellSize = CELL) {
         // Still raycastable as a walking surface, but omitted from horizontal
         // capsule pushes (notably the stacked boxes that form stairs).
         groundOnly: im.userData.groundOnly?.[i] === true,
+        cameraSurface: im.userData.cameraSurface?.[i],
       });
     }
   }

@@ -4,10 +4,12 @@ import { createResortFurniture } from './resortFurniture.js';
 import { buildResortRestaurant } from './resortRestaurant.js';
 import { buildReceptionDecor } from './resortReceptionDecor.js';
 import { buildResortGallery } from './resortGallery.js';
+import { createResortFruitTray } from './resortFruitTray.js';
 import { BUILDINGS,BUNGALOWS,BOARDWALKS,DECK_Y,HAMMOCK,PLAYER_BUNGALOW,localPoint,terrainHeight,BOUNDS } from './resortLayout.js';
 export function buildResortProps({scene,batch,materials}) {
   const restaurantEffects=[],lanterns=[],group=new THREE.Group();scene.add(group);
   const furniture=createResortFurniture({group,batch,materials});let roomIndex=0,gallery=null;
+  const fruitTray=createResortFruitTray();
   function box(b,mat,x,y,z,w,h,d,flags={}){const p=localPoint(b,x,z);batch.box(mat,p.x,b.y+y,p.z,w,h,d,b.yaw,{detail:true,...flags});}
   function lantern(x,y,z){batch.post('metal',x,y,z,.17,.38,.17);batch.post('lantern',x,y+.02,z,.13,.25,.13);lanterns.push({x,y:y+.02,z});}
   for(const b of BUILDINGS){
@@ -17,8 +19,15 @@ export function buildResortProps({scene,batch,materials}) {
       // Garden terraces lead directly to the front door: keep their centre clear.
       const tableX=b.kind==='garden'?2:b.premium?-1.7:0,tableZ=b.kind==='garden'?2.2:b.d/2+b.terrace-1.4;
       box(b,'wood',tableX,.35,tableZ,.65,.09,.65,{solid:true});box(b,'wood',tableX,.18,tableZ,.1,.36,.1);
-      box(b,'wood',tableX,.42,tableZ,.45,.035,.38);
-      for(let i=0;i<4;i++)box(b,i%2?'pink':'fruit',tableX-.14+i*.09,.5,tableZ+.07*Math.sin(i),.13,.13,.13);
+      const {x,z}=localPoint(b,tableX,tableZ);
+      const tray=new THREE.Mesh(fruitTray.geometry,fruitTray.material);
+      tray.name=`fruit-tray:${b.id}`;
+      tray.position.set(x,b.y+.395,z);
+      tray.rotation.y=b.yaw;
+      tray.castShadow=tray.receiveShadow=true;
+      tray.userData.visibleAt=camera=>tray.position.distanceToSquared(camera)<32*32;
+      group.add(tray);
+      batch.addDetailMesh(tray,32);
     }else if(b.kind==='bar'){
       buildResortBar({b,batch,materials,group,lantern});
     }else if(b.kind==='restaurant'){

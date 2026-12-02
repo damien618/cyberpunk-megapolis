@@ -86,6 +86,7 @@ const SLOTS = {
 
 const loader = AssetManager.getGLTFLoader();
 const TEMPLATES = {};
+const streetGeometry = new WeakMap();
 
 for (const [type, cfg] of Object.entries(TYPES)) {
   // Resolved against this module, not the document: the maps live at the root
@@ -101,7 +102,9 @@ for (const [type, cfg] of Object.entries(TYPES)) {
     const slot = SLOTS[o.material?.name];
     // Keep optical surfaces planar; round bodywork and tyres, smooth alloys.
     if (!slot || slot === 'tyre' || slot === 'alloy') {
-      o.geometry = refineCarGeometry(o.geometry, slot === 'alloy' ? 0 : 2);
+      const source = o.geometry;
+      o.geometry = refineCarGeometry(source, slot === 'alloy' ? 0 : 2);
+      if (slot !== 'alloy') streetGeometry.set(o.geometry, source);
     }
     if (slot) o.material = MAT[slot];
     else o.userData.body = true;
@@ -116,6 +119,7 @@ for (const [type, cfg] of Object.entries(TYPES)) {
       const box = o.geometry.boundingBox;
       const c = box.getCenter(new THREE.Vector3());
       o.geometry.translate(-c.x, -c.y, -c.z);
+      streetGeometry.get(o.geometry)?.translate(-c.x, -c.y, -c.z);
       o.position.add(c);
       o.userData.wheel = true;
       wheelRadius = Math.max(wheelRadius, (box.getSize(new THREE.Vector3()).y / 2) * cfg.scale);
@@ -142,7 +146,7 @@ for (const [type, cfg] of Object.entries(TYPES)) {
  * Build a car. `type` is 'coupe' | 'sedan' | 'suv'. The group's origin sits on
  * the road surface with +X forward, and its `wheels` roll via `rollCars`.
  */
-export function buildCar(type = 'coupe', color = 0x1d222a, { metallic = true, pearl = false } = {}) {
+export function buildCar(type = 'coupe', color = 0x1d222a, { metallic = true, pearl = false, street = false } = {}) {
   const tpl = TEMPLATES[type];
   if (!tpl) throw new Error(`unknown car type: ${type}`);
   const car = new THREE.Group();
@@ -154,6 +158,7 @@ export function buildCar(type = 'coupe', color = 0x1d222a, { metallic = true, pe
   const wheels = [];
   body.traverse(o => {
     if (!o.isMesh) return;
+    if (street) o.geometry = streetGeometry.get(o.geometry) ?? o.geometry;
     if (o.userData.body) o.material = paint;
     if (o.userData.wheel) wheels.push(o);
   });

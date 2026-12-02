@@ -1,0 +1,555 @@
+// City traffic shares the static street layout, but remains outside the
+// collision/anchor scene. Only the bounded simulation controls these actors.
+import * as THREE from 'three';
+import {buildCar, carBounds} from './cars.js?v=8-optics';
+import {cloneSkinned, loadGuestRig} from './crowd.js?v=68';
+import {createDistantWalkers} from './megapolisDistantWalkers.js';
+import {populationCast} from './megapolisCast.js';
+import {roadRoutes, footRoutes, crossings, airRoutes, makeTrack, streetHeightSampler} from './megapolisRoutes.js';
+
+const FLEET = ['sedan', 'coupe', 'suv'];
+const PAINT = [0x46707a, 0xbb9d77, 0x374654, 0x955c57, 0xa9afb0, 0x485848];
+const AIR = ['Car_01', 'Minivan', 'Bus', 'Car_02', 'Garbage_Truck', 'Minibus', 'Truck'];
+const CAR_STOP_GAP = 3.2;
+const CAR_FOLLOW_TIME = .85;
+const PEDESTRIANS_PER_ROUTE = [4, 5, 7];
+const clamp = THREE.MathUtils.clamp;
+const approach = (v, target, delta) => v + clamp(target - v, -delta, delta);
+const damping = (rate, dt) => 1 - Math.exp(-rate * dt);
+const angleDelta = (from, to) => Math.atan2(Math.sin(to - from), Math.cos(to - from));
+
+function actor(track, distance) {
+  const a = {track, distance, speed: 0, position: new THREE.Vector3(), direction: new THREE.Vector3()};
+  track.sample(distance, a.position, a.direction);
+  return a;
+}
+
+function permittedSpeed(gap, brake) {
+  return Math.sqrt(2 * brake * Math.max(0, gap));
+}
+
+// One draw per original part per body type for the whole visible fleet.
+// Wheels keep their authored local pivots; windows and lamps keep their optics.
+function createFleetView(root, cars) {
+  const matrix = new THREE.Matrix4(), spin = new THREE.Matrix4(), carMatrix = new THREE.Matrix4();
+  const families = FLEET.map((type, t) => {
+    const template = buildCar(type, 0xffffff, {street: true});
+    template.updateMatrixWorld(true);
+    const members = cars.filter(c => c.type === t), parts = [];
+    template.traverse(mesh => {
+      if (!mesh.isMesh) return;
+      const batch = new THREE.InstancedMesh(mesh.geometry, mesh.material, members.length);
+      batch.frustumCulled = false;
+      batch.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      if (mesh.userData.body)
+        for (let i = 0; i < members.length; i++)
+          batch.setColorAt(i, new THREE.Color(PAINT[members[i].paint]));
+      // The active set is compacted each frame. Colours follow the car when
+      // its index changes as well as when it first enters the camera frustum.
+      root.add(batch);
+      parts.push(
+          {batch, local: mesh.matrixWorld.clone(), wheel: mesh.userData.wheel, paint: mesh.userData.body});
+    });
+    for (const c of members) c.tint = new THREE.Color(PAINT[c.paint]);
+    return {parts, members, radius: template.wheelRadius};
+  });
+  return function draw() {
+    for (const family of families) {
+      let n = 0;
+      for (const c of family.members) {
+        if (!c.visible) continue;
+        carMatrix.makeRotationY(-Math.atan2(c.direction.z, c.direction.x)).setPosition(c.position);
+        spin.makeRotationX(-c.odometer / family.radius);
+        for (const p of family.parts) {
+          matrix.multiplyMatrices(carMatrix, p.local);
+          if (p.wheel) matrix.multiply(spin);
+          p.batch.setMatrixAt(n, matrix);
+          if (p.paint) p.batch.setColorAt(n, c.tint);
+        }
+        n++;
+      }
+      for (const {batch} of family.parts) {
+        batch.count = n;
+        batch.visible = n > 0;
+        batch.instanceMatrix.needsUpdate = true;
+        if (batch.instanceColor) batch.instanceColor.needsUpdate = true;
+      }
+    }
+  };
+}
+
+// All seven shapes use the same air-traffic atlas. One dynamic batch for
+// the hulls and one for their navigation lights, even from a high rooftop.
+function createAirView(root, air, bakePrefab) {
+  const shapes = AIR.map(name => bakePrefab('CP_Air_Traffic_' + name).merged[0]);
+  const vertices = shapes.reduce((n, s) => n + s.geo.attributes.position.count, 0);
+  const indices = shapes.reduce((n, s) => n + (s.geo.index?.count ?? s.geo.attributes.position.count), 0);
+  const hulls = new THREE.BatchedMesh(air.length, vertices, indices, shapes[0].mat);
+  hulls.frustumCulled = false;
+  hulls.perObjectFrustumCulled = false;
+  hulls.sortObjects = false;
+  const lights = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(.13, .095, .23),
+      new THREE.MeshBasicMaterial({color: 0xffffff, toneMapped: false}), air.length * 4);
+  lights.frustumCulled = false;
+  lights.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  const front = new THREE.Color(2.6, 3.7, 4.4), rear = new THREE.Color(4.4, .14, .095);
+  const models = shapes.map(({geo}) => {
+    geo.computeBoundingBox();
+    return {
+      id: hulls.addGeometry(geo),
+      center: geo.boundingBox.getCenter(new THREE.Vector3()),
+      size: geo.boundingBox.getSize(new THREE.Vector3())
+    };
+  });
+  for (const [i, a] of air.entries()) {
+    a.shape = models[i % models.length];
+    a.instance = hulls.addInstance(a.shape.id);
+    a.bank = 0;
+    for (let j = 0; j < 4; j++) lights.setColorAt(i * 4 + j, j < 2 ? front : rear);
+  }
+  root.add(hulls, lights);
+  const rotation = new THREE.Euler(0, 0, 0, 'YXZ'), pose = new THREE.Matrix4(), local = new THREE.Matrix4(),
+        matrix = new THREE.Matrix4();
+  return function draw(dt, inView) {
+    let count = 0;
+    for (const a of air) {
+      a.distance = (a.distance + dt * a.cruise) % a.track.length;
+      a.track.sample(a.distance, a.position, a.direction);
+      const heading = -Math.atan2(a.direction.z, a.direction.x);
+      a.bank += (clamp(angleDelta(a.heading, heading) / Math.max(dt, .001) * .39, -.23, .23) - a.bank) *
+          damping(3, dt);
+      a.heading = heading;
+      const visible = inView(a.position, 6);
+      hulls.setVisibleAt(a.instance, visible);
+      if (!visible) continue;
+      pose.makeRotationFromEuler(rotation.set(a.bank, heading, 0)).setPosition(a.position);
+      const {center, size} = a.shape;
+      local.makeTranslation(-center.x, -center.y, -center.z);
+      hulls.setMatrixAt(a.instance, matrix.multiplyMatrices(pose, local));
+      for (let j = 0; j < 4; j++) {
+        local.makeTranslation(
+            (j < 2 ? 1 : -1) * size.x * .46, -size.y * .05, (j % 2 ? 1 : -1) * size.z * .41);
+        lights.setMatrixAt(count * 4 + j, matrix.multiplyMatrices(pose, local));
+      }
+      count++;
+    }
+    hulls.visible = lights.visible = count > 0;
+    lights.count = count * 4;
+    lights.instanceMatrix.needsUpdate = true;
+    return count;
+  };
+}
+
+function footBones(group) {
+  const feet = [];
+  group.traverse(o => {
+    if (o.isBone && /(?:Left|Right)(?:ToeBase|Foot)$/.test(o.name)) feet.push(o);
+  });
+  group.updateMatrixWorld(true);
+  return feet.map(bone => ({bone, sole: bone.getWorldPosition(new THREE.Vector3()).y}));
+}
+
+export async function createMegapolisPopulation(
+    {scene, world, collisionWorld, bakePrefab, markers, renderer, castRay, depot}) {
+  const ground = streetHeightSampler([collisionWorld, world]);
+  const roads = roadRoutes.map(points => makeTrack(points, {radius: 5.5, ground}));
+  const walks = footRoutes.map(points => makeTrack(points, {radius: .72, ground}));
+  const sky = airRoutes(markers).map(r => makeTrack(r.points, {radius: 19, altitude: r.y, closed: true}));
+  const root = new THREE.Group();
+  root.name = 'Megalopolis population';
+  const streetRoot = new THREE.Group();
+  root.add(streetRoot);
+  const cars = [], people = [], air = [];
+  const junction = roads.map((r, i) => ({
+                               enter: i === 0 ? r.nearest(27, -1.6) : r.nearest(33.7, -6),
+                               exit: r.nearest(43, 4),
+                             }));
+  const nextEntry = roads.map(() => 0);
+  let admitted = null;
+  function reserveMerge() {
+    if (admitted && admitted.distance > junction[admitted.lane].exit + admitted.half + 1) admitted = null;
+    if (admitted) return;
+    let earliest = Infinity;
+    for (const c of cars) {
+      const line = junction[c.lane].enter - c.half, remaining = line - c.distance;
+      if (c.offstage || remaining < -.1 || remaining > 10) continue;
+      const arrival = remaining / Math.max(1, c.speed);
+      if (arrival < earliest) {
+        earliest = arrival;
+        admitted = c;
+      }
+    }
+  }
+  // The shorter north approach carries fewer cars. Stagger the initial
+  // positions on the two approaches and in their shared outbound lane.
+  const roadStarts = [
+    [[-106, -.5], [-69, -.5], [-29, -.15], [12, -2], [62, 2.5]],
+    [[33, -58], [34, -30], [46, 4]],
+  ];
+  for (const [lane, starts] of roadStarts.entries()) {
+    const track = roads[lane];
+    for (const point of starts) {
+      const i = cars.length, type = i % FLEET.length;
+      const c = actor(track, track.nearest(...point));
+      Object.assign(c, {
+        lane,
+        type,
+        paint: (i + Math.floor(i / 3)) % PAINT.length,
+        half: carBounds(FLEET[type]).length / 2,
+        cruise: 5.5 + (i % 4) * .53,
+        odometer: 0,
+        offstage: false,
+        visible: false
+      });
+      cars.push(c);
+    }
+  }
+  const drawFleet = createFleetView(streetRoot, cars);
+  for (let i = 0; i < 8; i++) {
+    const lane = i % 3, track = sky[lane], count = lane === 2 ? 2 : 3;
+    const a = actor(track, track.length * ((Math.floor(i / 3) + .30 + lane * .12) / count));
+    a.cruise = [13.5, 18, 25][lane];
+    a.heading = -Math.atan2(a.direction.z, a.direction.x);
+    air.push(a);
+  }
+
+  const drawAir = createAirView(root, air, bakePrefab);
+  const clip = './glb/visitors/ballroom/mixamo-clips.glb';
+  const loaded = await Promise.allSettled(populationCast.map(([file, height]) => loadGuestRig({
+                                                               model: './glb/visitors/' + file + '.glb',
+                                                               walk: clip,
+                                                               idle: clip,
+                                                               walkClipName: 'walk',
+                                                               idleClipName: 'idle',
+                                                               height,
+                                                               retarget: true,
+                                                               recolor: 'keep',
+                                                               lit: true,
+                                                               renderer,
+                                                             })));
+  const rigs = loaded.flatMap((r, cast) => r.status === 'fulfilled' ? [Object.assign(r.value, {cast})] : []);
+  const pedestrianRoutes = PEDESTRIANS_PER_ROUTE.flatMap((count, route) =>
+    Array.from({length: count}, (_, slot) => ({route, slot, count})));
+  const distant = await createDistantWalkers(pedestrianRoutes.length);
+  streetRoot.add(distant.mesh);
+  for (const r of loaded)
+    if (r.status === 'rejected') console.warn('[Megalopolis] pedestrian model', r.reason);
+  if (!rigs.length) console.error('[Megalopolis] No pedestrian assets could be loaded');
+  for (const [i, {route, slot, count}] of pedestrianRoutes.entries()) {
+    if (!rigs.length) break;
+    const track = walks[route];
+    const p = actor(track, track.length * ((slot + .24 + route * .17 + (slot % 3) * .11) / count));
+    const rig = rigs[(slot * 5 + route * 2) % rigs.length], group = cloneSkinned(rig.scene);
+    const scale = rig.fitHeight / rig.measured * (.97 + .018 * (i % 5));
+    group.scale.setScalar(scale);
+    group.traverse(o => {
+      if (o.isMesh) {
+        o.castShadow = false;
+        o.receiveShadow = false;
+      }
+    });
+    const mixer = new THREE.AnimationMixer(group), walk = mixer.clipAction(rig.walkClip).play();
+    const idle = mixer.clipAction(rig.idleClip).play();
+    walk.time = rig.walkClip.duration * (i * .618 % 1);
+    idle.time = rig.idleClip.duration * (i * .371 % 1);
+    idle.setEffectiveWeight(0);
+    const sign = slot % 2 ? -1 : 1, sidewalkOffset = .30 + (i % 3) * .035;
+    p.direction.multiplyScalar(sign);
+    const model = new THREE.Group();
+    model.add(group);
+    const feet = footBones(group);
+    Object.assign(p, {
+      route,
+      sign,
+      group,
+      model,
+      mixer,
+      walk,
+      idle,
+      feet,
+      cast: rig.cast,
+      buildScale: new THREE.Vector3().setScalar(scale * rig.measured / rig.fitHeight),
+      stridePhase: (i * .618) % 1,
+      wait: 0,
+      side: sidewalkOffset,
+      sidewalkOffset,
+      followingGap: 1.55 + (i % 4) * .12,
+      poseTime: 0,
+      heading: Math.atan2(p.direction.x, p.direction.z),
+      pace: 1.04 + (i % 5) * .105,
+      // Source root travel may be centimetres. Fit it to the model only when
+      // it gives a human stride; in-place clips use the measured walk cadence.
+      strideSpeed: clamp((rig.stride * scale / rig.walkClip.duration) || 1.32, 1.15, 1.55),
+      lastPose: -1,
+      visible: false,
+      crossings: 0
+    });
+    people.push(p);
+  }
+  scene.add(root);
+  const frustum = new THREE.Frustum(), view = new THREE.Matrix4(), sphere = new THREE.Sphere(),
+        foot = new THREE.Vector3();
+  const tangent = new THREE.Vector3(), next = new THREE.Vector3(), start = new THREE.Vector3();
+  const inView = (p, r) => {
+    sphere.center.copy(p);
+    sphere.radius = r;
+    return frustum.intersectsSphere(sphere);
+  };
+  const signals = crossings.map(() => ({walk: false, occupied: false, vehicle: false}));
+  let time = 0, nearTime = 0, lastCPU = 0, renderedCars = 0, renderedPeople = 0, renderedAir = 0;
+  const timings = new Float32Array(180);
+  let cursor = 0;
+  function updateSignals() {
+    for (let i = 0; i < signals.length; i++) {
+      const phase = (time + (i === 0 ? 6 : 0)) % 32, s = signals[i];
+      s.walk = phase >= 16 && phase < 28;
+      s.occupied = false;
+      s.vehicle = false;
+      const c = crossings[i];
+      for (const p of people)
+        if (Math.abs(p.position.x - c.x) < c.halfX + .18 && Math.abs(p.position.z - c.z) < c.halfZ + .18)
+          s.occupied = true;
+      for (const car of cars)
+        if (!car.offstage)
+          for (const z of car.track.zones)
+            if (z.index === i && car.distance + car.half > z.start && car.distance - car.half < z.end)
+              s.vehicle = true;
+    }
+  }
+  function pedestrianStep(p, dt, player, nearPlayer) {
+    const end = p.sign > 0 ? p.track.length : 0;
+    let target = p.pace, offset = p.sidewalkOffset, limit = Math.abs(end - p.distance);
+    p.wait = Math.max(0, p.wait - dt);
+    for (const zone of p.track.zones) {
+      const s = signals[zone.index];
+      const left = p.sign > 0 ? zone.start - p.distance : p.distance - zone.end;
+      if (left >= 0 && (!s.walk || s.vehicle)) limit = Math.min(limit, Math.max(0, left - .42));
+    }
+    for (const other of people) {
+      if (other === p) continue;
+      const dx = other.position.x - p.position.x, dz = other.position.z - p.position.z;
+      if (Math.abs(dx) > 4 || Math.abs(dz) > 4) continue;
+      const along = dx * p.direction.x + dz * p.direction.z;
+      const lateral = dx * p.direction.z - dz * p.direction.x;
+      // Route distance remains meaningful around a bend. On the shared
+      // sidewalk, match by heading and by the actual width of the stream.
+      let gap = along;
+      if (other.track === p.track && other.sign === p.sign)
+        gap = (other.distance - p.distance) * p.sign;
+      else if (p.direction.dot(other.direction) <= .6 || Math.abs(lateral) >= .7)
+        continue;
+      if (gap > 0) limit = Math.min(limit, Math.max(0, gap - p.followingGap));
+    }
+    if (nearPlayer && Math.abs(player.y - p.position.y) < 2.3) {
+      const dx = player.x - p.position.x, dz = player.z - p.position.z;
+      const along = dx * p.direction.x + dz * p.direction.z;
+      const lateral = dx * p.direction.z - dz * p.direction.x;
+      if (along >= -.18 && along <= 2.3 && Math.abs(lateral) < .68) {
+        offset = lateral > 0 ? -.58 : .58;
+        if (along > .02 && Math.abs(lateral) < .53)
+          target = Math.min(target, Math.max(0, (along - .42) * 1.7));
+      }
+    }
+    p.speed = approach(p.speed, Math.min(target, permittedSpeed(limit, 2.4)), dt * 2.4);
+    const travel = Math.min(limit, p.speed * dt);
+    p.speed = travel / dt;
+    p.stridePhase = (p.stridePhase + travel / (p.strideSpeed * p.walk.getClip().duration)) % 1;
+    const previous = p.distance;
+    p.distance = clamp(p.distance + p.sign * travel, 0, p.track.length);
+    for (const z of p.track.zones)
+      if (p.sign > 0 ? previous < z.end && p.distance >= z.end : previous > z.start && p.distance <= z.start)
+        p.crossings++;
+    if (p.distance === end) {
+      if (previous !== end) {
+        p.wait = 1.1 + p.route * .45;
+      } else if (p.wait === 0 && !people.some(other => other.track === p.track && other.sign !== p.sign &&
+          Math.abs(end - other.distance) < p.followingGap)) {
+        // Keep the arrival lane occupied until there is room to turn around.
+        // Negate the offset with the heading to keep the position continuous.
+        p.sign *= -1;
+        p.side *= -1;
+      }
+    }
+    p.track.sample(p.distance, p.position, p.direction);
+    p.direction.multiplyScalar(p.sign);
+    p.side += (offset - p.side) * damping(4, dt);
+    p.position.x += p.direction.z * p.side;
+    p.position.z -= p.direction.x * p.side;
+    p.heading += angleDelta(p.heading, Math.atan2(p.direction.x, p.direction.z)) * damping(7, dt);
+  }
+  // A car beyond the exit releases its lane immediately. Reuse it at an
+  // entrance only when that entrance is out of sight, including when a
+  // building hides it within the frustum. Cache the static sight line while
+  // the camera is stationary. Queues on one approach cannot block the other.
+  const gateVisibility = new Map(), sightDirection = new THREE.Vector3();
+  function hiddenGate(pos, camera) {
+    if (camera.position.distanceToSquared(pos) > 125 ** 2 || !inView(pos, 4)) return true;
+    const key = Math.round(pos.x) + ',' + Math.round(pos.z);
+    const cached = gateVisibility.get(key);
+    if (cached && cached.eye.distanceToSquared(camera.position) < 2.25) return cached.hidden;
+    sightDirection.copy(pos);
+    sightDirection.y += 1.7;
+    sightDirection.sub(camera.position);
+    const distance = sightDirection.length();
+    const hidden = distance > 8 && !!castRay(camera.position, sightDirection.normalize(), distance - 4);
+    gateVisibility.set(key, {eye: camera.position.clone(), hidden});
+    return hidden;
+  }
+  function carStep(c, dt, player, camera, nearPlayer) {
+    if (c.offstage) {
+      if (time < nextEntry[c.lane]) return;
+      c.track.sample(0, start, tangent);
+      if (hiddenGate(start, camera) && player.distanceToSquared(start) > 7 ** 2 &&
+          cars.every(o => o.offstage || o.position.distanceToSquared(start) > 17 ** 2)) {
+        nextEntry[c.lane] = time + 5.5;
+        c.distance = 0;
+        c.speed = 0;
+        c.offstage = false;
+        c.track.sample(0, c.position, c.direction);
+      }
+      return;
+    }
+    let limit = Math.min(c.track.length - c.distance, depot.clearance(c));
+    for (const zone of c.track.zones) {
+      const s = signals[zone.index], phase = (time + (zone.index === 0 ? 6 : 0)) % 32;
+      const gap = zone.start - c.half - c.distance;
+      if (gap >= -.01 && (phase >= 13 || s.occupied)) limit = Math.min(limit, Math.max(0, gap - .55));
+    }
+    const mergeGap = junction[c.lane].enter - c.half - c.distance;
+    if (admitted !== c && mergeGap >= -.01) limit = Math.min(limit, Math.max(0, mergeGap - .55));
+    function ahead(pos, width, front) {
+      const dx = pos.x - c.position.x, dz = pos.z - c.position.z;
+      const along = dx * c.direction.x + dz * c.direction.z;
+      if (along > 0 && along < 19 && Math.abs(dx * c.direction.z - dz * c.direction.x) < width)
+        limit = Math.min(limit, Math.max(0, along - front - c.half));
+    }
+    for (const lead of cars)
+      if (c !== lead && !lead.offstage) {
+        const gap = CAR_STOP_GAP + lead.speed * CAR_FOLLOW_TIME;
+        if (lead.track === c.track && lead.distance > c.distance)
+          limit = Math.min(limit, Math.max(0, lead.distance - c.distance - lead.half - c.half - gap));
+        else if (lead.direction.dot(c.direction) > .65)
+          ahead(lead.position, 1.65, lead.half + gap);
+      }
+    if (nearPlayer) {
+      if (Math.abs(player.y - c.position.y) < 2) ahead(player, 1.55, .9);
+      for (const p of people) ahead(p.position, 1.44, .55);
+    }
+    c.track.sample(c.distance + 3.5, next, tangent);
+    const bend = 1 - clamp(c.direction.dot(tangent), -1, 1);
+    const desired = Math.min(c.cruise / (1 + 5 * bend), permittedSpeed(limit, 3));
+    c.speed = approach(c.speed, desired, (desired < c.speed ? 4.2 : 1.65) * dt);
+    const advance = Math.min(c.speed * dt, Math.max(0, limit));
+    c.speed = advance / dt;
+    c.distance += advance;
+    c.odometer += advance;
+    c.track.sample(c.distance, c.position, c.direction);
+  }
+  function posePerson(p, dt, camera) {
+    const distance = p.position.distanceToSquared(camera.position);
+    p.visible = distance < 63 ** 2 && inView(p.position, 2.1);
+    p.poseTime += dt;
+    if (p.visible) renderedPeople++;
+    const detailed = p.visible && distance < (p.model.parent ? 15 ** 2 : 13 ** 2);
+    if (!detailed) {
+      if (p.model.parent) streetRoot.remove(p.model);
+      if (p.visible) distant.add(p, camera);
+      p.lastPose = -1;
+      return;
+    }
+    if (!p.model.parent) streetRoot.add(p.model);
+    p.model.position.copy(p.position);
+    p.model.rotation.y = p.heading;
+    const interval = distance < 14 ** 2 ? 0 : distance < 29 ** 2 ? 1 / 15 : 1 / 6;
+    if (p.poseTime < interval && p.lastPose >= 0) return;
+    const elapsed = Math.min(p.poseTime, .25);
+    p.poseTime = 0;
+    p.lastPose = time;
+    const w = clamp(p.speed / .65, 0, 1);
+    p.walk.setEffectiveWeight(w);
+    p.idle.setEffectiveWeight(1 - w);
+    p.walk.time = p.stridePhase * p.walk.getClip().duration;
+    p.walk.timeScale = 0;
+    p.mixer.update(elapsed);
+    // Normalize the animated supporting foot in model space, before yaw
+    // or floor height is applied. A lifted swing foot stays lifted.
+    p.group.position.y = 0;
+    p.group.updateMatrix();
+    p.model.updateWorldMatrix(true, true);
+    let lift = Infinity;
+    for (const f of p.feet) lift = Math.min(lift, f.bone.getWorldPosition(foot).y - p.position.y - f.sole);
+    if (Number.isFinite(lift)) p.group.position.y = -clamp(lift, -.30, .30);
+  }
+  const api = {
+    ready: true,
+    cars,
+    people,
+    air,
+    signals,
+    get lastCPU() {
+      return lastCPU;
+    },
+    diagnostic() {
+      const sorted = Array.from(timings).sort((a, b) => a - b);
+      return 'Population · voitures ' + renderedCars + '/' + cars.length + ' · volants ' + renderedAir + '/' +
+          air.length + ' · passants ' + renderedPeople + '/' + people.length + ' · CPU p95 ' +
+          sorted[170].toFixed(2) + ' ms';
+    },
+    update(dt, player, camera, inside) {
+      const before = performance.now();
+      time += dt;
+      camera.updateMatrixWorld();
+      frustum.setFromProjectionMatrix(
+          view.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+      const nearPlayer = !inside && player.y < 8 && player.y > -3;
+      nearTime += dt;
+      // Keep the view through the suite window live, but release distant
+      // street AI and skinning from the per-frame update budget.
+      if (nearTime > 0 && (nearPlayer || nearTime >= .1)) {
+        const step = Math.min(nearTime, .15);
+        nearTime = 0;
+        depot.update(cars, step, player, camera);
+        updateSignals();
+        reserveMerge();
+        for (const p of people) pedestrianStep(p, step, player, nearPlayer);
+        for (const c of cars) carStep(c, step, player, camera, nearPlayer);
+      }
+      renderedCars = 0;
+      renderedPeople = 0;
+      renderedAir = 0;
+      const streetVisible = camera.position.y < 125 && camera.position.y > -12;
+      if (streetVisible) {
+        if (!streetRoot.parent) root.add(streetRoot);
+        for (const c of cars) {
+          c.visible = !c.offstage && c.position.distanceToSquared(camera.position) < 125 ** 2 &&
+              inView(c.position, 3.6);
+          if (c.visible) renderedCars++;
+        }
+        drawFleet();
+        distant.begin();
+        for (const p of people) posePerson(p, dt, camera);
+        distant.end();
+      } else if (streetRoot.parent)
+        root.remove(streetRoot);
+      renderedAir = drawAir(dt, inView);
+      lastCPU = performance.now() - before;
+      timings[cursor++ % timings.length] = lastCPU;
+    },
+    dispose() {
+      root.add(streetRoot);
+      for (const p of people) {
+        p.mixer.stopAllAction();
+        p.mixer.uncacheRoot(p.group);
+        root.add(p.model);
+      }
+      // Templates and clones share geometry and materials. Let the world
+      // disposer visit the whole ownership tree once, including hidden meshes.
+      for (const rig of rigs) {
+        rig.scene.visible = false;
+        root.add(rig.scene);
+      }
+    },
+  };
+  return api;
+}

@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import { AssetManager } from './src/loaders/AssetManager.js';
 import { buildBareLegs, buildFlipFlops, buildSleeves } from './limbs.js?v=45';
 import { buildKimono } from './kimono.js?v=27';
+import { createSwimPose } from './playerSwimPose.js';
 
 // Keep only rotation tracks (+ pelvis position): scale tracks and the other
 // constant rest-offset position tracks fight the rig.
@@ -2593,7 +2594,7 @@ export class Player {
 
   // Turn the hand about the wrist so the fingers run along `aimLocal` and the
   // palm faces `palmLocal` (both pose-root directions).
-  aimRestingHand(side, aimLocal, palmLocal) {
+  aimRestingHand(side, aimLocal, palmLocal, curl = HAND_CURL) {
     const hand = this.bones[`hand_${side}`];
     const middle = this.bones[`middle_01_${side}`];
     const index = this.bones[`index_01_${side}`];
@@ -2623,7 +2624,7 @@ export class Player {
     // Fingers loosely curled round the toy rather than splayed flat.
     for (const finger of ['index', 'middle', 'ring', 'pinky']) {
       for (const joint of ['01', '02', '03']) {
-        this.bones[`${finger}_${joint}_${side}`]?.rotateZ(HAND_CURL);
+        this.bones[`${finger}_${joint}_${side}`]?.rotateZ(curl);
       }
     }
     this.poseRoot.updateMatrixWorld(true);
@@ -2921,7 +2922,7 @@ export class Player {
     const hsp = Math.hypot(vel.x, vel.z);
     if (Number.isFinite(facingYaw)) {
       this.yaw = facingYaw;
-    } else if (hsp > 1.2) {
+    } else if (hsp > (mode === 'swim' ? .22 : 1.2)) {
       const target = Math.atan2(vel.x, vel.z);
       let d = (target - this.yaw) % (Math.PI * 2);
       if (d > Math.PI) d -= Math.PI * 2;
@@ -2961,23 +2962,8 @@ export class Player {
     } else if (posture === 'kneel') {
       this.applyKneelingPose(ctx.floorY);
     }
-    if (mode === 'swim') {
-      this.resetHeldPose();
-      this.poseRoot.rotation.x = Math.PI / 2;
-      this.poseRoot.position.y = 1.25;
-      const t = ctx.elapsedTime ?? 0;
-      for (const side of ['l','r']) {
-        const phase = t * 3 + (side === 'l' ? 0 : Math.PI);
-        for (const joint of ['upperarm','lowerarm']) {
-          const bone=this.bones[`${joint}_${side}`],rest=this.restRotation?.get(`${joint}_${side}`);
-          if(bone&&rest)bone.quaternion.copy(rest);
-        }
-        this.bones[`upperarm_${side}`]?.rotateZ((side === 'l' ? 1 : -1) * (1.3 + Math.sin(phase) * .7));
-        this.bones[`lowerarm_${side}`]?.rotateZ(.3 * Math.sin(phase));
-        this.bones[`thigh_${side}`]?.rotateZ(Math.sin(phase) * .16);
-        this.bones[`calf_${side}`]?.rotateZ(.12 + Math.max(0,Math.sin(phase)) * .2);
-      }
-    }
+    if (mode === 'swim') this.swimPose ??= createSwimPose(this);
+    this.swimPose?.update(ctx, hsp);
     // The pack comes off when she sits: hidden off her back and set down on
     // the floor beside the seat (updateBackpackProp). After the pose, so it
     // reads the settled seat height.

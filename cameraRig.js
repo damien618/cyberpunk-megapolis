@@ -25,8 +25,9 @@ const SIDE_VIEW_OFFSETS = [
 const MIN_READABLE_BOOM = 1.2;
 
 export class CameraRig {
-  constructor(camera, boxWorld, sideViewArea = null) {
+  constructor(camera, boxWorld, sideViewArea = null, cameraFloor = null) {
     this.sideViewArea = sideViewArea;
+    this.cameraFloor = cameraFloor;
     this.camera = camera;
     this.bw = boxWorld;
     this.smoothLook = new THREE.Vector3();
@@ -35,6 +36,7 @@ export class CameraRig {
     this.fov = camera.fov;
     this.roll = 0;
     this.occlusionAngle = 0;
+    this.returnFromSideView = false;
     this.prevYaw = null;
     this.initialized = false;
 
@@ -50,6 +52,15 @@ export class CameraRig {
     this.fromPos.copy(camera.position);
     this.fromQuat.copy(camera.quaternion);
     this.blendT = this.blendDur = dur;
+  }
+
+  resetFraming(distance = this.dist) {
+    this.dist = distance;
+    this.collT = 1;
+    this.occlusionAngle = 0;
+    this.returnFromSideView = false;
+    this.prevYaw = null;
+    this.initialized = false;
   }
 
   forward(out, input) {
@@ -118,12 +129,25 @@ export class CameraRig {
     else if (ctrl.mode === 'kneel') targetDist = 2.4;
     else if (ctrl.mode === 'lie') targetDist = ctrl.furnitureCamera?.distance ?? 2.35;
     this.dist += (targetDist - this.dist) * (1 - Math.exp(-4 * dt));
+    const sideView = this.sideViewArea?.(ctrl.pos);
+    const floor = this.cameraFloor?.(ctrl, sideView);
+    if (Number.isFinite(floor)) {
+      // Shortening the boom against the ground would put the lens back by
+      // the avatar's feet. Limit the angle while keeping the camera back.
+      const maxSlope = THREE.MathUtils.clamp((this.smoothLook.y - floor) / this.dist, 0, 1);
+      if (_dir.y > maxSlope) {
+        const horizontal = Math.sqrt(1 - maxSlope * maxSlope) / Math.hypot(_dir.x, _dir.z);
+        _dir.set(_dir.x * horizontal, maxSlope, _dir.z * horizontal);
+      }
+    }
 
     // occlusion: snap in, ease back out. The Ferris ride looks at the bay
     // through the wheel; pulling in against the terrace would bury the
     // camera in the cabin.
     const nearby = ctrl.mode === 'ride' ? [] : this.bw.queryNearby(this.smoothLook.x, this.smoothLook.z, this.dist + 12);
+    let blockedBySurface = false;
     const collisionT = direction => {
+      blockedBySurface = false;
       if (ctrl.mode === 'ride') return 1;
       _desired.copy(this.smoothLook).addScaledVector(direction, -this.dist);
       if (Number.isFinite(ctrl.furnitureCamera?.minY)) _desired.y = Math.max(_desired.y, ctrl.furnitureCamera.minY);
@@ -131,6 +155,15 @@ export class CameraRig {
       for (const idx of nearby) {
         const b = this.bw.aabbs[idx];
         if (!b.collide || b.camBlock === false) continue;
+        if (b.cameraSurface) {
+          if (segmentAABB(this.smoothLook, _desired, b, 0) >= 1) continue;
+          const hit = b.cameraSurface(this.smoothLook, _desired);
+          if (hit < result) {
+            result = hit;
+            blockedBySurface = true;
+          }
+          continue;
+        }
         // Some imported building materials have one coarse box around a
         // hollow interior. If the player is already inside that box it cannot
         // describe a wall between the player and camera; exact interior boxes
@@ -140,7 +173,10 @@ export class CameraRig {
           this.smoothLook.z > b.z0 && this.smoothLook.z < b.z1;
         if (startsInside && !b.prop) continue;
         const hit = segmentAABB(this.smoothLook, _desired, b, 0.28);
-        if (hit < result) result = hit;
+        if (hit < result) {
+          result = hit;
+          blockedBySurface = false;
+        }
       }
       return result;
     };
@@ -163,14 +199,27 @@ export class CameraRig {
     const turning = yawRate > 0.2;
 
     const previousAngle = this.occlusionAngle;
-    const sideView = this.sideViewArea?.(ctrl.pos);
     const readableBoom = Math.min(1.75, this.dist * 0.72);
     rotatedDirection(this.occlusionAngle, _camDir);
-    const currentBoom = this.dist * collisionT(_camDir) * 0.97;
+    let currentBoom = this.dist * collisionT(_camDir) * 0.97;
+    const surfaceTooClose = blockedBySurface && currentBoom < 0.9;
+    let leveledUnderSurface = false;
+    if (blockedBySurface && currentBoom < readableBoom && _dir.y < 0) {
+      // A low overhead surface can block every orbit angle at the requested
+      // pitch. Check a flatter boom before bringing the lens into the avatar.
+      _camDir.y = 0;
+      _camDir.normalize();
+      const levelBoom = this.dist * collisionT(_camDir) * 0.97;
+      if (levelBoom > currentBoom) {
+        _dir.y = 0;
+        currentBoom = levelBoom;
+        leveledUnderSurface = true;
+      }
+    }
 
     if (ctrl.mode === 'ride') {
       this.occlusionAngle = 0;
-    } else if (turning) {
+    } else if (turning && (!surfaceTooClose || currentBoom >= 0.9)) {
       // Carry the offset through indoor turns so the view follows the full
       // input in either direction. Recenter once the turn ends and has room.
       if (!sideView) {
@@ -200,7 +249,7 @@ export class CameraRig {
         while (da < -Math.PI) da += Math.PI * 2;
         this.occlusionAngle += da * (1 - Math.exp(-7 * dt));
       }
-    } else if (sideView && Math.abs(previousAngle) > 0) {
+    } else if ((sideView || this.returnFromSideView) && Math.abs(previousAngle) > 0) {
       // Return behind the player as they clear the wall, while keeping enough
       // room at every intermediate angle. The margin avoids reselecting the
       // side angle on the next frame.
@@ -208,13 +257,14 @@ export class CameraRig {
       rotatedDirection(next, _camDir);
       if (this.dist * collisionT(_camDir) * 0.97 >= readableBoom + 0.08) this.occlusionAngle = next;
     }
+    this.returnFromSideView = Boolean((sideView || this.returnFromSideView) && this.occlusionAngle);
 
     rotatedDirection(this.occlusionAngle, _camDir);
     const t = collisionT(_camDir);
     if (ctrl.mode === 'ride') { this.collT = 1; this.occlusionAngle = 0; }
     // A collision fraction belongs to one ray only. Carrying the old fraction
     // onto a newly clear side angle would keep the lens trapped in the avatar.
-    else if (Math.abs(this.occlusionAngle - previousAngle) > 0.001) this.collT = t;
+    else if (leveledUnderSurface || Math.abs(this.occlusionAngle - previousAngle) > 0.001) this.collT = t;
     else if (t < this.collT) this.collT = t;
     else this.collT += (t - this.collT) * (1 - Math.exp(-3.5 * dt));
 

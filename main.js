@@ -22,8 +22,11 @@ import {
 import * as BufferGeometryUtils from 'three/addons/utils/BufferGeometryUtils.js';
 import { Player } from './player.js?v=20260922-plush-hug6';
 import { buildCar, carBounds } from './cars.js?v=8-optics';
-import { buildLevel7Interior } from './level7Apartment.js?v=704-door';
+import { buildLevel7Interior } from './level7Apartment.js?v=704-door-clearance';
 import { buildNeonMarket } from './neonMarket.js?v=konbini-street';
+import { buildTrafficDepot } from './megapolisDepot.js';
+import { createMegapolisPopulation } from './megapolisPopulation.js';
+import { adjustGroundPlacement } from './megapolisGround.js';
 import { createMemoryHUD } from './src/debug/MemoryHUD.js';
 import {
   preprocessCityPlacements,
@@ -31,7 +34,7 @@ import {
   buildArticulatedSkyscrapers,
   enrichCombinedBuildings,
   buildEnhancedPodiums,
-} from './megapolisBuildings.js?v=1';
+} from './megapolisBuildings.js?v=2';
 
 // build stamp: shown in the HUD + console so a stale-cache session is
 // recognizable at a glance (a mixed old/new module graph once reproduced the
@@ -691,6 +694,13 @@ function matFor(name) {
     m.polygonOffset = true; m.polygonOffsetFactor = -2; m.polygonOffsetUnits = -2;
     m.envMapIntensity = 1.35;
   }
+  if (name === 'CP_Road_Markings' || name === 'CP_Metal_Pedestrian') {
+    // Keep paint and crossing strips above their base in the depth buffer
+    // without changing the walking height.
+    m.polygonOffset = true;
+    m.polygonOffsetFactor = -2;
+    m.polygonOffsetUnits = -4;
+  }
   if (isAsphalt) {
     m = upgradeToWetAsphalt(m, {
       roughness: i.metalTex ? 0.45 : m.roughness,
@@ -924,15 +934,10 @@ const fixSign = pl => {   // snap authored-floating billboards onto the nearest 
   return pl;
 };
 for (let pl of SCENE.placements) {
+  // These seven templates are staged together below the map for air traffic.
+  if (pl.p.startsWith('CP_Air_Traffic_') && pl.t[1] === -25.5) continue;
   if (pl.p === 'CP_Garbage_03' && Math.hypot(convPos(pl.t).x - (-47.2), convPos(pl.t).z - 6.8) < 1.5) {
     continue;
-  }
-  // The three infill tiles by the charging bays overlap the curb island and
-  // adjoining sidewalks at y=0. Set them below those surfaces but above the
-  // road so the exposed strip still provides continuous ground.
-  if (pl.p === 'CP_Sidewalk_C_8x4m' && pl.t[1] === 0 && pl.t[2] === -5 &&
-      [90, 98, 106].includes(pl.t[0])) {
-    pl = { ...pl, t: [pl.t[0], -0.02, pl.t[2]] };
   }
   const k = pl.p + '|' + pl.t.map(v => v.toFixed(2)).join(',');
   const prev = dupSeen.get(k);
@@ -950,7 +955,8 @@ const {
   distSkyscrapers,
 } = preprocessCityPlacements({ THREE, placements, convPos, convQuat, bakePrefab });
 const byPrefab = new Map();
-for (const pl of cityPlacements) {
+for (const placement of cityPlacements) {
+  const pl = adjustGroundPlacement(placement);
   if (!byPrefab.has(pl.p)) byPrefab.set(pl.p, []);
   byPrefab.get(pl.p).push(pl);
 }
@@ -1128,7 +1134,8 @@ for (const [prefabName, list] of byPrefab) {
       const im = new THREE.InstancedMesh(geo, material, group.length);
       im.userData.prefab = prefabName;
       group.forEach((pl, i) => {
-        _m.compose(convPos(pl.t), convQuat(pl.r), _s.set(pl.s[0], pl.s[1], pl.s[2]));
+        const translation = mat.name === 'CP_Deck' ? adjustGroundPlacement(pl, mat.name).t : pl.t;
+        _m.compose(convPos(translation), convQuat(pl.r), _s.set(pl.s[0], pl.s[1], pl.s[2]));
         im.setMatrixAt(i, _m);
       });
       im.instanceMatrix.needsUpdate = true;
@@ -1790,6 +1797,9 @@ travelCollider.setMatrixAt(0, new THREE.Matrix4().compose(
 travelCollider.instanceMatrix.needsUpdate = true;
 world.add(travelCollider);
 
+let trafficDepot = PERF.get('population') === 'off' ? null : buildTrafficDepot(world);
+if (trafficDepot) scene.add(trafficDepot.door);
+
 const bw = buildCityBoxes(world);
 console.log(`city boxes: ${bw.aabbs.length} (${bw.aabbs.filter(b => b.collide).length} collidable)`);
 
@@ -1831,6 +1841,20 @@ function normalizeForBatch(srcGeo) {
 }
 
 const batchManagers = [];
+const buildingDetails = [];
+const detailCullPosition = new THREE.Vector3(Infinity, Infinity, Infinity);
+function updateBuildingDetailVisibility() {
+  const view = camera.position;
+  if (detailCullPosition.distanceToSquared(view) < 16) return;
+  detailCullPosition.copy(view);
+  for (const detail of buildingDetails) {
+    const visible = view.distanceToSquared(detail.position) <=
+      (detail.visible ? detail.hideDistanceSq : detail.showDistanceSq);
+    if (visible === detail.visible) continue;
+    detail.mesh.setVisibleAt(detail.id, visible);
+    detail.visible = visible;
+  }
+}
 const roadModule = /^CP_Road_(?:2x2m|4x4m|8x8m)$/;
 const mainRoadTiles = SCENE.placements
   .filter(({ p, t }) => roadModule.test(p) && Math.abs(t[1]) < 1)
@@ -1868,24 +1892,30 @@ function nearMainRoad(x, z, radius) {
 
   const matBuckets = new Map();
   const _instM = new THREE.Matrix4();
-  const pushBatchEntry = (mat, rawGeo, matrix) => {
+  const pushBatchEntry = (mat, rawGeo, matrix, noShadow = false, detailRange = 0) => {
     if (!mat || !rawGeo) return;
     const geo = normalizeForBatch(rawGeo);
-    let b = matBuckets.get(mat);
+    const castShadow = !noShadow && !mat.isMeshBasicMaterial && !mat.transparent;
+    const key = `${mat.uuid}:${castShadow}`;
+    let b = matBuckets.get(key);
     if (!b) {
-      b = { mat, uniqueGeos: new Map(), items: [] };
-      matBuckets.set(mat, b);
+      b = { mat, castShadow, uniqueGeos: new Map(), items: [] };
+      matBuckets.set(key, b);
     }
     b.uniqueGeos.set(geo.uuid, geo);
-    b.items.push({ geo, matrix });
+    b.items.push({ geo, matrix, detailRange });
   };
 
   for (const child of collisionWorld.children) {
     if (child.isInstancedMesh) {
-      if (child.count === 0 || child.userData.prefab === '__travel_car') continue;
+      const { prefab, skipCollide, detailRange } = child.userData;
+      if (child.count === 0 || prefab === '__travel_car') continue;
+      // Only generated details use the boolean flag. Authored cutouts use
+      // per-instance arrays and keep their original shadow behavior.
+      const noShadow = skipCollide === true || prefab?.startsWith('__LOD');
       for (let i = 0; i < child.count; i++) {
         child.getMatrixAt(i, _instM);
-        pushBatchEntry(streetMaterial(child, _instM), child.geometry, _instM.clone());
+        pushBatchEntry(streetMaterial(child, _instM), child.geometry, _instM.clone(), noShadow, detailRange);
       }
     } else if (child.userData?.sceneBuiltin) {
       pushBatchEntry(child.material, child.geometry, child.matrix.clone());
@@ -1895,7 +1925,7 @@ function nearMainRoad(x, z, radius) {
     pushBatchEntry(item.mat, item.geo, item.matrix);
   }
 
-  for (const { mat, uniqueGeos, items } of matBuckets.values()) {
+  for (const { mat, castShadow, uniqueGeos, items } of matBuckets.values()) {
     if (!items.length) continue;
     let totalVerts = 0;
     let totalIndices = 0;
@@ -1903,14 +1933,28 @@ function nearMainRoad(x, z, radius) {
       totalVerts += g.attributes.position.count;
       totalIndices += g.index ? g.index.count : 0;
     }
-    const isUnlitOrDecal = Boolean(mat.isMeshBasicMaterial || mat.transparent);
+    const trackInstances = items.some(item => item.detailRange > 0);
     const bm = new UrbanPropBatchManager(mat, items.length, totalVerts, totalIndices, {
-      castShadow: !isUnlitOrDecal,
+      castShadow,
       receiveShadow: !mat.isMeshBasicMaterial,
+      trackInstances,
     });
-    for (const { geo, matrix } of items) {
+    for (const { geo, matrix, detailRange } of items) {
       bm.addProp(geo, matrix);
+      if (detailRange > 0) {
+        const { bucket, instanceId } = bm.instances.at(-1);
+        if (!geo.boundingSphere) geo.computeBoundingSphere();
+        buildingDetails.push({
+          mesh: bucket,
+          id: instanceId,
+          position: geo.boundingSphere.center.clone().applyMatrix4(matrix),
+          showDistanceSq: detailRange ** 2,
+          hideDistanceSq: (detailRange + 12) ** 2,
+          visible: true,
+        });
+      }
     }
+    bm.instances.length = 0;
     bm.finalizeBounds();
     if (mat.transparent) {
       for (const batchMesh of bm.batches) batchMesh.renderOrder = 2;
@@ -1933,7 +1977,7 @@ function groundRayHit(x, z, yFrom, far, capY = Infinity) {
   let best = null;
   for (const group of [collisionWorld, world]) {
     for (const mesh of group.children) {
-      if (!mesh.isMesh || mesh.isBatchedMesh) continue;
+      if (!mesh.isMesh || mesh.isBatchedMesh || mesh.userData.skipCollide === true) continue;
       if (mesh.userData?.prefab === '__travel_car') continue;
       // Clouds, decals and other blended planes must never become walkable just
       // because they momentarily face upward.
@@ -2024,7 +2068,7 @@ function castRay(origin, dir, far, verifyBox = null) {
   _castRC.far = far;
   let best = null;
   for (const im of collisionWorld.children) {
-    if (!im.isInstancedMesh) continue;
+    if (!im.isInstancedMesh || im.userData.skipCollide === true) continue;
     const hits = _castRC.intersectObject(im, false);
     for (const h of hits) {
       if (h.point.x > -49.6 && h.point.x < -46.4 &&
@@ -2388,10 +2432,10 @@ function leaveApartmentFurniture() {
 function updateTravelInteraction(dt = 0.016) {
   furnitureInteractionCooldown = Math.max(0, furnitureInteractionCooldown - dt);
 
-  const { bathroom, kitchenette } = level7;
-  const door = bathroom.door;
+  const { bathroom, kitchenette, entryDoor } = level7;
   if (phase === 'play') {
-    door.update(dt, ctrl.pos);
+    bathroom.door.update(dt, ctrl.pos);
+    entryDoor.update(dt, ctrl.pos);
     kitchenette.update(dt, ctrl.pos);
   }
 
@@ -2426,15 +2470,23 @@ function updateTravelInteraction(dt = 0.016) {
     return false;
   }
 
-  if (door.inReach(ctrl.pos)) {
+  const atEntry = entryDoor.inReach(ctrl.pos) && !bathroom.door.inReach(ctrl.pos);
+  const door = atEntry ? entryDoor : bathroom.door;
+  if (atEntry || door.inReach(ctrl.pos)) {
     if (door.moving()) {
       setTravelPrompt(false);
     } else {
       const verb = door.isOpen() ? 'Fermer' : 'Ouvrir';
-      setTravelPrompt(true, `E · ${verb} la porte de la salle de bain`);
+      const room = atEntry ? 'la suite 704' : 'la salle de bain';
+      setTravelPrompt(true, `E · ${verb} la porte de ${room}`, !atEntry);
       if (travelActionRequested || input.pressed('KeyE') || input.pressed('Enter') || input.pressed('LMB')) {
         travelActionRequested = false;
-        if (!door.toggle(ctrl.pos)) showMsg('Éloignez-vous du seuil pour fermer la porte.', 1.5);
+        if (!door.toggle(ctrl.pos)) {
+          const nextAction = verb === 'Fermer' ? 'se fermera' : 's’ouvrira';
+          showMsg(atEntry
+            ? `La porte ${nextAction} dès que tu dégages le passage.`
+            : 'Éloignez-vous du seuil pour fermer la porte.', atEntry ? 3 : 1.5);
+        }
         setTravelPrompt(false);
         return true;
       }
@@ -2653,6 +2705,14 @@ if (memoryHUD) {
 }
 applyPreset('dusk');
 
+// Give moving actors their own scene group, outside static batching and collision.
+let population = PERF.get('population') === 'off' ? null : await createMegapolisPopulation({
+  scene, world, collisionWorld, bakePrefab, renderer, castRay, depot: trafficDepot,
+  markers: SCENE.placements.filter(pl => pl.p === 'CP_AirTrafficLane').map(pl => convPos(pl.t)),
+});
+window.__population = population;
+if (memoryHUD && population) memoryHUD.populationLine = () => population.diagnostic();
+
 // ---------- loop ----------
 const camDir = new THREE.Vector3();
 let frames = 0, fpsT = performance.now(), fps = 0;
@@ -2751,11 +2811,13 @@ function animate() {
     }
   }
 
+  if (phase !== 'pause') population?.update(dt, ctrl.pos, camera, inApartment || phase === 'menu');
   skyDome.position.copy(camera.position);
   for (const c of cloudMeshes) c.quaternion.copy(camera.quaternion);   // clouds = billboards
   skyUniforms.uTime.value += dt;
   updateLightZones();
   updateStreetLights();
+  updateBuildingDetailVisibility();
   csm.update();
   level7.bathroom.updateMirror(camera);
   if (PERF.has('nopost')) renderer.render(scene, camera); else postProcessing.render(dt);
@@ -2829,6 +2891,9 @@ registerWorldLifecycle('city', {
   ],
   onDispose: () => {
     worldDisposed = true;
+    population?.dispose();
+    population = null;
+    trafficDepot = null;
     memoryHUD?.dispose();
     setTravelPrompt(false);
     $('stats')?.classList.remove('on');
@@ -2870,6 +2935,7 @@ registerWorldLifecycle('city', {
     SceneDisposer.disposeScene(collisionWorld);
     collisionWorld.clear();
     interiorCollisionMeshes.length = 0;
+    buildingDetails.length = 0;
 
     for (const cache of [texCache, charTexCache, ormCache, charOrmCache]) {
       for (const k in cache) {
@@ -2903,7 +2969,7 @@ registerWorldLifecycle('city', {
       '__world', '__camera', '__ctrl', '__input', '__renderer',
       '__startGame', '__tp', '__lookAt', '__groundAt', '__castRay',
       '__composer', '__postProcessing', '__lightZones', '__megapolisTravel',
-      '__showMenu', '__player', '__freeCam', '__fcPos', '__fcLook',
+      '__population', '__showMenu', '__player', '__freeCam', '__fcPos', '__fcLook',
     ]) {
       delete window[k];
     }

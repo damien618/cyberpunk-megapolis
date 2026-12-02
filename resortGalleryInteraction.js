@@ -2,96 +2,13 @@ import * as THREE from 'three';
 
 // Interaction pour la galerie Matisse :
 // 1. Détection via Raycaster et proximité orientée face aux toiles (Mesh).
-// 2. Invite HUD discrète superposée au canevas ("Appuyez pour zoomer" / [E] / [Clic gauche]).
+// 2. Invite d’action partagée, activable avec E ou au clic.
 // 3. Libération du pointer lock à l'apparition de l'invite pour figer la caméra et
 //    libérer la souris afin de pouvoir cliquer sur le bouton ou la toile (comme sur les autres maps).
 // 4. Modale plein écran avec reproduction HD, métadonnées complètes, fond sombre et transition douce.
 // 5. Fermeture par la croix ou touche Échap avec réactivation immédiate des contrôles et du verrouillage.
 
 const CSS = `
-/* --- Prompt HUD discret --- */
-.art-prompt {
-  position: fixed;
-  bottom: 80px;
-  left: 50%;
-  transform: translateX(-50%) translateY(10px);
-  background: rgba(14, 18, 24, 0.92);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border: 1px solid rgba(216, 176, 96, 0.6);
-  border-radius: 8px;
-  padding: 10px 18px;
-  color: #f5eedb;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.55), 0 0 16px rgba(216, 176, 96, 0.25);
-  z-index: 1000;
-  pointer-events: auto;
-  cursor: pointer;
-  opacity: 0;
-  transition: opacity 0.25s ease, transform 0.25s cubic-bezier(0.16, 1, 0.3, 1), background 0.2s, border-color 0.2s;
-  user-select: none;
-}
-.art-prompt[hidden] { display: none; pointer-events: none; }
-.art-prompt:not([hidden]) {
-  opacity: 1;
-  transform: translateX(-50%) translateY(0);
-}
-.art-prompt:hover {
-  background: rgba(24, 30, 42, 0.98);
-  border-color: rgba(235, 195, 115, 0.95);
-  box-shadow: 0 10px 36px rgba(0, 0, 0, 0.65), 0 0 22px rgba(216, 176, 96, 0.45);
-}
-.art-prompt-icon {
-  font-size: 1.25rem;
-  line-height: 1;
-  filter: drop-shadow(0 0 4px rgba(216, 176, 96, 0.6));
-}
-.art-prompt-body {
-  display: flex;
-  flex-direction: column;
-  text-align: left;
-  gap: 3px;
-}
-.art-prompt-title {
-  font-family: Georgia, serif;
-  font-size: 0.96rem;
-  font-weight: 600;
-  color: #fff4d9;
-}
-.art-prompt-keys {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 0.78rem;
-  color: #baa888;
-}
-.art-prompt-kbd {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: rgba(216, 176, 96, 0.22);
-  border: 1px solid rgba(216, 176, 96, 0.7);
-  border-radius: 4px;
-  padding: 1px 6px;
-  font-family: inherit;
-  font-size: 0.74rem;
-  font-weight: 700;
-  color: #fff8e7;
-  letter-spacing: 0.02em;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
-}
-.art-prompt-sep {
-  font-size: 0.72rem;
-  color: #8c7e68;
-}
-.art-prompt-action {
-  font-size: 0.76rem;
-  color: #cbb898;
-}
-
 /* --- Modale Plein Écran --- */
 .art-modal {
   position: fixed;
@@ -212,22 +129,13 @@ export function createGalleryInteraction({ scene, camera, renderer, gallery, inp
   // 2. Construction des éléments DOM
   let promptEl = document.getElementById('artPrompt');
   if (!promptEl) {
-    promptEl = document.createElement('div');
+    promptEl = document.createElement('button');
     promptEl.id = 'artPrompt';
-    promptEl.className = 'art-prompt';
+    promptEl.type = 'button';
+    promptEl.className = 'action-prompt-anchor action-prompt-button';
+    promptEl.setAttribute('aria-keyshortcuts', 'E');
     promptEl.hidden = true;
-    promptEl.innerHTML = `
-      <span class="art-prompt-icon">🔍</span>
-      <div class="art-prompt-body">
-        <span class="art-prompt-title" id="artPromptTitle">Tableau</span>
-        <span class="art-prompt-keys">
-          <kbd class="art-prompt-kbd">E</kbd>
-          <span class="art-prompt-sep">ou</span>
-          <kbd class="art-prompt-kbd">Clic gauche</kbd>
-          <span class="art-prompt-action">pour zoomer</span>
-        </span>
-      </div>
-    `;
+    promptEl.innerHTML = 'E · Examiner « <span id="artPromptTitle">Tableau</span> »';
     document.body.appendChild(promptEl);
   }
 
@@ -430,7 +338,7 @@ export function createGalleryInteraction({ scene, camera, renderer, gallery, inp
     if (isOpen || !currentTarget || performance.now() < cooldownUntil) return;
     if (e.button === 0) { // Clic gauche
       // Si le clic vise un bouton UI comme le contrôleur de temps, laisser passer
-      if (e.target?.closest?.('#resortTimeControls, #overlay, #startBtn')) return;
+      if (e.target?.closest?.('#artPrompt, #resortTimeControls, #overlay, #startBtn')) return;
       e.preventDefault();
       e.stopPropagation();
       open(currentTarget);

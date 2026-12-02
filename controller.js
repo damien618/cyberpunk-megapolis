@@ -118,22 +118,26 @@ export class Controller {
       const bottom = support === null ? water.bottomY : Math.max(water.bottomY, support);
       const depth = water.surfaceY - bottom;
       if (this.mode !== 'swim' && depth > 1.2 && this.pos.y < water.surfaceY - .7 && this.vel.y <= 0) {
-        this.mode = 'swim'; this.webOn = false; this.vel.y = 0;
+        this.mode = 'swim';
+        this.webOn = false;
       }
       if (this.mode === 'swim') {
-        if (depth < .95) { this.mode = 'ground'; this.pos.y = bottom; this.prevY = bottom; }
+        if (depth < 1.05) { this.mode = 'ground'; this.pos.y = bottom; this.prevY = bottom; }
         else {
           const k = 1 - Math.exp(-5 * dt);
           this.vel.x += (_move.x * 2.2 - this.vel.x) * k;
           this.vel.z += (_move.z * 2.2 - this.vel.z) * k;
           this.vel.y = 0; this.prevY = this.pos.y;
           this.pos.x += this.vel.x * dt; this.pos.z += this.vel.z * dt;
-          this.pos.y = water.surfaceY - 1.1;
+          this.pos.y += (water.surfaceY - 1.1 - this.pos.y) * (1 - Math.exp(-7 * dt));
           this.resolveWalls(dt);
           return;
         }
       }
-    } else if (this.mode === 'swim') { this.mode = 'air'; }
+    } else {
+      this.waterY = undefined;
+      if (this.mode === 'swim') this.mode = 'air';
+    }
 
     // ------------------------------------------------ ground
     if (this.mode === 'ground') {
@@ -145,7 +149,8 @@ export class Controller {
         this.hasSafe = true;
         this.safeTimer = 0;
       }
-      const mult = this.speedMult || 1;
+      const wading = water ? THREE.MathUtils.smoothstep(water.surfaceY - this.pos.y, .12, .80) : 0;
+      const mult = (this.speedMult || 1) * (1 - .50 * wading);
       const maxSp = (shift ? SPRINT : WALK) * mult;
       const hsp = Math.hypot(this.vel.x, this.vel.z);
       const rate = hsp > SPRINT * mult + 1 ? 2.2 : 10;      // preserve landing momentum
@@ -532,7 +537,12 @@ export class Controller {
       // (rails & beams move slowly relative to us — 30 Hz coverage is plenty,
       // and tripling every-frame rays measurably hurt the step time)
       this._sweepPhase = !this._sweepPhase;
-      const heights = this._sweepPhase ? [0.95, 0.35] : [0.95, 1.5];
+      // Check low enough in the water to find the first submerged tread
+      // instead of a riser farther up.
+      const inWater = this.mode === 'swim' || (this.mode === 'ground' && this.pos.y < this.waterY - .1);
+      const stepProbeHeight = this.options.stepProbeHeight ?? 0.35;
+      const heights = inWater ? [0.95, 0.15, 0.29]
+        : this._sweepPhase ? [0.95, stepProbeHeight] : [0.95, 1.5];
       for (const hy of heights) {
         _o.set(this.pos.x - this.vel.x * dt, this.pos.y + hy, this.pos.z - this.vel.z * dt);
         const h = this.castFn(_o, _rdir, hsp * dt + R + 0.12);
