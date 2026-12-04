@@ -49,9 +49,10 @@ with sync_playwright() as pw:
             src=src.replace(original,"if (phase !== 'pause' && window.__profileTraffic !== false) population?.update")
             src += """
             const populationRoot=scene.getObjectByName('Megalopolis population');
+            const populationParent=populationRoot.parent;
             window.__toggleTraffic=on=>{
               window.__profileTraffic=on;
-              if(on) scene.add(populationRoot);else scene.remove(populationRoot);
+              if(on) populationParent.add(populationRoot);else populationRoot.removeFromParent();
             };
             """
         route.fulfill(content_type='application/javascript',body=src)

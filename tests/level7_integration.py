@@ -118,6 +118,13 @@ with sync_playwright() as p:
           && Math.abs(c.ctrl.pos.y-target[1]) < .25;
       };
 
+      // Walk off the east road onto the lower district deck, then climb back.
+      standAt([202, -.16, 15]);
+      for (const [name, target] of [
+        ['descend the east road shoulder', [218, -.412, 15]],
+        ['return from the district deck', [202, -.16, 15]],
+      ]) check(name, walk(target) && c.ctrl.mode === 'ground', c.ctrl.pos.toArray());
+
       // Every intended route stays usable, including the previously unsupported threshold.
       reset([-48, .02, 7.7]);
       for (const [name, target] of [

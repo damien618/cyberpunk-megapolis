@@ -24,9 +24,11 @@ import { Player } from './player.js?v=20260922-plush-hug6';
 import { buildCar, carBounds } from './cars.js?v=8-optics';
 import { buildLevel7Interior } from './level7Apartment.js?v=704-door-clearance';
 import { buildNeonMarket } from './neonMarket.js?v=konbini-street';
+import { createMetroService } from './megapolisMetro.js';
+import { cutMetroAccesses, METRO_ACCESSES, METRO_ACCESS_VOIDS, EAST_ACCESS, WEST_ACCESS } from './metroAccess.js';
 import { buildTrafficDepot } from './megapolisDepot.js';
 import { createMegapolisPopulation } from './megapolisPopulation.js';
-import { adjustGroundPlacement } from './megapolisGround.js';
+import { adjustGroundPlacement, buildStreetShoulders } from './megapolisGround.js';
 import { createMemoryHUD } from './src/debug/MemoryHUD.js';
 import {
   preprocessCityPlacements,
@@ -933,7 +935,19 @@ const fixSign = pl => {   // snap authored-floating billboards onto the nearest 
   }
   return pl;
 };
+// Keep the avenue lamp on solid pavement beside the new stair opening.
+for (const placement of SCENE.placements) {
+  const [x,,z] = placement.t;
+  if (placement.p === 'CP_Street_Lamp_03' && -x >= WEST_ACCESS.mouth.x0 && -x <= WEST_ACCESS.mouth.x1 &&
+      z > WEST_ACCESS.mouth.z0 && z < WEST_ACCESS.mouth.z1) {
+    placement.t[2] = WEST_ACCESS.mouth.z1 + .33;
+  }
+}
 for (let pl of SCENE.placements) {
+  // The working ticket gates replace the decorative row in the old concourse.
+  const [x,y,z] = pl.t;
+  if ((pl.p === 'CP_Metro_Turnstile' || pl.p === 'CP_Metro_Signage_01') &&
+      Math.abs(-x-EAST_ACCESS.center)<3 && Math.abs(z+EAST_ACCESS.gate)<1 && y>=0) continue;
   // These seven templates are staged together below the map for air traffic.
   if (pl.p.startsWith('CP_Air_Traffic_') && pl.t[1] === -25.5) continue;
   if (pl.p === 'CP_Garbage_03' && Math.hypot(convPos(pl.t).x - (-47.2), convPos(pl.t).z - 6.8) < 1.5) {
@@ -1131,13 +1145,30 @@ for (const [prefabName, list] of byPrefab) {
         continue;
       }
 
-      const im = new THREE.InstancedMesh(geo, material, group.length);
-      im.userData.prefab = prefabName;
-      group.forEach((pl, i) => {
+      const instances = [];
+      for (const pl of group) {
         const translation = mat.name === 'CP_Deck' ? adjustGroundPlacement(pl, mat.name).t : pl.t;
-        _m.compose(convPos(translation), convQuat(pl.r), _s.set(pl.s[0], pl.s[1], pl.s[2]));
-        im.setMatrixAt(i, _m);
-      });
+        const matrix = new THREE.Matrix4().compose(convPos(translation),convQuat(pl.r),_s.fromArray(pl.s));
+        const cut = cutMetroAccesses(geo,matrix);
+        if (!cut) {
+          instances.push(matrix);
+          continue;
+        }
+        if (!cut.getAttribute('position').count) { cut.dispose(); continue; }
+        const pavement = new THREE.InstancedMesh(cut,material,1);
+        pavement.userData.prefab = prefabName;
+        pavement.userData.skipCollide = [true];
+        pavement.setMatrixAt(0,matrix);
+        pavement.instanceMatrix.needsUpdate = true;
+        pavement.computeBoundingSphere();
+        if (mat.transparent) pavement.renderOrder = 2;
+        world.add(pavement);
+        drawMeshes++;
+      }
+      if (!instances.length) continue;
+      const im = new THREE.InstancedMesh(geo,material,instances.length);
+      im.userData.prefab = prefabName;
+      instances.forEach((matrix,i)=>im.setMatrixAt(i,matrix));
       im.instanceMatrix.needsUpdate = true;
       im.computeBoundingSphere();
       if (mat.transparent) im.renderOrder = 2;
@@ -1203,12 +1234,6 @@ for (const pl of cloudPlacements) {
   cloudMeshes.push(mesh);
 }
 
-// ---------- street-level paving over authored voids: REMOVED by user decision ----------
-// The paving grid (29.6k sidewalk quads at y=-0.02) z-fought with 128 authored
-// road/sidewalk pieces sharing those cells (8 cm apart) and read as a giant
-// forcibly-added dark lot. Falls into genuine holes are handled by the
-// lastSafe rescue instead.
-
 // ---------- landmarks (computed from placement data) ----------
 function centroid(pred) {
   const ps = SCENE.placements.filter(pl => pred(pl.p));
@@ -1221,59 +1246,42 @@ const bounds = new THREE.Box3();
 for (const pl of SCENE.placements) bounds.expandByPoint(convPos(pl.t));
 const center = bounds.getCenter(new THREE.Vector3());
 
-// invisible physics floor over authored voids; the visual slab sits 1 cm under
+// Base elevation of the visible slab and its walking surface.
 const SAFETY_FLOOR_Y = -1.24;
 // Deliberate openings in the safety slab (metro trench + stairwell). Keep the
 // definition shared by rendering and physics so a visible opening is also a
 // real opening, while the rest of the concrete slab remains solid.
-const SAFETY_FLOOR_HOLES = [
+const SUB_STREET_OPENINGS = [
   { x0: -20, z0: 20, x1: 20, z1: 92 },
   { x0: 112, z0: 88, x1: 132, z1: 108 },
 ];
+const SAFETY_FLOOR_HOLES = [...SUB_STREET_OPENINGS, ...METRO_ACCESSES.map(access => access.mouth)];
 const overSafetyFloorHole = (x, z) => SAFETY_FLOOR_HOLES.some(
   h => x > h.x0 && x < h.x1 && z > h.z0 && z < h.z1);
+const slabPadding = 80;
 const insideSafetyFloor = (x, z) =>
   !overSafetyFloorHole(x, z) &&
-  x > bounds.min.x - 20 && x < bounds.max.x + 20 &&
-  z > bounds.min.z - 20 && z < bounds.max.z + 20;
-
-// the pack's scene-native photo-carpet planes ("city from above" mattes) —
-// giant flat plain Meshes rendered above the slab. groundAt stands the player
-// on them; gen_belt.py keeps props off them.
-const matteRects = [];
-{
-  const _bb = new THREE.Box3();
-  for (const c of world.children) {
-    if (c.isInstancedMesh || !c.isMesh || !c.geometry) continue;
-    if (!c.geometry.boundingBox) c.geometry.computeBoundingBox();
-    _bb.copy(c.geometry.boundingBox).applyMatrix4(c.matrix);   // world group is at origin
-    if (_bb.max.x - _bb.min.x < 100 || _bb.max.z - _bb.min.z < 100) continue;
-    if (_bb.max.y <= SAFETY_FLOOR_Y) continue;           // below the slab: irrelevant
-    if (_bb.max.y > 5) continue;             // high sheet (pre-billboard cloud), not ground
-    if (_bb.max.y - _bb.min.y > 4) continue;             // not a flat carpet
-    matteRects.push({ x0: _bb.min.x, z0: _bb.min.z, x1: _bb.max.x, z1: _bb.max.z,
-                      y: _bb.max.y + 0.02 });
-  }
-  if (matteRects.length) console.log(`photo mattes: ${matteRects.length}`);
-}
+  x >= bounds.min.x - slabPadding && x <= bounds.max.x + slabPadding &&
+  z >= bounds.min.z - slabPadding && z <= bounds.max.z + slabPadding;
 
 // ---------- ground slab: the pack only paves the authored corridor + district
 // tiles; everywhere else the demo scene has NOTHING below street level (the
 // Unity demo camera never leaves the corridor). A city-wide asphalt slab turns
 // those authored voids into plain empty lots — no more sky-under-your-feet —
-// and gives the invisible safety floor a visible surface. Kept OUT of `world`
-// so it never enters collision raycasts or city boxes.
+// and gives the invisible safety floor a visible surface. Exclude the render
+// meshes from collision rays since streetFillHeightAt supplies their support.
 const slabEdgeItems = [];
+let streetFillHeightAt;
 {
-  const pad = 80;
+  const pad = slabPadding;
   const x0 = bounds.min.x - pad, x1 = bounds.max.x + pad;
   const z0 = bounds.min.z - pad, z1 = bounds.max.z + pad;
   const shape = new THREE.Shape([
     new THREE.Vector2(x0, z0), new THREE.Vector2(x1, z0),
     new THREE.Vector2(x1, z1), new THREE.Vector2(x0, z1),
   ]);
-  // probed open-air sub-street areas (metro trench, stairwell) stay open
-  for (const { x0: hx0, z0: hz0, x1: hx1, z1: hz1 } of SAFETY_FLOOR_HOLES) {
+  // The buried slab also leaves room beneath the sidewalk over the covered stairs.
+  for (const {x0:hx0,z0:hz0,x1:hx1,z1:hz1} of [...SUB_STREET_OPENINGS,...METRO_ACCESSES.map(access => access.foundation)]) {
     shape.holes.push(new THREE.Path([
       new THREE.Vector2(hx0, hz0), new THREE.Vector2(hx1, hz0),
       new THREE.Vector2(hx1, hz1), new THREE.Vector2(hx0, hz1),
@@ -1343,53 +1351,57 @@ float slabNoise(vec2 p){
   const slab = new THREE.Mesh(new THREE.ShapeGeometry(shape).rotateX(Math.PI / 2), slabMat);
   // BELOW every authored surface: the slum districts' own grounds sit at
   // y≈-1..-0.42 — a slab at street level buried them (and all their clutter)
-  slab.position.y = SAFETY_FLOOR_Y - 0.01;
+  slab.position.y = SAFETY_FLOOR_Y;
   slab.receiveShadow = true;
-  scene.add(slab);
+  slab.userData.skipCollide = true;
+  world.add(slab);
 
-  function addRoadConnection(name, x, z) {
-    const geometry = new THREE.PlaneGeometry(1, 1, x.length - 1, z.length - 1);
-    const positions = geometry.getAttribute('position');
-    const uvs = geometry.getAttribute('uv');
-    for (let row = 0; row < z.length; row++) {
-      for (let col = 0; col < x.length; col++) {
-        const i = row * x.length + col;
-        const edge = row === 0 || row === z.length - 1 || col === 0 || col === x.length - 1;
-        positions.setXYZ(i, x[col], edge ? SAFETY_FLOOR_Y - 0.03 : -0.13, z[row]);
-        uvs.setXY(i, x[col], z[row]);
-      }
+  // Extend the actual street kit outlines, including rotated/scaled modules.
+  // Preserve the three longer links between otherwise disconnected road ends.
+  const footprints = [
+    {min: {x: -128, z: -18}, max: {x: -58, z: 16}},
+    ...[[-84.1133, 30.83], [200.9432, 10.2]].map(([x, z]) => ({
+      min: {x: x - 4.5, z: z - 2}, max: {x: x + 4.5, z: z + 4},
+    })),
+  ];
+  for (const mesh of world.children) {
+    if (!mesh.isInstancedMesh || !/^CP_(Road_[248]x[248]m$|Sidewalk_)/.test(mesh.userData.prefab)) continue;
+    mesh.geometry.computeBoundingBox();
+    for (let i = 0; i < mesh.count; i++) {
+      mesh.getMatrixAt(i, _m);
+      const box = mesh.geometry.boundingBox.clone().applyMatrix4(_m);
+      if (Math.abs(box.max.y) < 0.5) footprints.push(box);
     }
-    geometry.computeVertexNormals();
-    const connection = new THREE.Mesh(geometry, roadConnectionMat);
-    connection.name = name;
-    connection.receiveShadow = true;
-    // The city ground raycast uses this same surface for foot support.
-    world.add(connection);
   }
-
-  addRoadConnection('Avenue continuous ground', [-134, -128, -58, -52], [-26, -18, 16, 24]);
-  // These two road modules end at their placement's +Z edge.
-  for (const [name, x, z] of [
-    ['West road end', -84.1133, 30.83],
-    ['East road end', 200.9432, 10.2],
-  ]) {
-    addRoadConnection(name, [-10, -4.5, 4.5, 10].map(offset => x + offset),
-      [-6, -2, 4, 12].map(offset => z + offset));
-  }
+  const streetShoulders = buildStreetShoulders(footprints, SAFETY_FLOOR_HOLES, SAFETY_FLOOR_Y);
+  streetFillHeightAt = streetShoulders.heightAt;
+  const shoulders = new THREE.BufferGeometry();
+  shoulders.setAttribute('position', new THREE.Float32BufferAttribute(streetShoulders.positions, 3));
+  shoulders.setAttribute('uv', new THREE.Float32BufferAttribute(streetShoulders.uvs, 2));
+  shoulders.setIndex(streetShoulders.indices);
+  shoulders.computeVertexNormals();
+  const cutShoulders = cutMetroAccesses(shoulders,new THREE.Matrix4());
+  const connection = new THREE.Mesh(cutShoulders ?? shoulders, roadConnectionMat);
+  if (cutShoulders) shoulders.dispose();
+  connection.name = 'Street shoulders';
+  connection.receiveShadow = true;
+  connection.userData.skipCollide = true;
+  world.add(connection);
 
   // Visual cue for deliberate slab openings: without border markers the floor
   // can read as perfectly flat until the player steps into a lower level.
   const edgeW = 0.22;
   const edgeH = 1.15;
   const edgeY = SAFETY_FLOOR_Y + edgeH * 0.5 - 0.01;
-  const edgeMat = new THREE.MeshBasicMaterial({ color: 0xffd84a });
-  const stripeMat = new THREE.MeshBasicMaterial({ color: 0x151515 });
+  const edgeMat = new THREE.MeshStandardMaterial({
+    name: 'Concrete parapet', color: 0x89857c, roughness: 0.9,
+  });
   const unitEdgeBox = new THREE.BoxGeometry(1, 1, 1);
   const _edgeQuat = new THREE.Quaternion();
-  const makeEdge = (sx, sz, x, z, stripe = false) => {
+  const makeEdge = (sx, sz, x, z) => {
     slabEdgeItems.push({
       geo: unitEdgeBox,
-      mat: stripe ? stripeMat : edgeMat,
+      mat: edgeMat,
       matrix: new THREE.Matrix4().compose(
         new THREE.Vector3(x, edgeY, z),
         _edgeQuat,
@@ -1397,21 +1409,15 @@ float slabNoise(vec2 p){
       ),
     });
   };
-  for (const h of SAFETY_FLOOR_HOLES) {
+  for (const h of SUB_STREET_OPENINGS) {
     const w = h.x1 - h.x0;
     const d = h.z1 - h.z0;
     const cx = (h.x0 + h.x1) / 2;
     const cz = (h.z0 + h.z1) / 2;
-    // Outer band: bright curb.
     makeEdge(w + edgeW * 2, edgeW, cx, h.z0 - edgeW * 0.5);
     makeEdge(w + edgeW * 2, edgeW, cx, h.z1 + edgeW * 0.5);
-    makeEdge(edgeW, d + edgeW * 2, h.x0 - edgeW * 0.5, cz);
-    makeEdge(edgeW, d + edgeW * 2, h.x1 + edgeW * 0.5, cz);
-    // Inner band: dark stripe to read as a warning mark, not a random prop.
-    makeEdge(w + 0.06, 0.06, cx, h.z0 - 0.03, true);
-    makeEdge(w + 0.06, 0.06, cx, h.z1 + 0.03, true);
-    makeEdge(0.06, d + 0.06, h.x0 - 0.03, cz, true);
-    makeEdge(0.06, d + 0.06, h.x1 + 0.03, cz, true);
+    makeEdge(edgeW, d, h.x0 - edgeW * 0.5, cz);
+    makeEdge(edgeW, d, h.x1 + edgeW * 0.5, cz);
   }
 }
 // frame a district: stand back from its centroid and look at it
@@ -1747,7 +1753,7 @@ import { Input } from './input.js?v=3';
     add(x0, x1, y1, a.y1, z0, z1);
     return pieces;
   };
-  const openPods = [marketVoid, stairwellVoid, suiteVoid].reduce(
+  const openPods = [marketVoid, stairwellVoid, suiteVoid, ...METRO_ACCESS_VOIDS].reduce(
     (pieces, opening) => pieces.flatMap(piece => cutPod(piece, opening)), pods);
   buildEnhancedPodiums({
     THREE,
@@ -1798,7 +1804,7 @@ travelCollider.instanceMatrix.needsUpdate = true;
 world.add(travelCollider);
 
 let trafficDepot = PERF.get('population') === 'off' ? null : buildTrafficDepot(world);
-if (trafficDepot) scene.add(trafficDepot.door);
+if (trafficDepot) world.add(trafficDepot.door);
 
 const bw = buildCityBoxes(world);
 console.log(`city boxes: ${bw.aabbs.length} (${bw.aabbs.filter(b => b.collide).length} collidable)`);
@@ -1922,7 +1928,7 @@ function nearMainRoad(x, z, radius) {
     }
   }
   for (const item of slabEdgeItems) {
-    pushBatchEntry(item.mat, item.geo, item.matrix);
+    pushBatchEntry(item.mat, item.geo, item.matrix, true);
   }
 
   for (const { mat, castShadow, uniqueGeos, items } of matBuckets.values()) {
@@ -2014,44 +2020,18 @@ function groundAt(x, z, yFrom, feetY = yFrom - 3, prevY = feetY) {
   // actually crossed this frame (<=prevY+0.3) still count.
   const cap = Math.max(feetY + 0.55, prevY + 0.3);
   const center = groundRayHit(x, z, yFrom, far, cap);
-  // fast paths: flat ground right under the feet (the common walking frame),
-  // or ground far below (mid-air) — no need for the 4-probe disc every frame
-  if (center) {
-    const cy = center.point.y;
-    if (Math.abs(cy - feetY) < 0.04) return cy;
-    // Do not fast-return buried geometry below the visible safety slab. It
-    // needs to reach the fallback below and be replaced by SAFETY_FLOOR_Y.
-    if (cy < feetY - 1.5 &&
-        (!insideSafetyFloor(x, z) || feetY <= SAFETY_FLOOR_Y - 3.6 ||
-         cy >= SAFETY_FLOOR_Y - 0.08)) return cy;
-  }
+  // Compare every real hit to the visible fill, including fast-path hits.
+  // Players underneath it in the metro still use the authored lower floors.
+  const fill = insideSafetyFloor(x, z) && Math.max(feetY, prevY) > SAFETY_FLOOR_Y - 3.6
+    ? streetFillHeightAt(x, z) : null;
   let best = center ? center.point.y : null;
+  if (fill !== null && (best === null || fill > best)) best = fill;
+  if (best !== null && Math.abs(best - feetY) < 0.04) return best;
+  if (center && best === center.point.y && best < feetY - 1.5) return best;
   for (const [ox, oz] of GROUND_PROBES) {
     const h = groundRayHit(x + ox, z + oz, yFrom, far, cap);
     if (h && Math.abs(h.point.y - feetY) < 1.2 && (best === null || h.point.y > best))
       best = h.point.y;
-  }
-  // safety floor at street level: the pack never paves block interiors (~21%
-  // of in-bounds columns have NO geometry — walking off the wrong roof edge
-  // fell through the world into the rescue-reset loop). Applies only inside
-  // the city bounds and near/above street level — the threshold must exceed
-  // one frame of terminal fall (68 m/s × 0.05 s = 3.4 m) or a fast fall can
-  // cross it between frames; the metro (y≈−20) keeps its real floors and
-  // off-map falls still trigger the rescue dive.
-  // A ray can find metro/decor geometry far below the visible concrete. That
-  // must still count as an unsupported column: otherwise `best !== null`
-  // bypasses the safety floor and the player sinks through the rendered slab.
-  // Only the authored slab openings are allowed to expose lower geometry.
-  const needsSafetyFloor = best === null || best < SAFETY_FLOOR_Y - 0.08;
-    // Also check prevY: on a long frame the feet can jump across the 3.6 m
-    // activation band in one step and miss the slab entirely.
-    if (needsSafetyFloor && insideSafetyFloor(x, z) &&
-      (feetY > SAFETY_FLOOR_Y - 3.6 || prevY > SAFETY_FLOOR_Y - 3.6)) {
-    // the pack's giant photo-carpet planes render ABOVE the slab; stand ON
-    // the picture, not 24 cm inside it (they are plain Meshes — no raycast)
-    for (const r of matteRects)
-      if (x > r.x0 && x < r.x1 && z > r.z0 && z < r.z1) return r.y;
-    return SAFETY_FLOOR_Y;
   }
   return best;
 }
@@ -2114,11 +2094,12 @@ for (const g of ['man', 'girl']) {
   p.group.rotation.y = p.yaw = Math.PI;
 }
 
+let metroService;
 const ctrl = new Controller(bw, groundAt, castRay, {
   onLand: impact => chosen?.onLand(impact),
   onThwip: () => {},
   onReset: () => doDive(true, 'KeyR'),
-}, { groundStepLimit: pos => level7.groundStepLimit(pos) });
+}, { groundStepLimit: pos => metroService?.inside ? .24 : level7.groundStepLimit(pos) });
 const input = new Input(renderer.domElement);
 function requestGamePointerLock() {
   try {
@@ -2137,6 +2118,7 @@ const arrivedFromVilla = travelParams.get('arrival') === 'la';
 const arrivedAtApartment = travelParams.get('arrival') === 'apartment';
 const arrivedAtMarket = travelParams.get('arrival') === 'market';
 const arrivedAtAvenue = travelParams.get('arrival') === 'avenue';
+const arrivedAtMetro = travelParams.get('arrival') === 'metro';
 const apartmentArrivalPoint = new THREE.Vector3(-54.5, 4.25, 11.2);
 const marketArrivalPoint = new THREE.Vector3(-25.7, 0.12, -29.5);
 const avenueArrivalPoint = new THREE.Vector3(-72, 0.12, 2.8);
@@ -2155,7 +2137,8 @@ const megapolisArrivalPoint = new THREE.Vector3(
 const level7 = buildLevel7Interior({
   THREE, scene, world, bw, MAXANISO, ctrl, input,
 });
-const rig = new CameraRig(camera, bw, level7.allowsSideCamera);
+const rig = new CameraRig(camera, bw, pos => metroService?.inside || level7.allowsSideCamera(pos),
+  () => metroService?.inside ? metroService.cameraFloor() : undefined);
 interiorCollisionMeshes.push(...level7.collisionMeshes);
 level7.interiorGroup.updateMatrixWorld(true);
 const level7CollisionSet = new Set(level7.collisionMeshes);
@@ -2166,7 +2149,7 @@ mergeStaticAssembly(level7.interiorGroup, {
 
 const neonMarket = await buildNeonMarket({ THREE, scene, world, bw, MAXANISO });
 // Lay a matte sidewalk across the storefront on top of the existing asphalt.
-// This is a visual surface only: the original street still provides support.
+// Keep the paving in the ground raycast alongside the original street.
 {
   const surfaceOffset = { polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 };
   const surfaceY = -0.092;
@@ -2214,7 +2197,7 @@ const neonMarket = await buildNeonMarket({ THREE, scene, world, bw, MAXANISO });
   for (const part of [...panels, pavingGeometry, edgeGeometry]) part.dispose();
   sidewalk.name = 'Hikari Konbini sidewalk';
   sidewalk.receiveShadow = true;
-  scene.add(sidewalk);
+  world.add(sidewalk);
 }
 interiorCollisionMeshes.push(...neonMarket.collisionMeshes);
 neonMarket.group.updateMatrixWorld(true);
@@ -2439,6 +2422,33 @@ function updateTravelInteraction(dt = 0.016) {
     kitchenette.update(dt, ctrl.pos);
   }
 
+  if (phase === 'play' && !activeFurnitureInteraction) {
+    if (metroService?.riding && input.pressed('KeyR')) {
+      doDive(true);
+      setTravelPrompt(false);
+      return true;
+    }
+    const metroAction = metroService?.action();
+    if (metroAction) {
+      const label = 'E · ' + metroAction.label;
+      const clicked = travelActionRequested && travelPrompt.textContent === label;
+      const showPrompt = metroAction.showPrompt ?? true;
+      const releasePointer = showPrompt && metroAction.releasePointer === true;
+      if (metroAction.automatic || clicked || input.pressed('KeyE') || input.pressed('Enter')) {
+        setTravelPrompt(false);
+        metroAction.run();
+        if (releasePointer && !clicked && !document.pointerLockElement) requestGamePointerLock();
+        return true;
+      }
+      setTravelPrompt(showPrompt, label, releasePointer);
+      return metroService.riding;
+    }
+    if (metroService?.inside) {
+      setTravelPrompt(false);
+      return metroService.riding;
+    }
+  }
+
   if (activeFurnitureInteraction) {
     setTravelPrompt(false);
     const moved = input.pressed('KeyW') || input.pressed('KeyS') || input.pressed('KeyA') ||
@@ -2580,7 +2590,9 @@ function startGame() {
   const other = players[selGender === 'man' ? 'girl' : 'man'];
   scene.remove(other.group);
   window.__player = chosen;
-  if (arrivedAtAvenue) {
+  if (arrivedAtMetro) {
+    metroService.startAtEntrance();
+  } else if (arrivedAtAvenue) {
     input.yaw = Math.PI / 2;
     input.pitch = -0.05;
     ctrl.rescueTo(avenueArrivalPoint);
@@ -2603,7 +2615,7 @@ function startGame() {
   } else {
     doDive(false);
   }
-  rig.blendFrom(camera, 1.5);   // carry the aerial menu shot straight into the plunge
+  if (!arrivedAtMetro) rig.blendFrom(camera, 1.5);   // carry the aerial menu shot straight into the plunge
   menuEl.classList.add('gone');
   $('stats').classList.add('on');
   phase = 'play';   // game logic must not depend on pointer lock (headless can't lock)
@@ -2611,6 +2623,7 @@ function startGame() {
 }
 
 function doDive(isReset, cause = isReset ? 'manual-R' : 'start') {
+  if (metroService?.inside) metroService.restoreStreet();
   console.log(`[dive] cause=${cause} hasSafe=${ctrl.hasSafe} ` +
               `from=(${ctrl.pos.x.toFixed(0)},${ctrl.pos.y.toFixed(0)},${ctrl.pos.z.toFixed(0)})`);
   // The main detailed street is the z≈0 band spanning x −140…+60 (probed via
@@ -2705,10 +2718,14 @@ if (memoryHUD) {
 }
 applyPreset('dusk');
 
-// Give moving actors their own scene group, outside static batching and collision.
+// Add moving actors after static batching and collision have been built.
 let population = PERF.get('population') === 'off' ? null : await createMegapolisPopulation({
-  scene, world, collisionWorld, bakePrefab, renderer, castRay, depot: trafficDepot,
+  world, collisionWorld, bakePrefab, renderer, castRay, depot: trafficDepot,
   markers: SCENE.placements.filter(pl => pl.p === 'CP_AirTrafficLane').map(pl => convPos(pl.t)),
+});
+metroService = await createMetroService({
+  scene, world, bw, ctrl, rig, input, population, bakePrefab, showMsg,
+  facePlayer: yaw => { chosen.yaw = yaw; },
 });
 window.__population = population;
 if (memoryHUD && population) memoryHUD.populationLine = () => population.diagnostic();
@@ -2737,6 +2754,18 @@ function updateApartmentWardrobe() {
 }
 
 let rafRunning = false;
+function updatePlayerControls(dt) {
+  // Process the action against the train state the rider last saw, before the
+  // next simulation tick can finish closing the doors and start departure.
+  const wasRiding = phase === 'play' && metroService.riding;
+  if (phase === 'play') input.updateLook(dt);
+  const rideLocked = wasRiding && updateTravelInteraction(dt);
+  if (phase === 'play') metroService.update(dt, camera);
+  rig.forward(camDir, input);
+  const interactionLocked = wasRiding ? rideLocked : updateTravelInteraction(dt);
+  if (!interactionLocked && phase === 'play') ctrl.update(dt, input, input.yaw, camDir);
+}
+
 function animate() {
   if (worldDisposed) return;
   requestAnimationFrame(animate);
@@ -2754,10 +2783,7 @@ function animate() {
     camera.lookAt(cx - 130, 322, cz + 8);               // down the street, horizon high in frame
     for (const g in players) players[g].mixer?.update(dt);
   } else {
-    if (phase === 'play') input.updateLook(dt);
-    rig.forward(camDir, input);
-    const interactionLocked = updateTravelInteraction(dt);
-    if (!interactionLocked && phase === 'play') ctrl.update(dt, input, input.yaw, camDir);
+    updatePlayerControls(dt);
     updateApartmentWardrobe();
     if (chosen) {
       chosen.update({
@@ -2787,7 +2813,7 @@ function animate() {
     // and must stay walkable. Snap back to the last solid stand instead of a full
     // sky re-dive (unpaved gaps exist at several levels; re-diving felt like a
     // forced restart loop).
-    if (phase === 'play' && (ctrl.pos.y < -80 ||
+    if (phase === 'play' && !metroService.inside && (ctrl.pos.y < -80 ||
         (ctrl.pos.y < -32 && ctrl.mode === 'air' && ctrl.vel.y < -18))) {
       if (ctrl.hasSafe) {
         console.log(`[rescue] from=(${ctrl.pos.x.toFixed(0)},${ctrl.pos.y.toFixed(0)},${ctrl.pos.z.toFixed(0)}) ` +
@@ -2802,16 +2828,17 @@ function animate() {
     }
     input.endFrame();
 
-    statsEl.speed.textContent = Math.round(ctrl.vel.length() * 3.6);
+    const speed = metroService.riding ? metroService.speed : ctrl.vel.length();
+    statsEl.speed.textContent = Math.round(speed * 3.6);
     statsEl.height.textContent = Math.max(0, Math.round(ctrl.pos.y));
-    statsEl.state.textContent = MODE_CN[ctrl.mode] || ctrl.mode;
+    statsEl.state.textContent = metroService.riding ? 'Métro M2' : MODE_CN[ctrl.mode] || ctrl.mode;
     if (msgTimer > 0) {
       msgTimer -= dt;
       if (msgTimer <= 0) $('msg').style.opacity = '0';
     }
   }
 
-  if (phase !== 'pause') population?.update(dt, ctrl.pos, camera, inApartment || phase === 'menu');
+  if (phase !== 'pause') population?.update(dt, ctrl.pos, camera, inApartment || metroService.inside || phase === 'menu');
   skyDome.position.copy(camera.position);
   for (const c of cloudMeshes) c.quaternion.copy(camera.quaternion);   // clouds = billboards
   skyUniforms.uTime.value += dt;
@@ -2866,7 +2893,7 @@ function showMenu() {
   }
   menuEl?.classList.add('show');
   startRenderLoop();
-  if (arrivedFromVilla || arrivedAtMarket || arrivedAtAvenue) {
+  if (arrivedFromVilla || arrivedAtMarket || arrivedAtAvenue || arrivedAtMetro) {
     selectGender('girl');
     startGame();
   }
@@ -2891,6 +2918,7 @@ registerWorldLifecycle('city', {
   ],
   onDispose: () => {
     worldDisposed = true;
+    metroService?.dispose();
     population?.dispose();
     population = null;
     trafficDepot = null;

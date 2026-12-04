@@ -151,7 +151,7 @@ function footBones(group) {
 }
 
 export async function createMegapolisPopulation(
-    {scene, world, collisionWorld, bakePrefab, markers, renderer, castRay, depot}) {
+    {world, collisionWorld, bakePrefab, markers, renderer, castRay, depot}) {
   const ground = streetHeightSampler([collisionWorld, world]);
   const roads = roadRoutes.map(points => makeTrack(points, {radius: 5.5, ground}));
   const walks = footRoutes.map(points => makeTrack(points, {radius: .72, ground}));
@@ -287,7 +287,7 @@ export async function createMegapolisPopulation(
     });
     people.push(p);
   }
-  scene.add(root);
+  world.add(root);
   const frustum = new THREE.Frustum(), view = new THREE.Matrix4(), sphere = new THREE.Sphere(),
         foot = new THREE.Vector3();
   const tangent = new THREE.Vector3(), next = new THREE.Vector3(), start = new THREE.Vector3();
