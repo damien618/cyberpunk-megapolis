@@ -832,8 +832,31 @@ function pineCrownGeom() {
   return withUV2(g);
 }
 
+function hangingShirtGeometry() {
+  const outline = new THREE.Shape();
+  outline.moveTo(-0.175, 0);
+  outline.quadraticCurveTo(0, -0.012, 0.175, 0);
+  outline.lineTo(0.17, 0.39);
+  outline.lineTo(0.229, 0.35);
+  outline.lineTo(0.277, 0.46);
+  outline.lineTo(0.203, 0.535);
+  outline.lineTo(0.074, 0.566);
+  outline.quadraticCurveTo(0, 0.484, -0.074, 0.566);
+  outline.lineTo(-0.203, 0.535);
+  outline.lineTo(-0.277, 0.46);
+  outline.lineTo(-0.229, 0.35);
+  outline.lineTo(-0.17, 0.39);
+  outline.closePath();
+  const geometry = new THREE.ExtrudeGeometry(outline, {
+    curveSegments: 4, depth: 0.034, bevelSize: 0.006, bevelThickness: 0.006, bevelSegments: 1,
+  }).translate(0, 0, -0.017);
+  geometry.name = 'Zoo hanging shirt';
+  return geometry;
+}
+
 const G = {
   box: withUV2(new THREE.BoxGeometry(1, 1, 1)),
+  hangingShirt: hangingShirtGeometry(),
   cyl: withUV2(new THREE.CylinderGeometry(0.5, 0.5, 1, 14)),
   cylBase: withUV2(new THREE.CylinderGeometry(0.5, 0.5, 1, 14).translate(0, 0.5, 0)),
   post: withUV2(new THREE.CylinderGeometry(0.5, 0.5, 1, 8).translate(0, 0.5, 0)),
@@ -1879,13 +1902,14 @@ function shopInterior({ hw, hd, top }, kind) {
           box(M.steelDark, 0, F + 0.03, sz, 0.5, 0.06, 0.5);
         }
         const tint = [M.paperBlue, M.paperOchre, M.paperGreen, M.fabricRed, M.ceramicBlue];
+        const ry = -0.75;
         for (let i = 0; i < 8; i++) {
           const tz = -0.91 + i * 0.26, mat = tint[i % tint.length];
-          // Facing the room, not edge-on to it: the rail runs along the wall,
-          // so a shirt's front is its -X face and its width is in Z.
-          box(M.timberPale, 0, F + 1.56, tz, 0.03, 0.03, 0.28);      // hanger
-          box(mat, -0.02, F + 1.24, tz, 0.06, 0.58, 0.34);           // body
-          box(mat, -0.02, F + 1.44, tz, 0.06, 0.16, 0.54);           // sleeves
+          // Hang each shirt across the rail at an angle so neighbouring
+          // garments have clearance while their fronts remain visible.
+          shape(G.hangingShirt, mat, 0, F + 0.95, tz, 1, 1, 1, { ry });
+          shape(G.box, M.timberPale, 0, F + 1.53, tz, 0.32, 0.023, 0.025, { ry });
+          box(M.steelDark, 0, F + 1.57, tz, 0.016, 0.068, 0.016);
         }
       });
       // Till, a basket of plush by the door and a spinner of postcards.
