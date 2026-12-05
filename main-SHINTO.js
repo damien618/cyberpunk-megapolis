@@ -3974,6 +3974,14 @@ function buildPlazaWallFountain(cx, floorY, cz, yaw) {
   }
 }
 
+const summitPlatforms = [];
+const summitPlatformHalfSector = Math.PI / G.cyl.parameters.radialSegments;
+
+function buildSummitPlatform(x, y, z, radius, height) {
+  cylinder(M.palaceGoldFloor, x, y, z, radius, height);
+  summitPlatforms.push({ x, z, radius, top: y + height / 2 });
+}
+
 function buildCelestialTowerAndSanctuary(x = 55, y = 0.15, z = 15) {
   const SUMMIT_Y = 180.0;
   const TOWER_R = 3.2;
@@ -4094,7 +4102,7 @@ function buildCelestialTowerAndSanctuary(x = 55, y = 0.15, z = 15) {
   }
 
   // Sacred Reflection Pool at South Entrance of Plaza
-  cylinder(M.palaceGoldFloor, x, SUMMIT_Y + 0.30, z + 16, 5.2, 0.35, 0, 0, 0, false);
+  buildSummitPlatform(x, SUMMIT_Y + 0.30, z + 16, 5.2, 0.35);
   cylinder(M.water, x, SUMMIT_Y + 0.32, z + 16, 4.8, 0.2, 0, 0, 0, false);
   cylinder(M.goldGiboshi, x, SUMMIT_Y + 1.0, z + 16, 0.6, 1.2, 0, 0, 0, true);
 
@@ -4398,7 +4406,7 @@ function buildCelestialTowerAndSanctuary(x = 55, y = 0.15, z = 15) {
 
   // Interior Throne / Meditation Dais at North Rear of Hall.
   // Bottom is 2 cm into the plaza so this disc and the damier never share a plane.
-  cylinder(M.palaceGoldFloor, x, SUMMIT_Y + 0.38, PALACE_Z - 3.2, 3.2, 0.4, 0, 0, 0, false);
+  buildSummitPlatform(x, SUMMIT_Y + 0.38, PALACE_Z - 3.2, 3.2, 0.4);
   const TABLE_X = x;
   const TABLE_Z = PALACE_Z - 3.2;
   const TABLE_TOP = SUMMIT_Y + 1.025;
@@ -6185,9 +6193,16 @@ function groundFn(x, z, yFrom, feetY) {
   // 1. Summit Floating Sanctuary (Altitude ~180m)
   if (curY > 120) {
     if (distTower <= 26.5) {
-      // Throne dais inside the palace
-      if (Math.hypot(x - TOWER_X, z - (TOWER_Z - 11.2)) <= 2.5) {
-        return 180.50;
+      for (const platform of summitPlatforms) {
+        const dx = x - platform.x;
+        const dz = z - platform.z;
+        const distance = Math.hypot(dx, dz);
+        if (distance > platform.radius) continue;
+        // Project onto the nearest side's normal to match the cylinder's flat edges.
+        const angle = Math.abs(Math.atan2(dx, dz));
+        const fromNormal = angle % (2 * summitPlatformHalfSector) - summitPlatformHalfSector;
+        const apothem = platform.radius * Math.cos(summitPlatformHalfSector);
+        if (distance * Math.cos(fromNormal) <= apothem) return platform.top;
       }
       // Entire checkerboard plaza, esplanade, and palace interior
       return 180.20;
