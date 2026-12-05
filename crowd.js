@@ -1070,7 +1070,7 @@ const RIGS = {
 
 // Exact name first, then a suffix match so `mixamorigLeftUpLeg` and
 // `mixamorig:LeftUpLeg` resolve without listing every prefix a exporter invents.
-function boneNamed(root, name) {
+export function boneNamed(root, name) {
   const hit = root.getObjectByName(name);
   if (hit) return hit;
   let found = null;
@@ -1169,7 +1169,7 @@ function reachArm(upper, lower, hand, target, pole) {
 // ankle live in mutable state because knee-to-sole on these characters is
 // longer than a chair is high — whoever places the sitter measures its own seat
 // and fits the leg to it (see fitSeatedLegs in main-ZOO.js).
-function seatedRig(group) {
+export function seatedRig(group) {
   const rig = rigOf(group);
   if (!rig) return null;
   const L = limbs(group, rig);

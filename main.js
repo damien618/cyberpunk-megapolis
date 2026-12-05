@@ -28,6 +28,8 @@ import { createMetroService } from './megapolisMetro.js';
 import { cutMetroAccesses, METRO_ACCESSES, METRO_ACCESS_VOIDS, EAST_ACCESS, WEST_ACCESS } from './metroAccess.js';
 import { buildTrafficDepot } from './megapolisDepot.js';
 import { createMegapolisPopulation } from './megapolisPopulation.js';
+import { buildForecourt, forecourtPlacements } from './megapolisForecourt.js';
+import { buildMegapolisFountain, FOUNTAIN_APPROACH } from './megapolisFountain.js';
 import { adjustGroundPlacement, buildStreetShoulders } from './megapolisGround.js';
 import { createMemoryHUD } from './src/debug/MemoryHUD.js';
 import {
@@ -413,6 +415,10 @@ MATS.CP_Deck = {
   texScale: [1, 1], color: [0.32, 0.335, 0.365, 1], emission: [0, 0, 0, 1],
   metallic: 0, smoothness: 0.08, mode: 0, cutoff: 0.5, bumpScale: 1, shader: 'builtin',
 };
+// The atlas contains whole photographed streets. Keep the material ID for
+// identifying its source faces, but do not load that photo into the city.
+MATS.CP_City_Ground = MATS.CP_Deck;
+SCENE.placements.push(...forecourtPlacements());
 
 
 // ---------- texture factory ----------
@@ -846,13 +852,8 @@ function bakePrefab(prefabName) {
     const g = list.length === 1 ? list[0] : BufferGeometryUtils.mergeGeometries(list, false);
     if (g) merged.push({ geo: g, mat });
   }
-  // Stacked-city surfaces: CP_City_Ground primitives hold base grounds AND
-  // elevated decks/plates whose authored UVs collapse onto the photo texture's
-  // highway strip — from the air they smear into blank "steel plates". Detect
-  // degenerate mapping PER TRIANGLE (uv-area vs world-area density) and rebuild
-  // those faces with planar UVs + tiled concrete; healthy faces (real grounds,
-  // highway ribbons with lane markings) keep the authored photo mapping.
-  const DECK_UV_DENSITY = 1.5e-6;   // photo tile baseline ≈ (1/200 m)² = 2.5e-5
+  // Retile the old aerial-photo faces at human scale while preserving their
+  // authored relief. Also repair oversized, smeared faces on the slum atlas.
   for (let mi = merged.length - 1; mi >= 0; mi--) {
     // huge-triangle plates exist under SEVERAL materials (City_Ground photo
     // planes AND slums-atlas-smeared deck faces) — the area rule is universal;
@@ -861,7 +862,7 @@ function bakePrefab(prefabName) {
     if (merged[mi].mat === matFor('CP_Deck')) continue;
     const src = merged[mi].geo.index ? merged[mi].geo.toNonIndexed() : merged[mi].geo;
     const p = src.attributes.position, srcUv = src.attributes.uv;
-    const bp = [], bu = [], dp = [];
+    const bp = [], bu = [], dp = [], duv = [];
     const e1 = new THREE.Vector3(), e2 = new THREE.Vector3(), cr = new THREE.Vector3();
     for (let t = 0; t < p.count; t += 3) {
       e1.set(p.getX(t + 1) - p.getX(t), p.getY(t + 1) - p.getY(t), p.getZ(t + 1) - p.getZ(t));
@@ -879,11 +880,14 @@ function bakePrefab(prefabName) {
       // ~4e-3). Convert HORIZONTAL degenerate faces only — smeared walls would
       // turn into striped concrete. Healthy mappings (streets ~1.6e-2, highway
       // ribbons, shack roofs) stay authored.
-      const degenerate = horiz && (worldArea > 2500 ||
-                         (isCG && worldArea > 1 && density < DECK_UV_DENSITY) ||
-                         (!isCG && worldArea > 4 && density < 6e-4));   // smears ~1.3e-4, legit atlas ~4e-3
+      const degenerate = isCG || (horiz && (worldArea > 2500 || (worldArea > 4 && density < 6e-4)));
       if (degenerate) {
-        for (let k = 0; k < 3; k++) dp.push(p.getX(t + k), p.getY(t + k), p.getZ(t + k));
+        const [ax,ay,az] = [Math.abs(cr.x),Math.abs(cr.y),Math.abs(cr.z)];
+        for (let k = 0; k < 3; k++) {
+          const x=p.getX(t+k), y=p.getY(t+k), z=p.getZ(t+k);
+          dp.push(x,y,z);
+          duv.push(.12*(ax>ay && ax>az ? z : x), .12*(ay>=ax && ay>=az ? z : y));
+        }
       } else {
         for (let k = 0; k < 3; k++) {
           bp.push(p.getX(t + k), p.getY(t + k), p.getZ(t + k));
@@ -903,14 +907,11 @@ function bakePrefab(prefabName) {
     }
     const dgeo = new THREE.BufferGeometry();
     dgeo.setAttribute('position', new THREE.Float32BufferAttribute(dp, 3));
-    const duv = new Float32Array((dp.length / 3) * 2);
-    for (let v = 0, u = 0; v < dp.length; v += 3, u += 2) {
-      duv[u] = dp[v] * 0.12; duv[u + 1] = dp[v + 2] * 0.12;   // ~8.3 m tiles
-    }
-    dgeo.setAttribute('uv', new THREE.BufferAttribute(duv, 2));
-    dgeo.setAttribute('uv2', new THREE.BufferAttribute(duv.slice(0), 2));
+    dgeo.setAttribute('uv', new THREE.Float32BufferAttribute(duv, 2));
+    dgeo.setAttribute('uv2', new THREE.Float32BufferAttribute(duv, 2));
     dgeo.computeVertexNormals();
-    out.push({ geo: dgeo, mat: matFor('CP_Deck') });
+    const surface = isCG && prefabName.startsWith('CP_Background_Road_') ? 'CP_Asphalt' : 'CP_Deck';
+    out.push({ geo: dgeo, mat: matFor(surface) });
     merged.splice(mi, 1, ...out);
   }
   return (bakeCache[prefabName] = { merged });
@@ -1199,10 +1200,11 @@ console.log(`city built: ${drawMeshes} instanced meshes from ${placements.length
             `(${SCENE.placements.length - placements.length} duplicates dropped, ${skipped} FX-only skipped, ` +
             `${fixCount}/${SIGN_FIXES.length} sign fixes applied)`);
 
-// ---------- city ground plane: REMOVED (see bundle/main.js) ----------
-
 // ---------- scene-native meshes (neon strips: builtin Cube/Plane/Cylinder) ----------
 for (const e of SCENE.meshes || []) {
+  // The actual ground below already fills the walkable city and preserves its
+  // openings. Omit the two giant photo sheets from both render and collision.
+  if (e.builtin === 'Plane' && e.mats?.[0] === 'CP_City_Ground_Tile') continue;
   let geo = null;
   if (e.builtin === 'Cube') geo = new THREE.BoxGeometry(1, 1, 1);
   else if (e.builtin === 'Plane') geo = new THREE.PlaneGeometry(10, 10).rotateX(-Math.PI / 2);
@@ -1272,6 +1274,7 @@ const insideSafetyFloor = (x, z) =>
 // meshes from collision rays since streetFillHeightAt supplies their support.
 const slabEdgeItems = [];
 let streetFillHeightAt;
+let fountain;
 {
   const pad = slabPadding;
   const x0 = bounds.min.x - pad, x1 = bounds.max.x + pad;
@@ -1387,6 +1390,8 @@ float slabNoise(vec2 p){
   connection.receiveShadow = true;
   connection.userData.skipCollide = true;
   world.add(connection);
+  buildForecourt(world, matFor, SAFETY_FLOOR_Y);
+  fountain = buildMegapolisFountain(world,streetFillHeightAt,matFor('CP_Deck'));
 
   // Visual cue for deliberate slab openings: without border markers the floor
   // can read as perfectly flat until the player steps into a lower level.
@@ -1807,6 +1812,7 @@ let trafficDepot = PERF.get('population') === 'off' ? null : buildTrafficDepot(w
 if (trafficDepot) world.add(trafficDepot.door);
 
 const bw = buildCityBoxes(world);
+fountain.installCollisions(bw);
 console.log(`city boxes: ${bw.aabbs.length} (${bw.aabbs.filter(b => b.collide).length} collidable)`);
 
 // ---------- Phase 4: Consolidate static city rendering via UrbanPropBatchManager ----------
@@ -2095,11 +2101,22 @@ for (const g of ['man', 'girl']) {
 }
 
 let metroService;
-const ctrl = new Controller(bw, groundAt, castRay, {
+function playerGroundAt(x,z,yFrom,feetY=yFrom-3,prevY=feetY) {
+  const street=groundAt(x,z,yFrom,feetY,prevY);
+  const cap=Math.min(yFrom,Math.max(feetY+.55,prevY+.3));
+  const roof=population?.roofAt(x,z,cap);
+  return roof != null && (street === null || roof > street) ? roof : street;
+}
+const ctrl = new Controller(bw, playerGroundAt, castRay, {
   onLand: impact => chosen?.onLand(impact),
   onThwip: () => {},
   onReset: () => doDive(true, 'KeyR'),
-}, { groundStepLimit: pos => metroService?.inside ? .24 : level7.groundStepLimit(pos) });
+}, {
+  groundStepLimit: pos => metroService?.inside ? .24 : level7.groundStepLimit(pos),
+  resolveSolidMotion: (player,origin) => {
+    if (!metroService?.inside && world.visible) population?.resolvePlayerMotion(player,origin);
+  },
+});
 const input = new Input(renderer.domElement);
 function requestGamePointerLock() {
   try {
@@ -2119,6 +2136,7 @@ const arrivedAtApartment = travelParams.get('arrival') === 'apartment';
 const arrivedAtMarket = travelParams.get('arrival') === 'market';
 const arrivedAtAvenue = travelParams.get('arrival') === 'avenue';
 const arrivedAtMetro = travelParams.get('arrival') === 'metro';
+const arrivedAtFountain = travelParams.get('arrival') === 'fountain';
 const apartmentArrivalPoint = new THREE.Vector3(-54.5, 4.25, 11.2);
 const marketArrivalPoint = new THREE.Vector3(-25.7, 0.12, -29.5);
 const avenueArrivalPoint = new THREE.Vector3(-72, 0.12, 2.8);
@@ -2137,6 +2155,7 @@ const megapolisArrivalPoint = new THREE.Vector3(
 const level7 = buildLevel7Interior({
   THREE, scene, world, bw, MAXANISO, ctrl, input,
 });
+world.add(level7.interiorGroup);
 const rig = new CameraRig(camera, bw, pos => metroService?.inside || level7.allowsSideCamera(pos),
   () => metroService?.inside ? metroService.cameraFloor() : undefined);
 interiorCollisionMeshes.push(...level7.collisionMeshes);
@@ -2148,6 +2167,7 @@ mergeStaticAssembly(level7.interiorGroup, {
 });
 
 const neonMarket = await buildNeonMarket({ THREE, scene, world, bw, MAXANISO });
+world.add(neonMarket.group);
 // Lay a matte sidewalk across the storefront on top of the existing asphalt.
 // Keep the paving in the ground raycast alongside the original street.
 {
@@ -2222,10 +2242,10 @@ csm.setupSceneMaterials(scene);
 // fixtures active only near the camera.
 const lightZones = [];
 {
-  const marketLights = new Set(neonMarket.lights);
+  const separateLights = new Set([...neonMarket.lights,...fountain.lights]);
   const level7Lights = [];
   scene.traverse(o => {
-    if ((o.isPointLight || o.isSpotLight) && !marketLights.has(o)) level7Lights.push(o);
+    if ((o.isPointLight || o.isSpotLight) && !separateLights.has(o)) level7Lights.push(o);
   });
   for (const lights of [level7Lights, neonMarket.lights]) {
     if (!lights.length) continue;
@@ -2241,8 +2261,8 @@ const lightZones = [];
 // The lamp models share the same arm. Use their placed rotation to put the
 // light under each head, then reuse four render lights nearby.
 const streetLampSources = SCENE.placements
-  .filter(({ p, t }) => /^CP_Street_Lamp_0[123]$/.test(p) &&
-    Math.abs(t[1]) < 1 && nearMainRoad(-t[0], t[2], 15))
+  .filter(({ p, t, forecourt }) => /^CP_Street_Lamp_0[123]$/.test(p) &&
+    (forecourt || (Math.abs(t[1]) < 1 && nearMainRoad(-t[0], t[2], 15))))
   .map(({ t, r }) => {
     const base = convPos(t);
     const rotation = convQuat(r);
@@ -2432,20 +2452,17 @@ function updateTravelInteraction(dt = 0.016) {
     if (metroAction) {
       const label = 'E · ' + metroAction.label;
       const clicked = travelActionRequested && travelPrompt.textContent === label;
-      const showPrompt = metroAction.showPrompt ?? true;
-      const releasePointer = showPrompt && metroAction.releasePointer === true;
       if (metroAction.automatic || clicked || input.pressed('KeyE') || input.pressed('Enter')) {
         setTravelPrompt(false);
         metroAction.run();
-        if (releasePointer && !clicked && !document.pointerLockElement) requestGamePointerLock();
         return true;
       }
-      setTravelPrompt(showPrompt, label, releasePointer);
-      return metroService.riding;
+      setTravelPrompt(true, label, false);
+      return metroService.seatedPose !== null;
     }
     if (metroService?.inside) {
       setTravelPrompt(false);
-      return metroService.riding;
+      return false;
     }
   }
 
@@ -2592,6 +2609,13 @@ function startGame() {
   window.__player = chosen;
   if (arrivedAtMetro) {
     metroService.startAtEntrance();
+  } else if (arrivedAtFountain) {
+    const {x,z}=FOUNTAIN_APPROACH;
+    input.yaw=0;
+    input.pitch=-.10;
+    ctrl.rescueTo(new THREE.Vector3(x,groundAt(x,z,2,0,0)??0,z));
+    chosen.yaw=Math.PI;
+    rig.initialized=false;
   } else if (arrivedAtAvenue) {
     input.yaw = Math.PI / 2;
     input.pitch = -0.05;
@@ -2615,7 +2639,7 @@ function startGame() {
   } else {
     doDive(false);
   }
-  if (!arrivedAtMetro) rig.blendFrom(camera, 1.5);   // carry the aerial menu shot straight into the plunge
+  if (!arrivedAtMetro && !arrivedAtFountain) rig.blendFrom(camera, 1.5);
   menuEl.classList.add('gone');
   $('stats').classList.add('on');
   phase = 'play';   // game logic must not depend on pointer lock (headless can't lock)
@@ -2721,8 +2745,12 @@ applyPreset('dusk');
 // Add moving actors after static batching and collision have been built.
 let population = PERF.get('population') === 'off' ? null : await createMegapolisPopulation({
   world, collisionWorld, bakePrefab, renderer, castRay, depot: trafficDepot,
+  parkedCars: [{position:megapolisTravelCar.position,
+    direction:new THREE.Vector3(Math.cos(MEGAPOLIS_TRAVEL_CAR.yaw),0,-Math.sin(MEGAPOLIS_TRAVEL_CAR.yaw)),
+    half:megapolisTravelBounds.length/2, halfWidth:megapolisTravelBounds.width/2, height:megapolisTravelBounds.height}],
   markers: SCENE.placements.filter(pl => pl.p === 'CP_AirTrafficLane').map(pl => convPos(pl.t)),
 });
+await fountain.addParents(population?.people ?? [], renderer);
 metroService = await createMetroService({
   scene, world, bw, ctrl, rig, input, population, bakePrefab, showMsg,
   facePlayer: yaw => { chosen.yaw = yaw; },
@@ -2732,6 +2760,7 @@ if (memoryHUD && population) memoryHUD.populationLine = () => population.diagnos
 
 // ---------- loop ----------
 const camDir = new THREE.Vector3();
+const walkStart = new THREE.Vector3();
 let frames = 0, fpsT = performance.now(), fps = 0;
 let menuT = 0;
 const clock = new THREE.Clock();
@@ -2755,15 +2784,39 @@ function updateApartmentWardrobe() {
 
 let rafRunning = false;
 function updatePlayerControls(dt) {
-  // Process the action against the train state the rider last saw, before the
-  // next simulation tick can finish closing the doors and start departure.
-  const wasRiding = phase === 'play' && metroService.riding;
-  if (phase === 'play') input.updateLook(dt);
-  const rideLocked = wasRiding && updateTravelInteraction(dt);
-  if (phase === 'play') metroService.update(dt, camera);
+  if (phase === 'play') {
+    input.updateLook(dt);
+    metroService.update(dt, camera);
+  }
   rig.forward(camDir, input);
-  const interactionLocked = wasRiding ? rideLocked : updateTravelInteraction(dt);
-  if (!interactionLocked && phase === 'play') ctrl.update(dt, input, input.yaw, camDir);
+  const interactionLocked = updateTravelInteraction(dt);
+  if (!interactionLocked && phase === 'play') {
+    walkStart.copy(ctrl.pos);
+    ctrl.update(dt, metroService.playerInput, input.yaw, camDir);
+    metroService.finishWalk(walkStart);
+  }
+}
+
+function updatePlayerAvatar(dt) {
+  if (!chosen) return;
+  const furniture = metroService.seatedPose ?? activeFurnitureInteraction;
+  chosen.update({
+    dt,
+    mode: ctrl.mode,
+    pos: ctrl.pos,
+    vel: ctrl.vel,
+    anchor: ctrl.webOn ? ctrl.anchor : null,
+    webOn: ctrl.webOn,
+    webHand: ctrl.webHand,
+    ropeSlack: ctrl.webOn
+      ? Math.max(0, (ctrl.ropeLen - ctrl.pos.distanceTo(ctrl.anchor)) / Math.max(ctrl.ropeLen, 1))
+      : 0,
+    posture: furniture?.type,
+    sleepPlush: furniture?.sleepPlush === true,
+    facingYaw: furniture?.yaw,
+    floorY: furniture?.approachY,
+    seatPose: furniture?.pose,
+  });
 }
 
 function animate() {
@@ -2785,25 +2838,7 @@ function animate() {
   } else {
     updatePlayerControls(dt);
     updateApartmentWardrobe();
-    if (chosen) {
-      chosen.update({
-        dt,
-        mode: ctrl.mode,
-        pos: ctrl.pos,
-        vel: ctrl.vel,
-        anchor: ctrl.webOn ? ctrl.anchor : null,
-        webOn: ctrl.webOn,
-        webHand: ctrl.webHand,
-        ropeSlack: ctrl.webOn
-          ? Math.max(0, (ctrl.ropeLen - ctrl.pos.distanceTo(ctrl.anchor)) / Math.max(ctrl.ropeLen, 1))
-          : 0,
-        posture: activeFurnitureInteraction?.type,
-        sleepPlush: activeFurnitureInteraction?.sleepPlush === true,
-        facingYaw: activeFurnitureInteraction?.yaw,
-        floorY: activeFurnitureInteraction?.approachY,
-        seatPose: activeFurnitureInteraction?.pose,
-      });
-    }
+    updatePlayerAvatar(dt);
     rig.update(dt, input, ctrl);
     if (window.__freeCam && window.__fcPos) {   // debug screenshots: let __tp/__lookAt own the camera
       camera.position.copy(window.__fcPos);
@@ -2844,9 +2879,10 @@ function animate() {
   skyUniforms.uTime.value += dt;
   updateLightZones();
   updateStreetLights();
+  fountain.update(phase==='pause'?0:dt,camera,renderer.domElement.height);
   updateBuildingDetailVisibility();
   csm.update();
-  level7.bathroom.updateMirror(camera);
+  if (world.visible) level7.bathroom.updateMirror(camera);
   if (PERF.has('nopost')) renderer.render(scene, camera); else postProcessing.render(dt);
   frames++;
   const now = performance.now();
@@ -2921,6 +2957,8 @@ registerWorldLifecycle('city', {
     metroService?.dispose();
     population?.dispose();
     population = null;
+    fountain?.dispose();
+    fountain = null;
     trafficDepot = null;
     memoryHUD?.dispose();
     setTravelPrompt(false);

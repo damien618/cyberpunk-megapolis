@@ -348,7 +348,7 @@ export function buildMetroScenery(root, bw) {
       b(x,.008,2.90,.57,.017,.24,dark);
       for (let i=-3;i<=3;i++) b(x+i*.073,.018,2.9,.024,.016,.205,steel);
     }
-    barrier(s.x,3,1.58,length,8,.12);
+    barrier(s.x,3,1.58,length,8,.12,{metroTrackGuard:true});
 
     for (const side of [-1,1]) {
       // Render a tiled bulkhead around a real opening across both tracks.

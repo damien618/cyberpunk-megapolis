@@ -1,11 +1,13 @@
-// City traffic shares the static street layout, but remains outside the
-// collision/anchor scene. Only the bounded simulation controls these actors.
+// City traffic shares the street layout. Moving cars use their own collision
+// volumes instead of joining the static collision and web-anchor scene.
 import * as THREE from 'three';
 import {buildCar, carBounds} from './cars.js?v=8-optics';
 import {cloneSkinned, loadGuestRig} from './crowd.js?v=68';
 import {createDistantWalkers} from './megapolisDistantWalkers.js';
 import {populationCast} from './megapolisCast.js';
 import {roadRoutes, footRoutes, crossings, airRoutes, makeTrack, streetHeightSampler} from './megapolisRoutes.js';
+import {PLAYER_RADIUS, PLAYER_HEIGHT} from './controller.js?v=5';
+import {sweepVehicle, vehicleRoofAt, VEHICLE_SKIN} from './megapolisVehicleCollision.js';
 
 const FLEET = ['sedan', 'coupe', 'suv'];
 const PAINT = [0x46707a, 0xbb9d77, 0x374654, 0x955c57, 0xa9afb0, 0x485848];
@@ -13,6 +15,7 @@ const AIR = ['Car_01', 'Minivan', 'Bus', 'Car_02', 'Garbage_Truck', 'Minibus', '
 const CAR_STOP_GAP = 3.2;
 const CAR_FOLLOW_TIME = .85;
 const PEDESTRIANS_PER_ROUTE = [4, 5, 7];
+const PEDESTRIAN_RADIUS = .32, PEDESTRIAN_HEIGHT = 1.8;
 const clamp = THREE.MathUtils.clamp;
 const approach = (v, target, delta) => v + clamp(target - v, -delta, delta);
 const damping = (rate, dt) => 1 - Math.exp(-rate * dt);
@@ -151,7 +154,7 @@ function footBones(group) {
 }
 
 export async function createMegapolisPopulation(
-    {world, collisionWorld, bakePrefab, markers, renderer, castRay, depot}) {
+    {world, collisionWorld, bakePrefab, markers, renderer, castRay, depot, parkedCars = []}) {
   const ground = streetHeightSampler([collisionWorld, world]);
   const roads = roadRoutes.map(points => makeTrack(points, {radius: 5.5, ground}));
   const walks = footRoutes.map(points => makeTrack(points, {radius: .72, ground}));
@@ -192,11 +195,14 @@ export async function createMegapolisPopulation(
     for (const point of starts) {
       const i = cars.length, type = i % FLEET.length;
       const c = actor(track, track.nearest(...point));
+      const bounds = carBounds(FLEET[type]);
       Object.assign(c, {
         lane,
         type,
         paint: (i + Math.floor(i / 3)) % PAINT.length,
-        half: carBounds(FLEET[type]).length / 2,
+        half: bounds.length / 2,
+        halfWidth: bounds.width / 2,
+        height: bounds.height,
         cruise: 5.5 + (i % 4) * .53,
         odometer: 0,
         offstage: false,
@@ -205,6 +211,7 @@ export async function createMegapolisPopulation(
       cars.push(c);
     }
   }
+  const streetCars = [...parkedCars,...cars];
   const drawFleet = createFleetView(streetRoot, cars);
   for (let i = 0; i < 8; i++) {
     const lane = i % 3, track = sky[lane], count = lane === 2 ? 2 : 3;
@@ -291,6 +298,11 @@ export async function createMegapolisPopulation(
   const frustum = new THREE.Frustum(), view = new THREE.Matrix4(), sphere = new THREE.Sphere(),
         foot = new THREE.Vector3();
   const tangent = new THREE.Vector3(), next = new THREE.Vector3(), start = new THREE.Vector3();
+  const walkerNext = new THREE.Vector3(), walkerDirection = new THREE.Vector3();
+  const personAt = new THREE.Vector3(), carShift = new THREE.Vector3(), relativeEnd = new THREE.Vector3();
+  const motionStart = new THREE.Vector3(), motionEnd = new THREE.Vector3(), remaining = new THREE.Vector3();
+  const collision = {normal:new THREE.Vector3(), depth:0};
+  const hitNormal = new THREE.Vector3();
   const inView = (p, r) => {
     sphere.center.copy(p);
     sphere.radius = r;
@@ -352,7 +364,15 @@ export async function createMegapolisPopulation(
       }
     }
     p.speed = approach(p.speed, Math.min(target, permittedSpeed(limit, 2.4)), dt * 2.4);
-    const travel = Math.min(limit, p.speed * dt);
+    let travel = Math.min(limit, p.speed * dt);
+    const side = p.side + (offset - p.side) * damping(4, dt);
+    p.track.sample(p.distance+p.sign*travel,walkerNext,walkerDirection);
+    walkerNext.x += p.sign*walkerDirection.z*side;
+    walkerNext.z -= p.sign*walkerDirection.x*side;
+    const vehicleInWay = streetCars.some(car => !car.offstage &&
+      sweepVehicle(car,p.position,walkerNext,PEDESTRIAN_RADIUS,PEDESTRIAN_HEIGHT) < 1);
+    if (vehicleInWay) travel = 0;
+    else p.side = side;
     p.speed = travel / dt;
     p.stridePhase = (p.stridePhase + travel / (p.strideSpeed * p.walk.getClip().duration)) % 1;
     const previous = p.distance;
@@ -373,7 +393,6 @@ export async function createMegapolisPopulation(
     }
     p.track.sample(p.distance, p.position, p.direction);
     p.direction.multiplyScalar(p.sign);
-    p.side += (offset - p.side) * damping(4, dt);
     p.position.x += p.direction.z * p.side;
     p.position.z -= p.direction.x * p.side;
     p.heading += angleDelta(p.heading, Math.atan2(p.direction.x, p.direction.z)) * damping(7, dt);
@@ -418,10 +437,10 @@ export async function createMegapolisPopulation(
     }
     const mergeGap = junction[c.lane].enter - c.half - c.distance;
     if (admitted !== c && mergeGap >= -.01) limit = Math.min(limit, Math.max(0, mergeGap - .55));
-    function ahead(pos, width, front) {
+    function ahead(pos, width, front, minAlong = 0) {
       const dx = pos.x - c.position.x, dz = pos.z - c.position.z;
       const along = dx * c.direction.x + dz * c.direction.z;
-      if (along > 0 && along < 19 && Math.abs(dx * c.direction.z - dz * c.direction.x) < width)
+      if (along > minAlong && along < 19 && Math.abs(dx * c.direction.z - dz * c.direction.x) < width)
         limit = Math.min(limit, Math.max(0, along - front - c.half));
     }
     for (const lead of cars)
@@ -432,19 +451,66 @@ export async function createMegapolisPopulation(
         else if (lead.direction.dot(c.direction) > .65)
           ahead(lead.position, 1.65, lead.half + gap);
       }
-    if (nearPlayer) {
-      if (Math.abs(player.y - c.position.y) < 2) ahead(player, 1.55, .9);
-      for (const p of people) ahead(p.position, 1.44, .55);
-    }
+    const watchPlayer = nearPlayer && Math.abs(player.y-c.position.y) < 2;
+    if (watchPlayer) ahead(player,c.halfWidth+PLAYER_RADIUS+.15,.9,c.half);
+    // Let a car that is already alongside a waiting pedestrian clear the
+    // crossing. Its swept hull still stops if the two paths would intersect.
+    for (const p of people) ahead(p.position,c.halfWidth+PEDESTRIAN_RADIUS+.13,.55,c.half);
     c.track.sample(c.distance + 3.5, next, tangent);
     const bend = 1 - clamp(c.direction.dot(tangent), -1, 1);
     const desired = Math.min(c.cruise / (1 + 5 * bend), permittedSpeed(limit, 3));
     c.speed = approach(c.speed, desired, (desired < c.speed ? 4.2 : 1.65) * dt);
-    const advance = Math.min(c.speed * dt, Math.max(0, limit));
+    let advance = Math.min(c.speed * dt, Math.max(0, limit));
+    if (advance > 0) {
+      c.track.sample(c.distance+advance,next,tangent);
+      carShift.subVectors(next,c.position);
+      const turned = {position:c.position,direction:tangent,half:c.half,halfWidth:c.halfWidth,height:c.height};
+      let fraction = 1;
+      function stopFor(pos,radius,height,footMargin=0) {
+        personAt.copy(pos);
+        personAt.y -= footMargin;
+        relativeEnd.copy(personAt).sub(carShift);
+        // Moving the person by the inverse of the car's step gives the same
+        // contact, and checking the new heading covers the swept turn.
+        fraction = Math.min(fraction,sweepVehicle(c,personAt,relativeEnd,radius,height),
+          sweepVehicle(turned,personAt,relativeEnd,radius,height));
+      }
+      if (watchPlayer) stopFor(player,PLAYER_RADIUS,PLAYER_HEIGHT,.025);
+      for (const p of people) stopFor(p.position,PEDESTRIAN_RADIUS,PEDESTRIAN_HEIGHT);
+      if (fraction < 1) advance=Math.max(0,advance*fraction-VEHICLE_SKIN);
+    }
     c.speed = advance / dt;
     c.distance += advance;
     c.odometer += advance;
     c.track.sample(c.distance, c.position, c.direction);
+  }
+
+  function resolvePlayerMotion(ctrl, origin) {
+    motionStart.copy(origin);
+    motionEnd.copy(ctrl.pos);
+    // Slide along one face, then check the remaining motion against nearby cars.
+    for (let pass=0;pass<2;pass++) {
+      let first=1, depth=0;
+      for (const car of cars) {
+        if (car.offstage) continue;
+        const t=sweepVehicle(car,motionStart,motionEnd,PLAYER_RADIUS,PLAYER_HEIGHT,collision);
+        if (t >= first) continue;
+        first=t;
+        depth=collision.depth;
+        hitNormal.copy(collision.normal);
+      }
+      if (first === 1) {
+        ctrl.pos.copy(motionEnd);
+        return;
+      }
+      remaining.subVectors(motionEnd,motionStart).multiplyScalar(1-first);
+      motionStart.lerp(motionEnd,first).addScaledVector(hitNormal,depth+VEHICLE_SKIN);
+      remaining.addScaledVector(hitNormal,-Math.min(0,remaining.dot(hitNormal)));
+      if (hitNormal.y > 0 && ctrl.vel.y <= 0) ctrl.land(motionStart.y);
+      else ctrl.vel.addScaledVector(hitNormal,-Math.min(0,ctrl.vel.dot(hitNormal)));
+      motionEnd.copy(motionStart).add(remaining);
+      ctrl.pos.copy(motionStart);
+    }
   }
   function posePerson(p, dt, camera) {
     const distance = p.position.distanceToSquared(camera.position);
@@ -487,6 +553,16 @@ export async function createMegapolisPopulation(
     people,
     air,
     signals,
+    resolvePlayerMotion,
+    roofAt(x,z,cap) {
+      let highest=null;
+      for (const car of cars) {
+        if (car.offstage) continue;
+        const roof=vehicleRoofAt(car,x,z);
+        if (roof !== null && roof <= cap && (highest === null || roof > highest)) highest=roof;
+      }
+      return highest;
+    },
     get lastCPU() {
       return lastCPU;
     },

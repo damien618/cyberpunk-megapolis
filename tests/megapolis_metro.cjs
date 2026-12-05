@@ -32,7 +32,15 @@ async function roundTrip() {
         window.trip = {
           start() {
             window.__startGame('girl');
-
+          },
+          placeOnStreet(x,z) {
+            const y=groundAt(x,z,2,0,0);
+            if (y===null || Math.abs(y)>1.4) throw new Error('Expected street near '+[x,z]+', got '+y);
+            ctrl.pos.set(x,y,z);
+            ctrl.prevY=y; ctrl.mode='ground'; ctrl.vel.set(0,0,0);
+          },
+          resetEntrance() {
+            metroService.startAtEntrance();
           },
           aim(yaw, pitch = -.1) {
             input.yaw = yaw;
@@ -40,14 +48,21 @@ async function roundTrip() {
             rig.resetFraming();
           },
           state() {
+            const train = scene.getObjectByName('M2 · Navette');
             return {x: ctrl.pos.x, y: ctrl.pos.y, z: ctrl.pos.z, active: metroService.inside,
-              riding: metroService.riding, streetVisible: world.visible, label: metroService.action()?.label || ''};
+              riding: metroService.riding, streetVisible: world.visible, label: metroService.action()?.label || '',
+              mode: ctrl.mode, relativeX: train ? ctrl.pos.x-train.position.x : null, facing: chosen.yaw,
+              arrival: document.getElementById('msg').textContent, yaw: input.yaw, vz: ctrl.vel.z,
+              trainX: train?.position.x, doorsOpen: Math.abs(train?.children[1]?.position.x ?? 0)>1.024};
+          },
+          cameraClearance() {
+            return Math.hypot(camera.position.x-ctrl.pos.x,camera.position.z-ctrl.pos.z);
           },
           advance(until, limit = 1000) {
             for (let i=0; i<limit; i++) {
               const dt = .05;
               updatePlayerControls(dt);
-              chosen.update({dt, mode:ctrl.mode, pos:ctrl.pos, vel:ctrl.vel});
+              updatePlayerAvatar(dt);
               rig.update(dt, input, ctrl);
               input.endFrame();
               if (until(this.state())) return this.state();
@@ -66,7 +81,8 @@ async function roundTrip() {
             metro?.traverse(object => {
               if (object.isSkinnedMesh && visible.has(object)) passengers++;
             });
-            return {city: cityActors ? visible.has(cityActors) : null, passengers};
+            return {city: cityActors ? visible.has(cityActors) : null, passengers,
+              apartment: visible.has(level7.interiorGroup), market: visible.has(neonMarket.group)};
           },
           roofElevation(x) {
             const metro = scene.getObjectByName('M2 · Néon-Centre — Avenue Ouest');
@@ -173,12 +189,24 @@ async function roundTrip() {
     }
 
     async function checkActors(onStreet) {
-      const {city, passengers} = await page.evaluate(() => trip.actorLayers());
+      const {city, passengers, apartment, market} = await page.evaluate(() => trip.actorLayers());
+      assert.equal(apartment, onStreet, 'The apartment belongs to the city render layer');
+      assert.equal(market, onStreet, 'The market belongs to the city render layer');
       if (city === null) return;
       assert.equal(city, onStreet, 'Surface traffic follows street visibility');
       assert.equal(passengers > 0, !onStreet, 'Metro passengers belong to the station and train');
     }
 
+    await page.evaluate(() => trip.placeOnStreet(-134,3.4));
+    const alongWest = await walkTo('x',-136,-1);
+    assert.ok(!alongWest.active && alongWest.streetVisible && alongWest.y>-1.45,
+      'Walking west along the avenue must not activate its distant metro entrance: '+JSON.stringify(alongWest));
+    await page.evaluate(() => trip.placeOnStreet(-2.5,130));
+    const alongCenter = await walkTo('z',132,1);
+    assert.ok(!alongCenter.active && alongCenter.streetVisible && alongCenter.y>-1.45,
+      'Walking through the southern city must not activate Néon-Centre: '+JSON.stringify(alongCenter));
+    await checkActors(true);
+    await page.evaluate(() => trip.resetEntrance());
     await walkTo('z',8.48,1);
     await shot('entree-centre');
     await use('Composter le billet · Néon-Centre');
@@ -196,44 +224,69 @@ async function roundTrip() {
     await aim(-2.2);
     await step(() => trip.advance(() => true));
     await shot('commerces');
-    await aim(0);
-    await step(() => trip.advance(s => s.x < -25.3), 'KeyA');
-    await step(() => trip.advance(s => s.label.includes('Monter')));
+    await walkTo('x',-24.82,-1);
+    await step(() => {
+      let n=0;
+      return trip.advance(() => ++n===18);
+    });
+    await step(() => trip.advance(s => Math.abs(s.trainX+2.5)<.01 && s.doorsOpen));
     await shot('quai');
-    const endCar = await use('Monter');
-    assert.ok(endCar.riding && endCar.x < -22, 'Player boards in the end car');
+    const centerThresholdIn = await walkTo('z',1.64,-1,.45);
+    assert.ok(!centerThresholdIn.riding && !centerThresholdIn.label && centerThresholdIn.z > 1.25,
+      'No action prompt or position jump when walking into the open end-car doorway');
+    assert.ok(await page.evaluate(() => trip.cameraClearance()>1), 'Camera can follow through the open doorway');
+    await shot('embarquement-neon');
+    const endCar = await walkTo('z',.55,-1,.25);
+    assert.ok(endCar.riding && endCar.x < -22 && Math.abs(endCar.x-centerThresholdIn.x)<.05 &&
+      endCar.y > centerPlatform.y+.025 && endCar.y < centerPlatform.y+.075 && endCar.vz < -2 && endCar.yaw === 0,
+      'Boarding the end car preserves alignment, speed and facing and steps onto its floor');
     await checkDeparture(-1);
     await step(() => trip.advance(s => s.x < -23 && s.x > -60));
     await checkActors(false);
     await shot('rame');
-    await step(() => trip.advance(() => Math.abs(trip.trackPositions()[0]+72)<.2));
-    await page.keyboard.press('e');
-    const queued = await step(() => trip.advance(() => true));
-    assert.ok(queued.riding, 'The rider waits for the doors after requesting an early exit');
-    assert.equal(await page.locator('#msg').textContent(), 'Descente demandée · Avenue Ouest');
-    const westArrival = await step(() => trip.advance(s => !s.riding, 44));
-    assert.ok(!westArrival.riding && westArrival.x < -70 && westArrival.z > 3,
-      'An early press of E lets the player off at Avenue Ouest once the doors open');
+    await aim(Math.PI);
+    const closed = await step(() => {
+      let n=0;
+      return trip.advance(() => ++n===18);
+    }, 'KeyW');
+    assert.ok(closed.riding && closed.z > .7 && closed.z < 1.24 && closed.trainX > -72,
+      'The player can move inside the moving car, but cannot leave through closed doors');
+    const westOpen = await step(() => trip.advance(s => s.arrival.includes('Arrivée à Avenue Ouest')));
+    assert.ok(westOpen.riding && westOpen.z < 1.24 && !westOpen.label,
+      'Opening the doors does not teleport the player or show a descent action');
+    // Found a door, but walk down the aisle to leave by a different one.
+    await walkTo('z',.18,-1);
+    await walkTo('x',-91.1,1);
+    const middleDoor = await walkTo('z',1.45,1,.22);
+    assert.ok(middleDoor.riding && middleDoor.x > westOpen.x+3.8);
+    assert.ok(await page.evaluate(() => trip.cameraClearance()>1),
+      'The track guard does not push the camera into the player at the doorway');
+    await shot('seuil-avenue');
+    const westArrival = await walkTo('z',3.23,1,.45);
+    assert.ok(!westArrival.riding && westArrival.x < -70 && Math.abs(westArrival.y-centerPlatform.y)<.06,
+      'The player walks continuously through another door to the Avenue Ouest platform');
+    await shot('descente-avenue');
     await checkStationSurfaces(-72);
     await checkActors(false);
     await page.evaluate(() => trip.aim(0,.29));
     await step(() => trip.advance(() => true));
     await shot('voute-avenue');
     assert.ok(await page.evaluate(() => trip.westMouthIsOpen()), 'Street paving stops at the actual stairwell');
-    async function walkTo(axis, target, toward, walkLimit = 350) {
-      await aim(axis === 'x' ? toward * -Math.PI/2 : toward === 1 ? Math.PI : 0);
+    async function walkTo(axis, target, toward, maxStep = .85) {
+      await aim(axis === 'x' || axis === 'relativeX' ? toward * -Math.PI/2 : toward === 1 ? Math.PI : 0);
       const initial = await page.evaluate(() => trip.state());
       await page.keyboard.down('KeyW');
       try {
-        return await page.evaluate(({axis,target,toward,walkLimit,initial})=>{
+        return await page.evaluate(({axis,target,toward,maxStep,initial})=>{
           let last=initial;
           return trip.advance(current=>{
-            if(Math.hypot(current.x-last.x,current.y-last.y,current.z-last.z)>.85)
-              throw new Error('Movement jumped between stair frames: '+JSON.stringify([last,current]));
+            const limit = last.riding !== current.riding ? .23 : maxStep;
+            if(Math.hypot(current.x-last.x,current.y-last.y,current.z-last.z)>limit)
+              throw new Error('Movement jumped between frames: '+JSON.stringify([last,current]));
             last=current;
             return (current[axis]-target)*toward>=0;
-          },walkLimit);
-        },{axis,target,toward,walkLimit,initial});
+          },350);
+        },{axis,target,toward,maxStep,initial});
       } finally {
         await page.keyboard.up('KeyW');
       }
@@ -269,20 +322,72 @@ async function roundTrip() {
     const underStairs = await walkTo('z',3.3,-1);
     assert.ok(underStairs.active && !underStairs.streetVisible && Math.abs(underStairs.y-platform.y)<.06,
       'The platform remains open beneath the upper steps');
-    await walkTo('x',-72.18,1);
+    await walkTo('x',-72.84,1);
+    await step(() => {
+      let n=0;
+      return trip.advance(() => ++n===18);
+    });
     await aim(0);
-    await step(() => trip.advance(s => s.label.includes('Monter')));
-    const middle = await step(() => trip.advance(s => s.riding, 30), 'KeyW');
-    assert.ok(Math.abs(middle.x + 72) < .1, 'Player boards through the new central door');
+    await step(() => trip.advance(s => s.trainX > -40));
+    const noTrain = await step(() => {
+      let n=0;
+      return trip.advance(() => ++n===24);
+    }, 'KeyW');
+    assert.ok(!noTrain.riding && noTrain.z>=2.04 && noTrain.z<2.2, 'The track edge is guarded without a train');
+    await step(() => trip.advance(s => s.trainX === -72 && !s.doorsOpen));
+    const shut = await step(() => {
+      let n=0;
+      return trip.advance(() => ++n===8);
+    }, 'KeyW');
+    assert.ok(!shut.riding && !shut.doorsOpen && shut.z>=2.04, 'A stopped train still blocks entry until the doors open');
+    await step(() => trip.advance(s => s.trainX === -72 && s.doorsOpen));
+    const westThresholdIn = await walkTo('z',1.9,-1,.25);
+    assert.ok(!westThresholdIn.riding && !westThresholdIn.label && westThresholdIn.z>1.3,
+      'The player can stop in the Avenue Ouest doorway before boarding');
+    const westHeld = await step(() => {
+      let n=0;
+      return trip.advance(() => ++n===320);
+    });
+    assert.ok(!westHeld.riding && westHeld.doorsOpen && westHeld.trainX === -72 && westHeld.z>1.3 && westHeld.z<2.1,
+      'Doors wait while a boarding player stands in the opening');
+    await shot('embarquement-avenue');
+    const middle = await walkTo('z',.40,-1,.25);
+    assert.ok(middle.riding && Math.abs(middle.x-westThresholdIn.x)<.05 && middle.vz < -2 && middle.yaw === 0,
+      'The player walks into the middle car through the doorway without a key press');
     await checkDeparture(1);
-    await step(() => trip.advance(() => Math.abs(trip.trackPositions()[0]+2.5)<.2));
-    const descent = page.getByRole('button', {name:'E · Descendre à Néon-Centre'});
-    assert.equal(await page.evaluate(() => document.pointerLockElement), null,
-      'The descent button releases the pointer for clicking');
-    await shot('bouton-descente');
-    await descent.click();
-    const centerArrival = await step(() => trip.advance(s => !s.riding, 44));
-    assert.ok(Math.abs(centerArrival.x+2.5)<.1 && centerArrival.z>3, 'Clicking alights at Néon-Centre');
+    await walkTo('relativeX',1.25,1,1.1);
+    await walkTo('z',.39,1,1.1);
+    const seated = await use('S’asseoir');
+    assert.ok(seated.riding && seated.mode === 'sit' && seated.trainX < -15 &&
+      seated.y > middle.y+.43 && seated.y < middle.y+.58 && seated.z > 1.1 && seated.facing === Math.PI,
+      'A seat in the moving car puts the avatar on the correct cushion, facing the aisle');
+    await page.evaluate(x => trip.advance(s => s.trainX>x+5), seated.trainX);
+    assert.equal(await page.locator('#furniturePrompt').textContent(), 'E · Se relever');
+    await shot('assis-en-route');
+    const seatedArrival = await step(() => trip.advance(s => s.arrival.includes('Arrivée à Néon-Centre')));
+    assert.ok(seatedArrival.riding && seatedArrival.mode === 'sit' && Math.abs(seatedArrival.relativeX-seated.relativeX)<.01 &&
+      seatedArrival.arrival.includes('Relevez-vous'), 'The seated player travels with the carriage and gets a stand-up cue at arrival');
+    const standing = await use('Se relever');
+    assert.ok(standing.riding && standing.mode === 'ground' && Math.abs(standing.relativeX-seated.relativeX)<.01 &&
+      Math.abs(standing.y-middle.y)<.015 && Math.abs(standing.z)<.55, 'Standing safely returns the player to the aisle');
+    await use('S’asseoir');
+    const movingAgain = await step(() => trip.advance(s => s.mode === 'ground'), 'KeyA');
+    assert.ok(movingAgain.riding, 'Movement also lets the player get up');
+    await walkTo('x',-2.27,-1);
+    assert.ok(await page.evaluate(() => document.pointerLockElement !== null),
+      'Camera control remains locked to the game when the doors open');
+    const centerThreshold = await walkTo('z',1.4,1,.22);
+    assert.ok(centerThreshold.riding, 'The player is still aboard at the threshold');
+    const held = await step(() => {
+      let n=0;
+      return trip.advance(() => ++n===320);
+    });
+    assert.ok(held.riding && Math.abs(held.x+2.5)<.5 && held.z>1.3 && held.z<2.1,
+      'The train waits while someone is in the doorway');
+    const centerArrival = await walkTo('z',3.25,1,.45);
+    assert.ok(!centerArrival.riding && Math.abs(centerArrival.x-held.x)<.06,
+      'The player walks off at Néon-Centre without a key prompt or position jump');
+    await shot('descente-neon');
     await walkTo('x',-.14,1);
     await walkTo('z',18.95,1);
     await walkTo('x',-2.22,-1);
@@ -292,11 +397,16 @@ async function roundTrip() {
     assert.ok(!center.active && center.y > -.25 && Math.abs(center.x + 2.5) < .7,
       'Walk up the stairs and through the Néon-Centre gates to the street');
     await checkActors(true);
+    const automatic = await walkTo('z',12.15,1);
+    assert.ok(automatic.active && automatic.y<-.3, 'Walking through the real entrance still validates a ticket automatically');
+    const turnedBack = await walkTo('z',8.4,-1);
+    assert.ok(!turnedBack.active && turnedBack.streetVisible && turnedBack.y>-.25,
+      'Turning back on the upper steps returns to the street without hiding the city');
     const centerTreads = await page.evaluate(() => trip.centerMouthHits());
     assert.ok(centerTreads.every(hit => hit.atTread && hit.y < -.17),
       'Néon-Centre paving leaves the staircase open: ' + JSON.stringify(centerTreads));
     assert.deepEqual(errors, []);
-    console.log('M2 · Both entrances, stairs, boarding methods, station surfaces, opposite departures, journeys and street exits passed.');
+    console.log('M2 · Street isolation, both entrances, walking transitions, opposite departures and seating passed.');
   } finally {
     await browser.close();
   }

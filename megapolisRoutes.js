@@ -16,7 +16,7 @@ export const roadRoutes = [
 ];
 
 export const footRoutes = [
-  [[-64, 4], [-55.5, 3], [-54, 4], [-54, -6.5], [-51, -5], [-43.5, -5.5], [-42, -7]],
+  [[-64, 4], [-56.5, 3], [-55.1, 4], [-55.1, -6.5], [-51, -5], [-43.5, -5.5], [-42, -7]],
   [
     [-65, 4.5], [-55.5, 3], [-53, 5], [-45, 5], [-38, 4.5], [-35, 2.5], [-33, 2.5], [-27, 2], [-21.5, 2.5],
     [-20, 4], [-15, 4]
@@ -30,7 +30,7 @@ export const footRoutes = [
 // Detectors span the painted crossing and both curb ramps. A separate gate
 // meters the two roads before their lanes merge at the east side of the junction.
 export const crossings = [
-  {x: -53.8, z: -1, halfX: 1.35, halfZ: 4.45},
+  {x: -54.25, z: -1, halfX: 1.7, halfZ: 4.45},
   {x: 22.2, z: -1, halfX: 1.45, halfZ: 4.45},
   {x: 32, z: -11, halfX: 4.45, halfZ: 1.35},
 ];

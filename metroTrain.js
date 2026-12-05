@@ -5,6 +5,18 @@ import { mineralSurface } from './metroFinishes.js';
 
 export const COACH_PITCH = 18.58;
 export const DOORS = [-4.6,0,4.6];
+export const DOOR_HALF_WIDTH = 1.02;
+export const CABIN_FLOOR = .05;
+export const CABIN_WALL_Z = 1.585;
+
+export function coachBounds(coach) {
+  return [coach < 0 ? -7.40 : -9.14, coach > 0 ? 7.40 : 9.14];
+}
+
+export function coachWallSpans(left, right) {
+  return DOORS.map((door,i) => [i ? DOORS[i-1]+DOOR_HALF_WIDTH : left, door-DOOR_HALF_WIDTH])
+    .concat([[DOORS.at(-1)+DOOR_HALF_WIDTH,right]]);
+}
 
 function roundOutline(path, width, height, radius, centerY = 0) {
   const x = width/2, bottom = centerY-height/2, top = centerY+height/2;
@@ -97,6 +109,10 @@ export function buildMetroTrain(root, express, {box,batch,solid,lamp,sign}) {
   upholstery.roughness = .81;
   const seatShell = solid(express ? 0x48424b : 0x354752,.25,.12);
   const transitSeat = seatGeometry();
+  transitSeat.base.computeBoundingBox();
+  const cushionHeight = .507, cushionScaleY = .84;
+  const seatTop = cushionHeight + transitSeat.base.boundingBox.max.y*cushionScaleY;
+  const seats = [[],[],[]];
   const hanger = new THREE.CylinderGeometry(.026,.034,.44,12);
   const lampWhite = lamp(0xdcd9ca);
   const tailRed = new THREE.Color(0xd85b47);
@@ -158,8 +174,7 @@ export function buildMetroTrain(root, express, {box,batch,solid,lamp,sign}) {
 
   for (const coach of [-1,0,1]) {
     const ox=coach*COACH_PITCH;
-    const left=coach < 0 ? -7.40 : -9.14;
-    const right=coach > 0 ? 7.40 : 9.14;
+    const [left,right]=coachBounds(coach);
     const span=right-left, mid=ox+(left+right)/2;
     const roofMesh = new THREE.Mesh(roofGeometry,ivory);
     roofMesh.rotation.y = Math.PI/2;
@@ -167,7 +182,7 @@ export function buildMetroTrain(root, express, {box,batch,solid,lamp,sign}) {
     roofMesh.scale.z = span;
     body.add(roofMesh);
     b(mid,-.145,0,span,.29,3.24,skirt);
-    b(mid,.025,0,span,.05,3.24,floor);
+    b(mid,CABIN_FLOOR/2,0,span,CABIN_FLOOR,3.24,floor);
     for (const bogie of [-6.25,6.25]) {
       b(ox+bogie,-.42,0,2.62,.31,2.04,underframe);
       for (const axle of [-.77,.77]) {
@@ -188,9 +203,9 @@ export function buildMetroTrain(root, express, {box,batch,solid,lamp,sign}) {
     for (const x of [-5.8,0,5.8]) b(ox+x,2.413,0,3.01,.029,.21,lampWhite);
 
     for (const side of [-1,1]) {
-      const z=side*1.585, yaw=side===1?0:Math.PI;
+      const z=side*CABIN_WALL_Z, yaw=side===1?0:Math.PI;
       const wallEnds = [coach<0 ? left+.70 : left,coach>0 ? right-.70 : right];
-      for (const [low,high] of [[wallEnds[0],-5.62],[-3.58,-1.02],[1.02,3.58],[5.62,wallEnds[1]]]) {
+      for (const [low,high] of coachWallSpans(...wallEnds)) {
         const width=high-low, x=ox+(low+high)/2;
         b(x,.425,z,width,.85,.117,ivory);
         b(x,.99,z,width,.287,.117,livery);
@@ -208,10 +223,12 @@ export function buildMetroTrain(root, express, {box,batch,solid,lamp,sign}) {
         const seatYaw=side===1?Math.PI:0;
         for (let j=0;j<capacity;j++) {
           const seatX=x+(j-(capacity-1)/2)*spacing;
+          const cushionZ=z-side*.365;
           panel(body,transitSeat.base,seatShell,seatX,.462,z-side*.36,seatYaw);
-          panel(body,transitSeat.base,upholstery,seatX,.507,z-side*.365,seatYaw).scale.set(.957,.84,.943);
+          panel(body,transitSeat.base,upholstery,seatX,cushionHeight,cushionZ,seatYaw).scale.set(.957,cushionScaleY,.943);
           panel(body,transitSeat.rest,seatShell,seatX,.528,z-side*.178,seatYaw);
           panel(body,transitSeat.rest,upholstery,seatX,.541,z-side*.217,seatYaw).scale.set(.893,.929,.619);
+          if (!express) seats[coach+1].push({x:seatX,y:seatTop,z:cushionZ,yaw:seatYaw,side});
         }
         const rail=new THREE.Mesh(new THREE.CylinderGeometry(.041,.041,.44+(capacity-1)*spacing,12),underframe);
         rail.position.set(x,.415,z-side*.35);
@@ -294,7 +311,7 @@ export function buildMetroTrain(root, express, {box,batch,solid,lamp,sign}) {
   batch(body);
   for (const {group} of doorBanks) batch(group);
   return {
-    car, displays,
+    car, displays, seats,
     setDoors(amount) {
       const plug=THREE.MathUtils.smoothstep(amount,0,.27)*.121;
       const slide=THREE.MathUtils.smoothstep(amount,.19,1)*1.025;

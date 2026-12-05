@@ -24,6 +24,7 @@ const _fwd = new THREE.Vector3();
 const _move = new THREE.Vector3();
 const _o = new THREE.Vector3();     // ray origin scratch
 const _rdir = new THREE.Vector3();  // ray direction scratch
+const _stepOrigin = new THREE.Vector3();
 const DOWN = new THREE.Vector3(0, -1, 0);
 
 export class Controller {
@@ -280,15 +281,17 @@ export class Controller {
       if (steps > 1) {
         const stepDt = dt / steps;
         for (let i = 0; i < steps; i++) {
+          _stepOrigin.copy(this.pos);
           this.prevY = this.pos.y;
           this.pos.addScaledVector(this.vel, stepDt);
-          this.resolveCollisions(stepDt);
+          this.resolveCollisions(stepDt, _stepOrigin);
         }
         return;
       }
     }
 
     // ------------------------------------------------ integrate
+    _stepOrigin.copy(this.pos);
     this.prevY = this.pos.y;
     this.pos.addScaledVector(this.vel, dt);
 
@@ -308,7 +311,7 @@ export class Controller {
       }
     }
 
-    this.resolveCollisions(dt);
+    this.resolveCollisions(dt, _stepOrigin);
   }
 
   // ------------------------------------------------ attach / detach / zip
@@ -472,7 +475,8 @@ export class Controller {
     }
   }
 
-  resolveCollisions(dt) {
+  resolveCollisions(dt, origin) {
+    this.options.resolveSolidMotion?.(this, origin);
     // raycast ground (real geometry — streets, cars, slums, metro floors,
     // roofs; groundFn multi-probes so tile seams can't swallow the player).
     // Cast from the pre-integration height so a fast fall can't tunnel a roof.
