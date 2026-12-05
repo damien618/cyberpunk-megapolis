@@ -21,7 +21,7 @@ import { buildCityBoxes } from './cityBoxes.js?v=4';
 import { buildCar } from './cars.js?v=8-optics';
 import { makeVisitor, loadVisitorBase, loadGuestRig, STAFF_UNIFORM } from './crowd.js?v=22';
 import { loadSpecies, placeAnimal, SPECIES } from './fauna.js?v=32';
-import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
+import { createZooVegetation } from './zooVegetation.js';
 
 // ---------------------------------------------------------------------------
 // A Trip to the Zoo — a small regional park, laid out the way zoo master plans
@@ -76,12 +76,12 @@ scene.fog = new THREE.Fog(0xd2e2ee, 190, 900);
 const camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.25, 2200);
 camera.position.set(0, 8, 40);
 
-const hemi = new THREE.HemisphereLight(0xdfeeff, 0x7f8464, 0.9);
+const hemi = new THREE.HemisphereLight(0xeaf0f6, 0x918b7f, 1.24);
 scene.add(hemi);
 
 // Mid-morning: high enough that the enclosures are not in their own shadow,
 // low enough that the chalet roofs still read as roofs.
-const sun = new THREE.DirectionalLight(0xfff4e2, 2.3);
+const sun = new THREE.DirectionalLight(0xfff8ef, 2.3);
 sun.position.set(-70, 150, 90);
 sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
@@ -114,7 +114,15 @@ const isSoftwareGL = (() => {
     return false;
   }
 })();
-const postProcessing = new PostProcessingPipeline(renderer, scene, camera, { preset: 'neutral', enableGTAO: !isSoftwareGL });
+const postProcessing = new PostProcessingPipeline(renderer, scene, camera, {
+  preset: 'zoo',
+  enableGTAO: !isSoftwareGL,
+  exposure: 1.18,
+  bloomStrength: 0.18,
+  bloomRadius: 0.42,
+  bloomThreshold: 1.3,
+  lutIntensity: 0.7,
+});
 
 const loader = new THREE.TextureLoader();
 AssetManager.initAssetLoaders(renderer);
@@ -246,94 +254,7 @@ function makeHayTuft() {
   t.needsUpdate = true;
   return t;
 }
-// A sprig of broadleaf foliage on one alpha-cut card: a few shoots fanning up
-// out of the bottom edge, each carrying alternate ovate leaves. This is what
-// gives a crown a leafy edge — a solid blob, however lumpy, always reads as a
-// faceted rock at the silhouette, because that is exactly what it is.
-// One card carries a whole CLUMP of leaves, filling a disc in the middle of the
-// bitmap. The first pass drew a spray rising out of the bottom edge, which fills
-// barely a third of its card: three hundred of those still left a crown looking
-// like a green ball with leaves stuck on it, because two thirds of every card
-// was empty. A clump covers its card, so cards overlap into a continuous canopy.
-//
-// Everything is drawn inside SAFE of the centre. Run the alpha off the edge of
-// the bitmap and the card's own rectangle becomes the silhouette.
-function makeSprigTex() {
-  const size = 512, mid = size / 2, SAFE = 236;
-  const c = Object.assign(document.createElement('canvas'), { width: size, height: size });
-  const ctx = c.getContext('2d');
-  const tones = ['#44602c', '#4d6a32', '#567539', '#608141', '#6b8e4a', '#779b55', '#85a964'];
-  let seed = 11;
-  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
-  const leaf = (x, y, ang, len, wid, fill) => {
-    const dx = Math.cos(ang), dy = Math.sin(ang);
-    // Clip the blade rather than the card: a leaf that would cross the safe
-    // radius is shortened until it does not.
-    const tipR = Math.hypot(x + dx * len - mid, y + dy * len - mid);
-    if (tipR > SAFE) len *= Math.max(0.2, (SAFE - 6) / tipR);
-    const px = -dy * wid, py = dx * wid;
-    ctx.fillStyle = fill;
-    ctx.beginPath();
-    ctx.moveTo(x, y);
-    ctx.quadraticCurveTo(x + dx * len * 0.34 + px, y + dy * len * 0.34 + py,
-      x + dx * len, y + dy * len);
-    ctx.quadraticCurveTo(x + dx * len * 0.34 - px, y + dy * len * 0.34 - py, x, y);
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(206, 224, 168, 0.3)';
-    ctx.lineWidth = 1.1;
-    ctx.beginPath();
-    ctx.moveTo(x, y);
-    ctx.lineTo(x + dx * len * 0.78, y + dy * len * 0.78);
-    ctx.stroke();
-  };
-  // A shoot radiating out of the middle of the card, blades set alternately
-  // along it. Lit from the top of the card so a clump has a light side.
-  const shoot = (x0, y0, ang, len, count, scale) => {
-    ctx.strokeStyle = '#4a3d29';
-    ctx.lineWidth = 2.0 * scale;
-    ctx.beginPath();
-    ctx.moveTo(x0, y0);
-    ctx.quadraticCurveTo(x0 + Math.cos(ang) * len * 0.5, y0 + Math.sin(ang) * len * 0.5,
-      x0 + Math.cos(ang) * len, y0 + Math.sin(ang) * len);
-    ctx.stroke();
-    for (let i = 0; i < count; i++) {
-      const t = 0.1 + (i / count) * 0.92;
-      const bx = x0 + Math.cos(ang) * len * t;
-      const by = y0 + Math.sin(ang) * len * t;
-      const side = i % 2 ? 1 : -1;
-      const la = ang + side * (0.6 + rnd() * 0.45);
-      const lit = Math.min(tones.length - 1,
-        Math.round((1 - by / size) * 3.4 + rnd() * 2.6));
-      leaf(bx, by, la, (44 + rnd() * 20) * scale, (16 + rnd() * 6) * scale, tones[lit]);
-    }
-    leaf(x0 + Math.cos(ang) * len, y0 + Math.sin(ang) * len, ang,
-      (38 + rnd() * 14) * scale, 15 * scale, tones[tones.length - 2]);
-  };
-  // Shoots fan out in every direction from a loose centre, so the clump has no
-  // stem end and can be laid on the crown at any roll without looking planted.
-  const N = 16;
-  for (let k = 0; k < N; k++) {
-    const ang = (k / N) * 6.283185 + (rnd() - 0.5) * 0.34;
-    const r0 = 18 + rnd() * 40;
-    const x0 = mid + Math.cos(ang) * r0, y0 = mid + Math.sin(ang) * r0;
-    shoot(x0, y0, ang, 78 + rnd() * 62, 4 + Math.floor(rnd() * 3), 1);
-  }
-  // Fill the middle, which the radial shoots leave thin, and add a second
-  // smaller layer so the clump has depth rather than one flat ring of blades.
-  for (let k = 0; k < 22; k++) {
-    const ang = rnd() * 6.283185;
-    const r0 = rnd() * 96;
-    leaf(mid + Math.cos(ang) * r0, mid + Math.sin(ang) * r0, rnd() * 6.283185,
-      40 + rnd() * 24, 15 + rnd() * 6, tones[Math.floor(rnd() * tones.length)]);
-  }
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = maxAniso;
-  t.needsUpdate = true;
-  return t;
-}
-// Conifer version of the same clump: sprays of needles radiating from the
-// middle of the card instead of leafy shoots.
+// Cutout texture for the conifers' tiered needle sprays.
 function makeNeedleTex() {
   const size = 512, mid = size / 2, SAFE = 234;
   const c = Object.assign(document.createElement('canvas'), { width: size, height: size });
@@ -567,11 +488,8 @@ const shingleRedN = ntex('./textures/nature/shingle_red_n.jpg', 4, 3);
 const meadowA = tex('./textures/nature/foliage_diff.jpg', 18, 18);
 const canopyA = tex('./textures/nature/canopy_leaf.jpg', 3.0, 3.0);
 const canopyN = ntex('./textures/nature/foliage_n.jpg', 3.0, 3.0);
-const hedgeA = tex('./textures/nature/canopy_leaf.jpg', 4.4, 4.4);
-const hedgeN = ntex('./textures/nature/foliage_n.jpg', 4.4, 4.4);
 const hayA = makeHayAlbedo();
 const hayTuftA = makeHayTuft();
-const sprigA = makeSprigTex();
 const needleA = makeNeedleTex();
 
 const M = {
@@ -580,7 +498,7 @@ const M = {
   dirt: worldXZUv(new THREE.MeshStandardMaterial({
     map: dirtA, normalMap: dirtN, roughnessMap: dirtR,
     normalScale: new THREE.Vector2(1.05, 1.05),
-    color: 0xe8d4b0, roughness: 1.0, metalness: 0.0,
+    color: 0xe0d6c6, roughness: 1.0, metalness: 0.0,
   })),
   dirtEdge: worldXZUv(new THREE.MeshStandardMaterial({
     map: dirtA, normalMap: dirtN, roughnessMap: dirtR,
@@ -592,7 +510,7 @@ const M = {
     normalScale: new THREE.Vector2(1.15, 1.15),
     color: 0xf2eee6, roughness: 1.0, metalness: 0.0,
   }), 1.6),
-  lawn: new THREE.MeshStandardMaterial({ map: lawnA, color: 0x93a86c, roughness: 0.99 }),
+  lawn: new THREE.MeshStandardMaterial({ map: lawnA, color: 0x9da095, roughness: 0.99 }),
   meadow: new THREE.MeshStandardMaterial({
     map: meadowA, color: 0xc4b888, roughness: 0.99,
   }),
@@ -624,60 +542,17 @@ const M = {
     map: canopyA, normalMap: canopyN, normalScale: new THREE.Vector2(1.05, 1.05),
     color: 0xeef6dc, roughness: 0.9,
   }),
-  foliageDark: new THREE.MeshStandardMaterial({
-    map: canopyA, normalMap: canopyN, normalScale: new THREE.Vector2(1.1, 1.1),
-    color: 0xb4c48c, roughness: 0.92,
-  }),
-  foliageLight: new THREE.MeshStandardMaterial({
-    map: canopyA, normalMap: canopyN, normalScale: new THREE.Vector2(0.9, 0.9),
-    color: 0xffffff, roughness: 0.88,
-  }),
-  hedge: new THREE.MeshStandardMaterial({
-    map: hedgeA, normalMap: hedgeN, normalScale: new THREE.Vector2(1.15, 1.15),
-    color: 0xd8e6b0, roughness: 0.93,
-  }),
-  // The solid mass under the leaf cards. Darker than the loose foliage
-  // materials on purpose: what shows through the gaps between sprigs is the
-  // shaded heart of the crown, and a bright ball behind a lace of leaves reads
-  // as exactly that — a ball behind some leaves.
-  crownMid: new THREE.MeshStandardMaterial({
-    map: canopyA, normalMap: canopyN, normalScale: new THREE.Vector2(1.05, 1.05),
-    color: 0x9db078, roughness: 0.94,
-  }),
-  crownDark: new THREE.MeshStandardMaterial({
-    map: canopyA, normalMap: canopyN, normalScale: new THREE.Vector2(1.1, 1.1),
-    color: 0x76895c, roughness: 0.95,
-  }),
   conifer: new THREE.MeshStandardMaterial({
     map: canopyA, normalMap: canopyN, normalScale: new THREE.Vector2(1.1, 1.1),
     color: 0x3e5238, roughness: 0.96,
   }),
-  crownLight: new THREE.MeshStandardMaterial({
-    map: canopyA, normalMap: canopyN, normalScale: new THREE.Vector2(0.9, 0.9),
-    color: 0xb8c890, roughness: 0.92,
-  }),
-  // Alpha-cut foliage cards. Three tints rather than a per-instance colour:
-  // one draw call each, and the crown wants shade at the bottom and sun on top,
-  // which three bands give you without touching the instance colour attribute.
-  sprigSun: new THREE.MeshStandardMaterial({
-    map: sprigA, color: 0xe6f0c4, roughness: 0.96, metalness: 0.0,
-    alphaTest: 0.42, alphaToCoverage: true, side: THREE.DoubleSide,
-  }),
-  sprigMid: new THREE.MeshStandardMaterial({
-    map: sprigA, color: 0xc2d29a, roughness: 0.96, metalness: 0.0,
-    alphaTest: 0.42, alphaToCoverage: true, side: THREE.DoubleSide,
-  }),
-  sprigShade: new THREE.MeshStandardMaterial({
-    map: sprigA, color: 0x94a874, roughness: 0.97, metalness: 0.0,
-    alphaTest: 0.42, alphaToCoverage: true, side: THREE.DoubleSide,
-  }),
   needleSun: new THREE.MeshStandardMaterial({
     map: needleA, color: 0xbccfa2, roughness: 0.96, metalness: 0.0,
-    alphaTest: 0.4, alphaToCoverage: true, side: THREE.DoubleSide,
+    alphaTest: 0.44, side: THREE.DoubleSide,
   }),
   needleShade: new THREE.MeshStandardMaterial({
     map: needleA, color: 0x84996e, roughness: 0.97, metalness: 0.0,
-    alphaTest: 0.4, alphaToCoverage: true, side: THREE.DoubleSide,
+    alphaTest: 0.44, side: THREE.DoubleSide,
   }),
   bamboo: new THREE.MeshStandardMaterial({ color: 0x8fa350, roughness: 0.9 }),
   timber: new THREE.MeshStandardMaterial({
@@ -769,7 +644,7 @@ const M = {
   }),
   paintLine: new THREE.MeshStandardMaterial({ color: 0xe8e2cf, roughness: 0.8 }),
   signBoard: new THREE.MeshStandardMaterial({ color: 0x1d4a3a, roughness: 0.72 }),
-  signPale: new THREE.MeshStandardMaterial({ color: 0xf2e7cd, roughness: 0.78 }),
+  signPale: new THREE.MeshStandardMaterial({ color: 0xe4dfd4, roughness: 0.92 }),
   brass: new THREE.MeshStandardMaterial({ color: 0xb08a3c, roughness: 0.38, metalness: 0.7 }),
   fabricRed: new THREE.MeshStandardMaterial({ color: 0xb64a3a, roughness: 0.92 }),
   fabricCream: new THREE.MeshStandardMaterial({ color: 0xe8dcc2, roughness: 0.92 }),
@@ -867,11 +742,12 @@ scene.add(world);
 // nothing here should ever be a candidate for the ground probe.
 const fauna = new THREE.Group();
 const crowd = new THREE.Group();
-// Leaf cards. Outside `world` for the same reason the animals are: cityBoxes
-// turns every InstancedMesh under `world` into collision AABBs, and ten
-// thousand foliage quads would be ten thousand invisible boxes to walk into.
+// Visual foliage stays outside the collision world. Solid planting uses
+// simple trunk and undergrowth proxies.
 const foliageFX = new THREE.Group();
+foliageFX.name = 'Zoo vegetation';
 scene.add(fauna, crowd, foliageFX);
+const vegetation = createZooVegetation(foliageFX, M.bark, M.birch);
 
 // ---------------------------------------------------------------------------
 // Instancing kit (same contract as the villa: everything static goes through
@@ -899,57 +775,6 @@ function addInstancedPrimitive(geometry, material, items, propFlags) {
   return im;
 }
 
-// One organic canopy, not a cluster of spheres. Vertices are displaced so the
-// silhouette is lumpy, and the underside is flattened so the trunk reads as
-// growing *into* the crown instead of a lollipop stick under a ball.
-// IcosahedronGeometry comes back unindexed, so computeVertexNormals gives every
-// triangle its own flat normal — which is why the crowns read as cut gemstones
-// however lumpy the displacement was. Welding the seams first is what turns the
-// shading smooth; the extra octaves then break the profile at a scale smaller
-// than a facet, so the lumps stop lining up with the underlying icosahedron.
-function lumpyCrown(seed, flatten = 0.12, lump = 0.14) {
-  const g = mergeVertices(new THREE.IcosahedronGeometry(0.5, 3), 1e-5);
-  const pos = g.attributes.position;
-  const v = new THREE.Vector3();
-  for (let i = 0; i < pos.count; i++) {
-    v.fromBufferAttribute(pos, i);
-    const n = 1
-      + lump * Math.sin(v.x * 6.8 + seed * 2.1)
-      + lump * 0.75 * Math.sin(v.z * 5.9 + seed * 1.4)
-      + lump * 0.45 * Math.sin(v.y * 7.2 + v.x * 3.3 + seed)
-      + lump * 0.34 * Math.sin(v.x * 13.1 + v.z * 9.7 + seed * 3.3)
-      + lump * 0.22 * Math.sin(v.y * 17.4 + v.z * 12.6 + seed * 1.9);
-    v.multiplyScalar(n);
-    if (v.y < 0) v.y *= 1 - flatten;
-    else v.y *= 0.88;
-    pos.setXYZ(i, v.x, v.y, v.z);
-  }
-  g.computeVertexNormals();
-  boxProjectUv(g, 1.4);
-  return withUV2(g);
-}
-// A sphere's own UVs converge on its poles, so the leaf texture arrives at the
-// top and bottom of a crown as vertical smears — the streaks that made a crown
-// look brushed rather than leafy. Projecting each vertex down its dominant axis
-// instead gives six flat patches: seams where the axes change, invisible inside
-// foliage, and no compression anywhere.
-function boxProjectUv(g, scale = 1) {
-  const pos = g.attributes.position;
-  const nrm = g.attributes.normal;
-  const uv = g.attributes.uv;
-  if (!uv) return g;
-  for (let i = 0; i < pos.count; i++) {
-    const px = pos.getX(i), py = pos.getY(i), pz = pos.getZ(i);
-    const ax = Math.abs(nrm.getX(i)), ay = Math.abs(nrm.getY(i)), az = Math.abs(nrm.getZ(i));
-    let u, v;
-    if (ax >= ay && ax >= az) { u = pz; v = py; }
-    else if (ay >= az) { u = px; v = pz; }
-    else { u = px; v = py; }
-    uv.setXY(i, u * scale + 0.5, v * scale + 0.5);
-  }
-  uv.needsUpdate = true;
-  return g;
-}
 // A hay pile, not a bush: lumpy, sitting on the dirt, unit-sized so sx/sy/sz
 // are the world extents. Two seeds so the aviary's pair are not twins.
 function hayHeapGeom(seed) {
@@ -1013,15 +838,10 @@ const G = {
   cylBase: withUV2(new THREE.CylinderGeometry(0.5, 0.5, 1, 14).translate(0, 0.5, 0)),
   post: withUV2(new THREE.CylinderGeometry(0.5, 0.5, 1, 8).translate(0, 0.5, 0)),
   trunk: withUV2(new THREE.CylinderGeometry(0.32, 0.5, 1, 9).translate(0, 0.5, 0)),
-  branch: withUV2(new THREE.CylinderGeometry(0.28, 0.5, 1, 8).translate(0, 0.5, 0)),
   sphere: withUV2(new THREE.SphereGeometry(0.5, 14, 10)),
   blob: withUV2(new THREE.IcosahedronGeometry(0.5, 2)),
   crown: withUV2(new THREE.SphereGeometry(0.5, 18, 14)),
-  canopyA: lumpyCrown(1.15),
-  canopyB: lumpyCrown(2.84),
-  canopyC: lumpyCrown(4.61),
   pineCrown: pineCrownGeom(),
-  bush: lumpyCrown(3.37, 0.58, 0.18),
   hayHeapA: hayHeapGeom(1.15),
   hayHeapB: hayHeapGeom(2.84),
   card: withUV2(new THREE.PlaneGeometry(1, 1)),
@@ -1114,58 +934,6 @@ function hash1(n) {
 }
 const _fN = new THREE.Vector3(), _fT1 = new THREE.Vector3(), _fT2 = new THREE.Vector3();
 const _fDir = new THREE.Vector3(), _fFace = new THREE.Vector3();
-// Clothe an ellipsoidal crown in sprigs. The solid mass stays underneath — it
-// is what casts the shadow and fills the interior — and the cards only have to
-// make the edge of it leafy, which is the whole of the "too angular" problem.
-function cloakCrown(x, y, z, sx, sy, sz, seed, tints, cardScale = 0.58, cover = 9) {
-  const rx = sx * 0.5, ry = sy * 0.5, rz = sz * 0.5;
-  const R = (rx + rz) * 0.5;
-  const w0 = R * cardScale;
-  // Cards needed follow from the crown's own surface: hand-picked counts leave
-  // a big tree bald and a small shrub over-planted. `cover` is how many times
-  // over the skin is clothed — a clump is not opaque, so it takes several.
-  const count = Math.min(460, Math.max(18,
-    Math.round(cover * 4 * Math.PI * R * R / (w0 * w0))));
-  for (let i = 0; i < count; i++) {
-    const up = 1 - 2 * (i + 0.5) / count;
-    const angle = i * 2.399963 + seed * 1.7;      // golden angle: no seams, no clumps
-    const ring = Math.sqrt(Math.max(0, 1 - up * up));
-    _fN.set(Math.cos(angle) * ring, up, Math.sin(angle) * ring);
-    const h = hash1(i * 5.3 + seed);
-    // Three shells. Depth across the skin is the difference between a canopy
-    // and a decal wrapped round a ball: the outer one carries the silhouette,
-    // the inner ones show through the gaps as leaves rather than as green paint.
-    const depth = [0.62, 0.82, 1.0][i % 3] + (h - 0.5) * 0.1;
-    const ax = x + _fN.x * rx * depth;
-    const ay = y + _fN.y * ry * depth;
-    const az = z + _fN.z * rz * depth;
-    _fT1.set(-Math.sin(angle), 0, Math.cos(angle));
-    _fT2.crossVectors(_fN, _fT1).normalize();
-    const th = hash1(i * 2.9 + seed) * 6.283185;
-    _fDir.copy(_fN).multiplyScalar(0.5)
-      .addScaledVector(_fT1, Math.cos(th) * 0.9)
-      .addScaledVector(_fT2, Math.sin(th) * 0.9);
-    _fDir.y -= 0.2;
-    _fDir.normalize();
-    // The face follows the crown normal only loosely. Following it exactly
-    // paves the top of the crown with horizontal cards, invisible edge-on from
-    // the ground, and the cap goes back to being a bare dome.
-    const pole = Math.abs(up);
-    const jit = 0.55 + 0.85 * pole;
-    _fFace.copy(_fN).multiplyScalar(1 - 0.6 * pole)
-      .addScaledVector(_fT1, (h - 0.5) * 2 * jit)
-      .addScaledVector(_fT2, (hash1(i * 7.7 + seed) - 0.5) * 2 * jit).normalize();
-    const w = w0 * (0.82 + 0.36 * h);
-    // Shade at the bottom of the crown, sun on top, with enough overlap that
-    // the bands do not show as three stripes.
-    const lit = 0.5 + 0.5 * up + 0.5 * (h - 0.5);
-    const mat = tints[Math.max(0, Math.min(tints.length - 1,
-      Math.round(lit * (tints.length - 1))))];
-    leafCard(mat, ax, ay, az, w, w, cardQuat(_fDir, _fFace));
-  }
-}
-// Same, on a cone: the pine's sprays sit on the slanted flank and hang off the
-// tiers, so the profile breaks into needles rather than ending on a lathe edge.
 // A conifer is not a cone with needles glued on. It is a stack of WHORLS —
 // rings of branches, each a flat spray that droops at its tip, with a gap of
 // sky between one tier and the next. That gap is the whole silhouette: a solid
@@ -1422,59 +1190,17 @@ function forecourt() {
 // ---------------------------------------------------------------------------
 // Planting and street furniture
 // ---------------------------------------------------------------------------
-// Trees are a trunk, branches that grow out of that trunk, and ONE lumpy
-// crown the branches disappear into. Separate spheres read as balls; a
-// branch whose base is not on the trunk reads as floating wood.
-// Everything planted has to START at the ground under it. These were all
-// authored at y = 0, which is right inside the park because the park is flat —
-// and wrong everywhere else, so on the rising ground outside the fence the
-// trunks were buried and only the crowns cleared the hill: cones floating in
-// the sky with nothing holding them up.
 const groundAt = (x, z) => terrainHeight(x, z);
 
-function pickCanopy(x, z) {
-  const k = Math.abs(Math.sin(x * 12.9898 + z * 78.233));
-  return k < 0.33 ? G.canopyA : k < 0.66 ? G.canopyB : G.canopyC;
+function shadeTree(x, z, s = 1, type = 'broadleaf') {
+  plantTree(x, z, s, type, 0.78);
 }
-// Cylinder is base-at-origin. Yaw then Z-lean grows the limb along +X, so the
-// attach point is offset on the trunk in that same direction — the join is solid.
-function limb(mat, tx, ty, tz, trunkR, az, lean, len, rad) {
-  shape(G.branch, mat,
-    tx + Math.cos(az) * trunkR, ty, tz - Math.sin(az) * trunkR,
-    rad, len, rad, { ry: az, rz: lean });
+function plantTree(x, z, size, type, width) {
+  const y = groundAt(x, z) - 0.12;
+  vegetation.tree(x, y, z, size, type);
+  prop(() => shape(G.trunk, M.collider, x, y, z, width * size, 4.3 * size, width * size));
 }
 
-function shadeTree(x, z, s = 1, mat = M.foliage) {
-  prop(() => {
-    const g = groundAt(x, z) - 0.15;
-    const h = 7.6 * s;
-    const j = Math.sin(x * 12.9898 + z * 78.233) * 0.5;
-    const lean = j * 0.04;
-    const trunkH = h * 0.76;
-    const trunkW = 0.82 * s;
-    shape(G.cylBase, M.bark, x, g, z, 1.1 * s, 0.36 * s, 1.1 * s);
-    // Trunk runs into the heart of the crown — the canopy sits on the bole,
-    // not on a pair of twigs spanning a gap.
-    shape(G.trunk, M.bark, x, g, z, trunkW, trunkH, trunkW, { rz: lean });
-    const az0 = j * 6.1;
-    const tR = 0.28 * s;
-    limb(M.bark, x, g + h * 0.58, z, tR, az0, 0.85, 1.55 * s, 0.46 * s);
-    limb(M.bark, x, g + h * 0.63, z, tR * 0.9, az0 + 2.2, 0.92, 1.35 * s, 0.38 * s);
-    limb(M.bark, x, g + h * 0.55, z, tR, az0 + 4.1, 0.78, 1.45 * s, 0.40 * s);
-    const cw = 4.6 * s, ch = 3.8 * s, cd = 4.4 * s;
-    const cy = g + h * 0.72;
-    // The solid never reaches the silhouette any more. At full size it IS the
-    // silhouette, and no amount of foliage stuck to a sphere stops a sphere
-    // reading as a sphere — it just reads as a green ball with leaves on it.
-    // Buried at two thirds, it is the shade inside the canopy and nothing else.
-    shape(pickCanopy(x, z), mat === M.foliageDark ? M.crownDark : M.crownMid,
-      x, cy, z, cw * 0.66, ch * 0.66, cd * 0.66, { ry: j * 3, rz: lean * 0.25 });
-    const tints = mat === M.foliageDark
-      ? [M.sprigShade, M.sprigShade, M.sprigMid]
-      : [M.sprigShade, M.sprigMid, M.sprigSun];
-    cloakCrown(x, cy, z, cw, ch, cd, x * 0.37 + z * 0.61, tints);
-  });
-}
 function pine(x, z, s = 1) {
   prop(() => {
     const g = groundAt(x, z) - 0.15;
@@ -1494,23 +1220,7 @@ function pine(x, z, s = 1) {
   });
 }
 function birch(x, z, s = 1) {
-  prop(() => {
-    const g = groundAt(x, z) - 0.12;
-    const j = Math.sin(x * 33.7 + z * 61.1) * 0.5;
-    const h = (8.4 + j * 2.0) * s;
-    const trunkH = h * 0.78;
-    shape(G.trunk, M.birch, x, g, z, 0.40 * s, trunkH, 0.40 * s, { rz: j * 0.04 });
-    const tR = 0.14 * s;
-    const az = j * 2.4;
-    limb(M.birch, x, g + h * 0.58, z, tR, az, 0.72, 1.25 * s, 0.22 * s);
-    limb(M.birch, x, g + h * 0.62, z, tR, az + Math.PI * 0.82, 0.68, 1.15 * s, 0.20 * s);
-    const cw = 3.6 * s, ch = 4.2 * s, cd = 3.4 * s;
-    const cy = g + h * 0.74;
-    shape(pickCanopy(x, z), M.crownLight,
-      x, cy, z, cw * 0.62, ch * 0.62, cd * 0.62, { ry: j * 3, rz: j * 0.02 });
-    cloakCrown(x, cy, z, cw, ch, cd, x * 0.71 + z * 0.19,
-      [M.sprigMid, M.sprigSun, M.sprigSun], 0.54);
-  });
+  plantTree(x, z, s, 'birch', 0.45);
 }
 function hayHeap(x, y, z, sx, sy, sz, seed) {
   shape(seed < 2 ? G.hayHeapA : G.hayHeapB, M.hay, x, y, z, sx, sy, sz, { ry: seed * 0.7 });
@@ -1539,16 +1249,15 @@ function hayHeap(x, y, z, sx, sy, sz, seed) {
   }
   PROP = was;
 }
-function shrub(x, z, s = 1, mat = M.hedge) {
-  prop(() => {
-    const g = groundAt(x, z);
-    const j = Math.sin(x * 91.3 + z * 17.7) * 0.5;
-    const bw = (2.5 + j * 0.35) * s, bh = (1.7 + j * 0.2) * s, bd = (2.3 + j * 0.35) * s;
-    shape(G.bush, mat === M.foliageDark ? M.crownDark : M.crownMid,
-      x, g + 0.04, z, bw * 0.78, bh * 0.8, bd * 0.78, { ry: j * 6 });
-    cloakCrown(x, g + 0.04 + bh * 0.10, z, bw, bh * 1.15, bd, x * 0.23 + z * 0.83,
-      mat === M.foliageDark ? [M.sprigShade, M.sprigMid] : [M.sprigMid, M.sprigSun], 0.62);
-  });
+function plantShrub(x, y, z, width, height, depth, type = 'shrub', solid = false) {
+  const c = Math.cos(FR), s = Math.sin(FR);
+  vegetation.shrub(FX + x * c + z * s, y, FZ - x * s + z * c, width, height, depth, type);
+  if (solid) {
+    prop(() => box(M.collider, x, y + height * 0.32, z, width * 0.54, height * 0.64, depth * 0.54));
+  }
+}
+function shrub(x, z, s = 1, type = 'shrub') {
+  plantShrub(x, groundAt(x, z), z, 2.5 * s, 1.65 * s, 2.3 * s, type, true);
 }
 function hedgeRun(x0, x1, z0, z1, h = 1.2, skip = null) {
   prop(() => {
@@ -1563,18 +1272,14 @@ function hedgeRun(x0, x1, z0, z1, h = 1.2, skip = null) {
       if (skip?.(cx, cz)) continue;
       const j = Math.sin(cx * 8.1 + cz * 3.7) * 0.5;
       const hh = h * (0.92 + j * 0.12);
-      shape(G.bush, M.hedge, cx, 0, cz, 1.35 + j * 0.18, hh, 1.25 + j * 0.12, { ry: j * 5 });
+      vegetation.shrub(cx, groundAt(cx, cz), cz, 1.28 + j * 0.18, hh, 1.04 + j * 0.12, 'shrub', true);
     }
   });
 }
 function planter(x, z, r = 1.4) {
   prop(() => {
     shape(G.cylBase, M.stone, x, 0, z, r * 2, 0.55, r * 2);
-    shape(G.bush, M.crownLight, x, 0.62, z, r * 1.4, 0.85, r * 1.4);
-    // Planters stand at eye level on the plaza, so a bare mound reads as
-    // plastic next to the trees behind it.
-    cloakCrown(x, 0.68, z, r * 1.8, 1.25, r * 1.8, x * 0.41 + z * 0.67,
-      [M.sprigMid, M.sprigSun], 0.6);
+    plantShrub(x, 0.52, z, r * 1.45, 1.2, r * 1.45, 'shrub');
   });
 }
 function lampPost(x, z, h = 4.6) {
@@ -1842,7 +1547,7 @@ function chalet(w, d, { h = 3.5, roof = M.shingle, windows = 3, doorW = 1.8,
     box(M.timberPale, x, 0.44 + 1.75, -hd - 0.08, 1.35, 1.15, 0.1);
     box(M.vivGlass, x, 0.44 + 1.75, -hd - 0.13, 1.15, 0.95, 0.06);
     box(M.timberDark, x, 0.44 + 1.16, -hd - 0.2, 1.5, 0.1, 0.28);   // sill
-    prop(() => shape(G.bush, M.foliageLight, x, 0.44 + 1.15, -hd - 0.26, 1.15, 0.7, 0.7));
+    plantShrub(x, 0.44 + 1.15, -hd - 0.26, 1.15, 0.7, 0.7);
   }
   // Gable roof with a real overhang and exposed purlin ends.
   gableRoof(w, d, top, Math.max(1.7, d * 0.3), roof, 1.2);
@@ -2044,9 +1749,7 @@ function shopInterior({ hw, hd, top }, kind) {
       shape(G.cylBase, M.rockWarm, px, F, -hd + 1.0, 0.56, 0.5, 0.56);
       shape(G.cylBase, M.timberDark, px, F + 0.46, -hd + 1.0, 0.62, 0.07, 0.62);
       shape(G.cylBase, M.plushDark, px, F + 0.47, -hd + 1.0, 0.5, 0.04, 0.5);
-      shape(G.bush, M.foliage, px, F + 0.5, -hd + 1.0, 1.05, 1.35, 1.05);
-      shape(G.bush, M.foliageLight, px + sx * 0.12, F + 0.62, -hd + 0.85,
-        0.66, 0.8, 0.66);
+      plantShrub(px, F + 0.5, -hd + 1.0, 0.8, 1.25, 0.8, 'shrub', true);
     }
     // Framed prints on the side walls, at the height a picture is actually
     // hung. The log courses stop 15 cm inside the half-width. The frames held a
@@ -2429,7 +2132,7 @@ function farmBarn(x, z, ry) {
     for (const [cx, hw] of VIV) {
       box(M.sand, cx, SILL + 0.1, F + 1.2, hw * 2 - 0.1, 0.2, 1.5);
       prop(() => {
-        shape(G.bush, M.foliageDark, cx - 1.0, SILL + 0.42, F + 1.5, 1.0, 0.85, 0.75);
+        plantShrub(cx - 1.0, SILL + 0.42, F + 1.5, 1.0, 0.85, 0.75, 'shade');
         shape(G.post, M.barkDark, cx + 0.95, SILL + 0.2, F + 1.5, 0.14, 1.3, 0.14, { rz: 0.4 });
         shape(G.rock, M.rockWarm, cx + 0.15, SILL + 0.3, F + 1.7, 0.7, 0.4, 0.5, { ry: cx });
       });
@@ -2629,7 +2332,7 @@ function lionExhibit() {
       shape(G.post, M.barkDark, -92, 3.0, -66, 0.16, 3.0, 0.16, { rz: 0.7 - i * 0.35, ry: i * 1.6 });
     }
   });
-  for (let i = 0; i < 5; i++) shadeTree(x0 + 4 + i * 3, z0 + 4 + (i % 3) * 5, 0.8, M.foliageDark);
+  for (let i = 0; i < 5; i++) shadeTree(x0 + 4 + i * 3, z0 + 4 + (i % 3) * 5, 0.8, 'shade');
   railRun(x1 + 1.8, z0, x1 + 1.8, z1, {});
   exhibitSign(x1 + 2.9, -70, Math.PI / 2);
   exhibitSign(x1 + 2.9, -82, Math.PI / 2);
@@ -2694,14 +2397,14 @@ function foxEnclosure() {
   prop(() => {
     for (const [lx, lz, la] of [[70, -76, 0.6], [82, -68, 2.1], [76, -82, 1.2]]) {
       shape(G.post, M.barkDark, lx, 0.35, lz, 0.42, 5.2, 0.42, { rz: 1.52, ry: la });
-      shape(G.bush, M.foliageDark, lx + 2.4, 0.4, lz + 1.2, 1.8, 0.95, 1.7);
+      plantShrub(lx + 2.4, 0.4, lz + 1.2, 1.8, 0.95, 1.7, 'shade');
     }
     for (const [bx, bz] of [[88, -76], [67, -66], [80, -80]]) {
       shape(G.blob, M.sandFloor, bx, 0, bz, 3.4, 1.2, 3.0);
       shape(G.sphere, M.barkDark, bx + 1.2, 0.35, bz - 1.7, 0.9, 0.8, 0.7);
     }
     for (const [sx, sz] of [[72, -63], [86, -63], [70, -84], [90, -70]]) {
-      shape(G.bush, M.hedge, sx, 0, sz, 2.0, 1.15, 1.9);
+      plantShrub(sx, 0, sz, 2.0, 1.15, 1.9);
     }
   });
   for (const [tx, tz] of [[66, -62], [91, -62], [66, -83], [91, -83]]) shrub(tx, tz, 1.0);
@@ -3224,7 +2927,7 @@ for (let i = 0; i < 190; i++) {
   const z = PARK_MID + Math.sin(a) * r * 0.86;
   if (Math.abs(x) > 116 || z > 12 || z < -134 || blocked(x, z)) continue;
   if (rand() < 0.4) pine(x, z, 0.9 + rand() * 0.5);
-  else shadeTree(x, z, 0.9 + rand() * 0.5, rand() < 0.5 ? M.foliage : M.foliageDark);
+  else shadeTree(x, z, 0.9 + rand() * 0.5, rand() < 0.5 ? 'broadleaf' : 'shade');
 }
 // Understorey along the routes. Planted from the same seeded generator as the
 // woodland so it is stable between reloads, and kept a clear two metres off the
@@ -3239,7 +2942,7 @@ for (let i = 0; i < 150; i++) {
   if (nearRuns(x, z, 5.6, ROUTES)) continue;              // off the path edge
   if (!nearRuns(x, z, 16, ROUTES)) continue;              // but still beside it
   if (rand() < 0.22) birch(x, z, 0.85 + rand() * 0.35);
-  else shrub(x, z, 0.7 + rand() * 0.7, rand() < 0.4 ? M.foliageDark : M.hedge);
+  else shrub(x, z, 0.7 + rand() * 0.7, rand() < 0.4 ? 'shade' : 'shrub');
 }
 for (let i = 0; i < 30; i++) {
   const a = rand() * Math.PI * 2;
@@ -3336,7 +3039,6 @@ for (const car of parkedCars) {
   if (car === zooTravelCar) continue;
   mergeStaticAssembly(car, { replaceInPlace: true, excludePredicate: node => node.userData?.wheel === true });
 }
-csm.setupSceneMaterials(scene);
 calibrateScenePBR(scene);
 
 const zooTravelInteraction = {
@@ -3357,6 +3059,7 @@ const zooTravelInteraction = {
 
 flushKits();
 flushLeafCards();
+vegetation.finish();
 
 // ---------------------------------------------------------------------------
 // Terrain and water. The mesh takes its vertices from terrainHeight so the
@@ -3520,6 +3223,10 @@ player.addWardrobePart('hairCrown', harmoniseHair(player, {
     player.actions.idle?.getClip());
 }
 await populate(rngCrowd);
+
+// Register after the scenery batches, terrain and actors exist. Materials
+// outside CSM add light from all four cascades instead of using one sun.
+csm.setupSceneMaterials(scene);
 
 // ---------------------------------------------------------------------------
 // Interaction (benches and terrace chairs), lifted from the villa's contract
@@ -3749,6 +3456,7 @@ function animate() {
   updateAvatar(dt);
   rig.update(dt, input, ctrl);
   updateHud();
+  vegetation.update(camera);
   csm.update();
   postProcessing.render(dt);
   input.endFrame();
@@ -3798,6 +3506,7 @@ registerWorldLifecycle('zoo', {
   mixers: animals.map(a => a.mixer).filter(Boolean),
   extraDisposables: [],
   onDispose: () => {
+    vegetation.dispose();
     csm?.dispose();
     postProcessing?.dispose();
   },

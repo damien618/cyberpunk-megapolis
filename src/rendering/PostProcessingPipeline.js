@@ -67,7 +67,7 @@ export const CinemaLensShader = {
   `,
 };
 
-const LUT_PRESET_NAMES = Object.freeze(['neutral', 'cyberpunk', 'coastal', 'tropical', 'shinto']);
+const LUT_PRESET_NAMES = Object.freeze(['neutral', 'cyberpunk', 'coastal', 'tropical', 'shinto', 'zoo']);
 
 const SCENE_TO_LUT_ALIAS = Object.freeze({
   neutral: 'neutral',
@@ -82,7 +82,7 @@ const SCENE_TO_LUT_ALIAS = Object.freeze({
   tropical: 'tropical',
   jungle: 'tropical',
   resort: 'tropical',
-  zoo: 'tropical',
+  zoo: 'zoo',
   shinto: 'shinto',
 });
 
@@ -101,6 +101,12 @@ function evaluatePresetColor(preset, r, g, b) {
   }
 
   const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  if (preset === 'zoo') {
+    // Soften the grass and warm earth while preserving their luminance.
+    const saturation = 0.55;
+    return [luma + (r - luma) * saturation, luma + (g - luma) * saturation, luma + (b - luma) * saturation];
+  }
+
   const shadowWeight = 1.0 - smoothstep01(luma * 2.2);
   const highlightWeight = smoothstep01((luma - 0.35) / 0.65);
   const midWeight = Math.max(0.0, 1.0 - shadowWeight - highlightWeight * 0.65);
