@@ -1,8 +1,7 @@
 import * as THREE from 'three';
 import {buildCityBoxes} from './cityBoxes.js?v=3';
-import {cloneSkinned} from './crowd.js?v=68';
 import {PLAYER_RADIUS} from './controller.js';
-import {createDistantWalkers} from './megapolisDistantWalkers.js';
+import {createMetroPassengers} from './metroPassengers.js';
 import {buildMetroEntrances, buildMetroScenery, buildMetroStairs, DECK, STOPS} from './metroStation.js';
 import {CABIN_FLOOR, CABIN_WALL_Z, COACH_PITCH, DOORS, DOOR_HALF_WIDTH, coachBounds, coachWallSpans} from './metroTrain.js';
 import {METRO_ACCESSES} from './metroAccess.js';
@@ -91,6 +90,7 @@ export async function createMetroService({scene, world, bw, ctrl, rig, input, po
   scene.add(underground);
   const stationBoxes = buildCityBoxes(underground, 10);
   const stairs = buildMetroStairs(scene,stationBoxes,bw);
+  const passengers = await createMetroPassengers(scene,underground,stairs,population?.people ?? []);
   const surfaceGround = ctrl.groundFn, surfaceCast = ctrl.castFn;
   let scenery, time = LEG*2-4, station = null, coach = null, cabinBoxes = null;
   let aboard = false;
@@ -105,31 +105,6 @@ export async function createMetroService({scene, world, bw, ctrl, rig, input, po
   const room = { x:0, z:0, yaw:0, w:17.5, d:2.68 };
   const cabinCamera = { interior:room, minY:DECK+.45, maxY:DECK+2.34 };
   const seatCamera = {...cabinCamera, distance:2.55, lookHeight:.69};
-  const people = [];
-  const cityPeople = population?.people ?? [];
-  const fallback = cityPeople.length ? null : await createDistantWalkers(6);
-  if (fallback) underground.add(fallback.mesh);
-
-  function makeInterior() {
-    scenery = buildMetroScenery(underground, stationBoxes);
-    // Two travellers in the car and two at each stop. At every departure
-    // the onboard and waiting pairs exchange places and keep their identities.
-    for (let i=0;i<6;i++) {
-      const person = {home:Math.floor(i/2)-1, lane:i%2, cast:i, stridePhase:i*.17,
-        heading:0, speed:0, position:new THREE.Vector3(), buildScale:new THREE.Vector3(1,1,1)};
-      if (cityPeople.length) {
-        const source = cityPeople[i%cityPeople.length];
-        person.model = cloneSkinned(source.group);
-        person.model.position.set(0,0,0);
-        person.mixer = new THREE.AnimationMixer(person.model);
-        person.walk = person.mixer.clipAction(source.walk.getClip()).play();
-        person.idle = person.mixer.clipAction(source.idle.getClip()).play();
-        underground.add(person.model);
-      }
-      people.push(person);
-    }
-    underground.updateMatrixWorld(true);
-  }
   function ground(x,z,yFrom=ctrl.pos.y+3,feetY=ctrl.pos.y,prevY=feetY) {
     if (coach !== null) return z < PLATFORM_EDGE ? CABIN_DECK : DECK;
     const support = stairs[station]?.heightAt(x,z);
@@ -158,13 +133,17 @@ export async function createMetroService({scene, world, bw, ctrl, rig, input, po
     rig.blendT=0; rig.resetFraming();
   }
   function activate(i) {
-    if (!scenery) makeInterior();
+    if (!scenery) {
+      scenery = buildMetroScenery(underground, stationBoxes);
+      underground.updateMatrixWorld(true);
+    }
     station=i;
     ctrl.groundFn=ground;
     // Subway fixtures have exact collision boxes. Street grapple rays would
     // otherwise attach the runner to the underside of a building overhead.
     ctrl.castFn=()=>null;
     ctrl.bw=rig.bw=stationBoxes;
+    rig.keepHeading=true;
   }
   function restoreStreet() {
     underground.visible=false;
@@ -172,6 +151,7 @@ export async function createMetroService({scene, world, bw, ctrl, rig, input, po
     ctrl.groundFn=surfaceGround;
     ctrl.castFn=surfaceCast;
     ctrl.bw=rig.bw=bw;
+    rig.keepHeading=false;
     ctrl.speedMult=1;
     ctrl.furnitureCamera=null;
     station=null; coach=null; cabinBoxes=null; aboard=false; seated=null;
@@ -281,43 +261,14 @@ export async function createMetroService({scene, world, bw, ctrl, rig, input, po
     rig.resetFraming();
   }
 
-  function passengers(s,dt,camera) {
-    // This cycle repeats after six legs (three pairs rotating through the
-    // shuttle and both platforms). Deriving roles also survives time spent
-    // outside, where we don't animate or render any passengers.
-    const roles=[-1,0,1];
-    for(let leg=0;leg<s.leg%6;leg++) {
-      const train=roles.indexOf(-1), waiting=roles.indexOf(leg%2);
-      roles[train]=leg%2; roles[waiting]=-1;
-    }
-    fallback?.begin();
-    for(const p of people) {
-      const role=roles[p.home+1], door=DOORS[p.lane*2], side=p.lane?1:-1;
-      const alight=role===-1, exchange=alight||role===s.from;
-      const stage=clamp((s.t-(alight?1.2:5.8)-p.lane*.32)/3.6,0,1);
-      const out=exchange?(alight?stage:1-stage):1;
-      // Stay in line with the open door until both feet clear the sill.
-      const turn=smooth((out-.45)/.55);
-      const base=exchange?(out===0?s.x:STOPS[s.from].x):STOPS[role].x;
-      p.position.set(base+door+p.home*1.45*turn+side*.34*(1-out),.055,lerp(.14,4.9,out));
-      p.speed=exchange && stage>0 && stage<1 ? 1.45:0;
-      p.heading=p.speed?(alight?0:Math.PI)+side*.32*turn : out===1?Math.PI:0;
-      p.stridePhase+=dt*p.speed;
-      if(p.model) {
-        p.model.position.copy(p.position); p.model.rotation.y=p.heading;
-        p.walk.setEffectiveWeight(p.speed?1:0);
-        p.idle.setEffectiveWeight(p.speed?0:1);
-        p.mixer.update(dt);
-      } else fallback.add(p,camera);
-    }
-    fallback?.end();
-  }
   const boardText = ['',''];
   function update(dt,camera) {
     const previous = coach !== null ? service() : null;
     // Don't start closing a door on a runner who's already in the opening.
     if (!(previous?.open && previous.t+dt>=CLOSE && inDoorway(previous))) time += dt;
+    const s=service();
     if (station===null) {
+      passengers.update(s,dt,camera,null,false,CLOSE);
       for (const gate of gates) {
         const {layout} = gate;
         const {along,depth,cross,nearLevel} = gatePosition(gate);
@@ -334,7 +285,6 @@ export async function createMetroService({scene, world, bw, ctrl, rig, input, po
     const streetSide = coach === null && access.isStreetSide(x,y,z);
     world.visible = streetSide;
     underground.visible = !streetSide;
-    const s=service();
     if (!streetSide) prepareBoarding(s);
     const support = access.heightAt(x,z);
     ctrl.speedMult = coach !== null ? .49 : support !== null && y >= support-.34 ? .46 : 1;
@@ -374,7 +324,7 @@ export async function createMetroService({scene, world, bw, ctrl, rig, input, po
         boardText[i]=status;
       }
     }
-    passengers(s,dt,camera);
+    passengers.update(s,dt,camera,station,streetSide,CLOSE);
     if (coach !== null) {
       const center=s.x+coach*COACH_PITCH, [left,right]=coachBounds(coach);
       cabinBoxes.setPose(center,s.open);
@@ -405,7 +355,7 @@ export async function createMetroService({scene, world, bw, ctrl, rig, input, po
     for (const gate of gates) {
       const {depth,cross,inbound,nearLevel} = gatePosition(gate);
       if (!nearLevel || cross>=gate.layout.half-.11 || depth < -2 || depth > .16 || gate.validated || gate.comingUp) continue;
-      return {label:'Composter le billet · '+gate.layout.name,automatic:depth>-.57 && inbound>1,run() {
+      return {label:'Composter le billet · '+gate.layout.name,automatic:depth>-.57 && inbound>1,keepWalking:true,run() {
         gate.validated = true;
         showMsg('Billet composté · '+gate.layout.name,1.5);
       }};
@@ -427,12 +377,6 @@ export async function createMetroService({scene, world, bw, ctrl, rig, input, po
     cameraFloor() {
       return seated || ctrl.furnitureCamera === cabinCamera ? cabinCamera.minY : ground(ctrl.pos.x,ctrl.pos.z) + .28;
     },
-    dispose() {
-      for (const p of people) {
-        if (!p.mixer) continue;
-        p.mixer.stopAllAction();
-        p.mixer.uncacheRoot(p.model);
-      }
-    },
+    dispose: passengers.dispose,
   };
 }

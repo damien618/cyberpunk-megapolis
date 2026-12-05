@@ -34,6 +34,89 @@ function drawLamp(g, w, h, mask = false) {
 export const lampMap = canvasTexture((g,w,h) => drawLamp(g,w,h));
 export const lampEmission = canvasTexture((g,w,h) => drawLamp(g,w,h,true));
 
+export function makeCityCarTextures() {
+  const paint = canvasTexture((g, w, h) => {
+    const grime = g.createLinearGradient(0, 0, 0, h);
+    grime.addColorStop(0, '#fff');
+    grime.addColorStop(.52, '#fff');
+    grime.addColorStop(.80, '#eeeae5');
+    grime.addColorStop(1, '#c6beb4');
+    g.fillStyle = grime;
+    g.fillRect(0, 0, w, h);
+    let seed = 227;
+    const random = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    for (let n = 0; n < 900; n++) {
+      const y = h * (.55 + .45 * Math.sqrt(random()));
+      g.fillStyle = n % 3 === 0 ? '#5f574c' : '#c9b9a2';
+      g.globalAlpha = .04 + .14 * (y / h - .55);
+      g.fillRect(random() * w, y, .5 + random() * 2.4, .7 + random() * 2);
+    }
+    g.globalAlpha = 1;
+  });
+  paint.channel = 1;
+
+  const tyre = canvasTexture((g, w, h) => {
+    const r = w * .5;
+    const rubber = g.createRadialGradient(r, r, r * .2, r, r, r);
+    rubber.addColorStop(0, '#212225');
+    rubber.addColorStop(.70, '#313132');
+    rubber.addColorStop(.92, '#42403e');
+    rubber.addColorStop(1, '#29292a');
+    g.fillStyle = rubber;
+    g.fillRect(0, 0, w, h);
+    g.strokeStyle = '#242425';
+    g.lineWidth = 1.6;
+    for (const ring of [.69, .73, .86, .90]) {
+      g.beginPath();
+      g.arc(r, r, r * ring, 0, 2 * Math.PI);
+      g.stroke();
+    }
+    for (let n = 0; n < 55; n++) {
+      const a = n * 2 * Math.PI / 55;
+      g.beginPath();
+      g.moveTo(r + r * .91 * Math.cos(a), r + r * .91 * Math.sin(a));
+      g.lineTo(r + r * Math.cos(a + .027), r + r * Math.sin(a + .027));
+      g.stroke();
+    }
+  }, 256, 256);
+  tyre.channel = 1;
+
+  const tail = canvasTexture((g, w, h) => {
+    const lens = g.createLinearGradient(0, 0, 0, h);
+    lens.addColorStop(0, '#2a1019');
+    lens.addColorStop(.3, '#9e2729');
+    lens.addColorStop(.71, '#5e0a13');
+    lens.addColorStop(1, '#211017');
+    g.fillStyle = lens;
+    g.fillRect(0, 0, w, h);
+    g.fillStyle = '#d03128';
+    for (let y = .2 * h; y < .85 * h; y += .22 * h) {
+      for (let x = .06 * w; x < .96 * w; x += .04 * w) g.fillRect(x, y, .026 * w, .055 * h);
+    }
+  }, 256, 96);
+  return { paint, tyre, tail };
+}
+
+// Model-space projections. The two rear tyres share a wheel node and differ
+// only in X, so projecting along the axle maps both sidewalls correctly.
+export function mapCityCarFinish(geometry) {
+  if (geometry.hasAttribute('uv1')) return;
+  geometry.computeBoundingBox();
+  const {min, max} = geometry.boundingBox;
+  const width = Math.max(.001, max.z - min.z);
+  const height = Math.max(.001, max.y - min.y);
+  const pos = geometry.attributes.position;
+  const uv = new Float32Array(pos.count * 2);
+  for (let i = 0; i < pos.count; i++) {
+    uv[2 * i] = (pos.getZ(i) - min.z) / width;
+    uv[2 * i + 1] = (pos.getY(i) - min.y) / height;
+  }
+  geometry.setAttribute('uv1', new THREE.BufferAttribute(uv, 2));
+}
+
 const grilleMap = canvasTexture((g,w,h) => {
   g.fillStyle = '#080c10'; g.fillRect(0,0,w,h);
   for (let row = -1; row < 14; row++) for (let col = -1; col < 30; col++) {
@@ -52,7 +135,7 @@ const grille = new THREE.MeshStandardMaterial({
   roughness: 0.48, metalness: 0.55,
 });
 
-export function mapHeadlights(mesh) {
+export function mapLampLenses(mesh) {
   const geometry = mesh.geometry.clone(), p = geometry.attributes.position;
   const boxes = [new THREE.Box3(), new THREE.Box3()];
   for (let i = 0; i < p.count; i++) {

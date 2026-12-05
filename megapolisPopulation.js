@@ -1,7 +1,7 @@
 // City traffic shares the street layout. Moving cars use their own collision
 // volumes instead of joining the static collision and web-anchor scene.
 import * as THREE from 'three';
-import {buildCar, carBounds} from './cars.js?v=8-optics';
+import {buildCar, carBounds} from './cars.js?v=9-city-finishes';
 import {cloneSkinned, loadGuestRig} from './crowd.js?v=68';
 import {createDistantWalkers} from './megapolisDistantWalkers.js';
 import {populationCast} from './megapolisCast.js';
@@ -14,7 +14,7 @@ const PAINT = [0x46707a, 0xbb9d77, 0x374654, 0x955c57, 0xa9afb0, 0x485848];
 const AIR = ['Car_01', 'Minivan', 'Bus', 'Car_02', 'Garbage_Truck', 'Minibus', 'Truck'];
 const CAR_STOP_GAP = 3.2;
 const CAR_FOLLOW_TIME = .85;
-const PEDESTRIANS_PER_ROUTE = [4, 5, 7];
+const PEDESTRIANS_PER_ROUTE = [2, 2, 3];
 const PEDESTRIAN_RADIUS = .32, PEDESTRIAN_HEIGHT = 1.8;
 const clamp = THREE.MathUtils.clamp;
 const approach = (v, target, delta) => v + clamp(target - v, -delta, delta);
@@ -187,8 +187,8 @@ export async function createMegapolisPopulation(
   // The shorter north approach carries fewer cars. Stagger the initial
   // positions on the two approaches and in their shared outbound lane.
   const roadStarts = [
-    [[-106, -.5], [-69, -.5], [-29, -.15], [12, -2], [62, 2.5]],
-    [[33, -58], [34, -30], [46, 4]],
+    [[-106, -.5], [-52, -.48], [12, -2]],
+    [[33, -58], [46, 4]],
   ];
   for (const [lane, starts] of roadStarts.entries()) {
     const track = roads[lane];
@@ -263,6 +263,8 @@ export async function createMegapolisPopulation(
     idle.setEffectiveWeight(0);
     const sign = slot % 2 ? -1 : 1, sidewalkOffset = .30 + (i % 3) * .035;
     p.direction.multiplyScalar(sign);
+    p.position.x += p.direction.z * sidewalkOffset;
+    p.position.z -= p.direction.x * sidewalkOffset;
     const model = new THREE.Group();
     model.add(group);
     const feet = footBones(group);
@@ -278,6 +280,7 @@ export async function createMegapolisPopulation(
       cast: rig.cast,
       buildScale: new THREE.Vector3().setScalar(scale * rig.measured / rig.fitHeight),
       stridePhase: (i * .618) % 1,
+      gaitSpeed: 0,
       wait: 0,
       side: sidewalkOffset,
       sidewalkOffset,
@@ -312,10 +315,11 @@ export async function createMegapolisPopulation(
   let time = 0, nearTime = 0, lastCPU = 0, renderedCars = 0, renderedPeople = 0, renderedAir = 0;
   const timings = new Float32Array(180);
   let cursor = 0;
+  const crossingPhase = index => (time + (index === 0 ? 6 : 0)) % 26;
   function updateSignals() {
     for (let i = 0; i < signals.length; i++) {
-      const phase = (time + (i === 0 ? 6 : 0)) % 32, s = signals[i];
-      s.walk = phase >= 16 && phase < 28;
+      const phase = crossingPhase(i), s = signals[i];
+      s.walk = phase >= 12 && phase < 24;
       s.occupied = false;
       s.vehicle = false;
       const c = crossings[i];
@@ -331,6 +335,7 @@ export async function createMegapolisPopulation(
   }
   function pedestrianStep(p, dt, player, nearPlayer) {
     const end = p.sign > 0 ? p.track.length : 0;
+    const oldX = p.position.x, oldZ = p.position.z;
     let target = p.pace, offset = p.sidewalkOffset, limit = Math.abs(end - p.distance);
     p.wait = Math.max(0, p.wait - dt);
     for (const zone of p.track.zones) {
@@ -357,10 +362,17 @@ export async function createMegapolisPopulation(
       const dx = player.x - p.position.x, dz = player.z - p.position.z;
       const along = dx * p.direction.x + dz * p.direction.z;
       const lateral = dx * p.direction.z - dz * p.direction.x;
-      if (along >= -.18 && along <= 2.3 && Math.abs(lateral) < .68) {
-        offset = lateral > 0 ? -.58 : .58;
-        if (along > .02 && Math.abs(lateral) < .53)
-          target = Math.min(target, Math.max(0, (along - .42) * 1.7));
+      const clearance = PLAYER_RADIUS + PEDESTRIAN_RADIUS + .09;
+      const playerOffset = p.side + lateral;
+      if (along > -clearance && along < 2.6 && Math.abs(playerOffset - offset) < clearance) {
+        // Choose from the player's position relative to the route center.
+        // Holding this side until past the player avoids oscillating back
+        // towards the obstructed lane as soon as the sidestep starts.
+        const away = playerOffset >= offset ? -clearance : clearance;
+        offset = playerOffset + away;
+        if (Math.abs(offset) > .9) offset = playerOffset - away;
+        if (along > 0 && Math.abs(lateral) < clearance - .06)
+          target = Math.min(target, Math.max(0, (along - clearance) * 2));
       }
     }
     p.speed = approach(p.speed, Math.min(target, permittedSpeed(limit, 2.4)), dt * 2.4);
@@ -374,7 +386,6 @@ export async function createMegapolisPopulation(
     if (vehicleInWay) travel = 0;
     else p.side = side;
     p.speed = travel / dt;
-    p.stridePhase = (p.stridePhase + travel / (p.strideSpeed * p.walk.getClip().duration)) % 1;
     const previous = p.distance;
     p.distance = clamp(p.distance + p.sign * travel, 0, p.track.length);
     for (const z of p.track.zones)
@@ -382,7 +393,7 @@ export async function createMegapolisPopulation(
         p.crossings++;
     if (p.distance === end) {
       if (previous !== end) {
-        p.wait = 1.1 + p.route * .45;
+        p.wait = .45 + p.route * .15;
       } else if (p.wait === 0 && !people.some(other => other.track === p.track && other.sign !== p.sign &&
           Math.abs(end - other.distance) < p.followingGap)) {
         // Keep the arrival lane occupied until there is room to turn around.
@@ -395,6 +406,9 @@ export async function createMegapolisPopulation(
     p.direction.multiplyScalar(p.sign);
     p.position.x += p.direction.z * p.side;
     p.position.z -= p.direction.x * p.side;
+    const step = Math.hypot(p.position.x - oldX, p.position.z - oldZ);
+    p.gaitSpeed = step / dt;
+    p.stridePhase = (p.stridePhase + step / (p.strideSpeed * p.walk.getClip().duration)) % 1;
     p.heading += angleDelta(p.heading, Math.atan2(p.direction.x, p.direction.z)) * damping(7, dt);
   }
   // A car beyond the exit releases its lane immediately. Reuse it at an
@@ -431,9 +445,10 @@ export async function createMegapolisPopulation(
     }
     let limit = Math.min(c.track.length - c.distance, depot.clearance(c));
     for (const zone of c.track.zones) {
-      const s = signals[zone.index], phase = (time + (zone.index === 0 ? 6 : 0)) % 32;
+      const s = signals[zone.index], phase = crossingPhase(zone.index);
       const gap = zone.start - c.half - c.distance;
-      if (gap >= -.01 && (phase >= 13 || s.occupied)) limit = Math.min(limit, Math.max(0, gap - .55));
+      // Clear any cars already in the crossing before the walking phase.
+      if (gap >= -.01 && (phase >= 9 || s.occupied)) limit = Math.min(limit, Math.max(0, gap - .55));
     }
     const mergeGap = junction[c.lane].enter - c.half - c.distance;
     if (admitted !== c && mergeGap >= -.01) limit = Math.min(limit, Math.max(0, mergeGap - .55));
@@ -532,7 +547,7 @@ export async function createMegapolisPopulation(
     const elapsed = Math.min(p.poseTime, .25);
     p.poseTime = 0;
     p.lastPose = time;
-    const w = clamp(p.speed / .65, 0, 1);
+    const w = clamp(p.gaitSpeed / .65, 0, 1);
     p.walk.setEffectiveWeight(w);
     p.idle.setEffectiveWeight(1 - w);
     p.walk.time = p.stridePhase * p.walk.getClip().duration;

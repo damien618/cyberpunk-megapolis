@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { AssetManager } from './src/loaders/AssetManager.js';
 import { refineCarGeometry } from './carGeometry.js';
-import { lampMap, lampEmission, mapHeadlights, detailGrille } from './carDetails.js';
+import { lampMap, lampEmission, mapLampLenses, detailGrille, makeCityCarTextures, mapCityCarFinish } from './carDetails.js';
 
 // ---------------------------------------------------------------------------
 // Shared materials (paint is per-car, everything else is shared)
@@ -61,6 +61,29 @@ function paintMaterial(color, { metallic = true, pearl = false } = {}) {
   });
 }
 
+let cityMaterials;
+function getCityMaterials() {
+  if (cityMaterials) return cityMaterials;
+  const {paint, tyre, tail} = makeCityCarTextures();
+  const glass = MAT.glass.clone();
+  glass.setValues({
+    color: 0x4c5961, opacity: .94, roughness: .16, metalness: .04,
+    clearcoat: .8, clearcoatRoughness: .08, envMapIntensity: 1.24,
+  });
+  cityMaterials = {
+    paint,
+    glass,
+    tyre: new THREE.MeshStandardMaterial({
+      map: tyre, bumpMap: tyre, bumpScale: .004, roughness: .93, envMapIntensity: .65,
+    }),
+    taillight: new THREE.MeshPhysicalMaterial({
+      map: tail, emissiveMap: tail, emissive: 0xff433a, emissiveIntensity: 1.45,
+      roughness: .28, clearcoat: .85, clearcoatRoughness: .12,
+    }),
+  };
+  return cityMaterials;
+}
+
 // ---------------------------------------------------------------------------
 // Templates
 // ---------------------------------------------------------------------------
@@ -87,6 +110,7 @@ const SLOTS = {
 const loader = AssetManager.getGLTFLoader();
 const TEMPLATES = {};
 const streetGeometry = new WeakMap();
+const cityTaillightGeometry = new WeakMap();
 
 for (const [type, cfg] of Object.entries(TYPES)) {
   // Resolved against this module, not the document: the maps live at the root
@@ -104,11 +128,12 @@ for (const [type, cfg] of Object.entries(TYPES)) {
     if (!slot || slot === 'tyre' || slot === 'alloy') {
       const source = o.geometry;
       o.geometry = refineCarGeometry(source, slot === 'alloy' ? 0 : 2);
-      if (slot !== 'alloy') streetGeometry.set(o.geometry, source);
+      if (!slot) streetGeometry.set(o.geometry, refineCarGeometry(source, 0));
+      if (slot === 'tyre') streetGeometry.set(o.geometry, source);
     }
     if (slot) o.material = MAT[slot];
     else o.userData.body = true;
-    if (slot === 'headlight') mapHeadlights(o);
+    if (slot === 'headlight') mapLampLenses(o);
     if (slot === 'alloy') detailGrille(o);
 
     // Wheels arrive with their pivot at the model origin, so spinning a node
@@ -146,7 +171,9 @@ for (const [type, cfg] of Object.entries(TYPES)) {
  * Build a car. `type` is 'coupe' | 'sedan' | 'suv'. The group's origin sits on
  * the road surface with +X forward, and its `wheels` roll via `rollCars`.
  */
-export function buildCar(type = 'coupe', color = 0x1d222a, { metallic = true, pearl = false, street = false } = {}) {
+export function buildCar(type = 'coupe', color = 0x1d222a, {
+  metallic = true, pearl = false, street = false, cityFinish = street,
+} = {}) {
   const tpl = TEMPLATES[type];
   if (!tpl) throw new Error(`unknown car type: ${type}`);
   const car = new THREE.Group();
@@ -155,11 +182,34 @@ export function buildCar(type = 'coupe', color = 0x1d222a, { metallic = true, pe
 
   // clone() shares materials, so the paint has to be re-assigned per car.
   const paint = paintMaterial(color, { metallic, pearl });
+  const city = cityFinish ? getCityMaterials() : null;
+  if (city) {
+    paint.setValues({
+      map: city.paint, metalness: metallic ? .28 : .08,
+      roughness: pearl ? .30 : .34, clearcoat: .82, clearcoatRoughness: .12,
+    });
+  }
   const wheels = [];
   body.traverse(o => {
     if (!o.isMesh) return;
     if (street) o.geometry = streetGeometry.get(o.geometry) ?? o.geometry;
-    if (o.userData.body) o.material = paint;
+    if (o.userData.body) {
+      o.material = paint;
+      if (city) mapCityCarFinish(o.geometry);
+    } else if (city && o.material === MAT.glass) {
+      o.material = city.glass;
+    } else if (city && o.userData.wheel && o.material === MAT.tyre) {
+      mapCityCarFinish(o.geometry);
+      o.material = city.tyre;
+    } else if (city && o.material === MAT.taillight) {
+      const source = o.geometry;
+      if (cityTaillightGeometry.has(source)) o.geometry = cityTaillightGeometry.get(source);
+      else {
+        mapLampLenses(o);
+        cityTaillightGeometry.set(source, o.geometry);
+      }
+      o.material = city.taillight;
+    }
     if (o.userData.wheel) wheels.push(o);
   });
 

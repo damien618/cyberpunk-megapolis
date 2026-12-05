@@ -58,6 +58,12 @@ async function roundTrip() {
           cameraClearance() {
             return Math.hypot(camera.position.x-ctrl.pos.x,camera.position.z-ctrl.pos.z);
           },
+          walkingCameraAligned() {
+            const view=camera.getWorldDirection(new THREE.Vector3());
+            const heading=Math.atan2(-view.x,-view.z);
+            return Math.cos(heading-input.yaw)>.999 && input.down('KeyW') &&
+              document.pointerLockElement===renderer.domElement;
+          },
           advance(until, limit = 1000) {
             for (let i=0; i<limit; i++) {
               const dt = .05;
@@ -283,6 +289,8 @@ async function roundTrip() {
             const limit = last.riding !== current.riding ? .23 : maxStep;
             if(Math.hypot(current.x-last.x,current.y-last.y,current.z-last.z)>limit)
               throw new Error('Movement jumped between frames: '+JSON.stringify([last,current]));
+            if(current.active && current.mode!=='sit' && !trip.walkingCameraAligned())
+              throw new Error('Camera or controls changed during a walk in the metro: '+JSON.stringify(current));
             last=current;
             return (current[axis]-target)*toward>=0;
           },350);

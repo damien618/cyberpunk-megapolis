@@ -10,7 +10,16 @@ async function checkStreet() {
     const page = await browser.newPage({viewport:{width:960,height:600}});
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
-    await page.addInitScript(() => { Element.prototype.requestPointerLock = () => Promise.resolve(); });
+    await page.addInitScript(() => {
+      let pointerLock = null;
+      const setLock = element => {
+        pointerLock = element;
+        queueMicrotask(() => document.dispatchEvent(new Event('pointerlockchange')));
+      };
+      Object.defineProperty(document, 'pointerLockElement', { get: () => pointerLock });
+      Element.prototype.requestPointerLock = function () { setLock(this); return Promise.resolve(); };
+      document.exitPointerLock = () => setLock(null);
+    });
     await page.route('**/main.js?*', route => {
       const source = fs.readFileSync(path.join(__dirname,'../main.js'),'utf8').replace('  animate();','  /* Manual clock. */');
       return route.fulfill({contentType:'text/javascript',body:source+`
@@ -45,6 +54,31 @@ async function checkStreet() {
             ctrl.mode='air';
             ctrl.vel.copy(side).multiplyScalar(-65);
             return this.stepPlayer(1);
+          },
+          placeOnRoad(x,z,yaw) {
+            ctrl.pos.set(x,groundAt(x,z,3,0,0) ?? 0,z);
+            ctrl.prevY=ctrl.pos.y;ctrl.mode='ground';ctrl.coyote=0;ctrl.vel.set(0,0,0);
+            input.yaw=yaw;input.pitch=-.12;
+            rig.blendT=0;
+            rig.resetFraming();
+          },
+          walkOnRoad(frames) {
+            const view=new THREE.Vector3();
+            const heading=rig.forward(new THREE.Vector3(),input);
+            heading.y=0;heading.normalize();
+            let alignment=1, boom=Infinity, sawTravelPrompt=false;
+            for(let i=0;i<frames;i++) {
+              updatePlayerControls(.05);
+              updatePlayerAvatar(.05);
+              rig.update(.05,input,ctrl);
+              camera.getWorldDirection(view);
+              view.y=0;view.normalize();
+              alignment=Math.min(alignment,view.dot(heading));
+              boom=Math.min(boom,camera.position.distanceTo(rig.smoothLook));
+              sawTravelPrompt ||= travelPromptShown && travelPrompt.textContent.includes('Voyager à L.A.');
+              input.endFrame();
+            }
+            return {x:ctrl.pos.x,z:ctrl.pos.z,alignment,boom,sawTravelPrompt};
           },
           renderContact() {
             camera.position.copy(ctrl.pos).addScaledVector(side,3.8);
@@ -95,6 +129,7 @@ async function checkStreet() {
     const url = process.env.MEGAPOLIS_URL || 'http://127.0.0.1:8000/index.html?pr=.8&nofps';
     await page.goto(url,{waitUntil:'domcontentloaded'});
     await page.waitForFunction(() => window.streetTest, null, {timeout:180_000});
+    assert.equal(await page.evaluate(()=>window.__population.cars.length),5);
     await page.evaluate(() => { streetTest.start(); streetTest.approach(1.05); });
     await page.keyboard.down('KeyW');
     const stoppedAtSide=await page.evaluate(() => streetTest.stepPlayer(18));
@@ -113,8 +148,24 @@ async function checkStreet() {
     const walkers = await page.evaluate(() => streetTest.pedestrianClearance());
     assert.ok(walkers.closest > .29 && walkers.crossed.includes(0) && walkers.crossed.includes(2),
       `Pedestrians must clear the crossings without entering any car: ${JSON.stringify(walkers)}`);
+    async function walkOnRoad(x,z,yaw,frames) {
+      await page.evaluate(args=>streetTest.placeOnRoad(...args),[x,z,yaw]);
+      await page.keyboard.down('KeyW');
+      try {
+        return await page.evaluate(frames=>streetTest.walkOnRoad(frames),frames);
+      } finally {
+        await page.keyboard.up('KeyW');
+      }
+    }
+    const corner=await walkOnRoad(-93,-2.8,-Math.PI/2,36);
+    assert.ok(corner.x>-80 && Math.abs(corner.z+2.8)<.2 && corner.alignment>.999 && corner.boom>1.3,
+      'The camera and movement keep their direction past the facade corner: '+JSON.stringify(corner));
+    const carPrompt=await walkOnRoad(-47,4.45,Math.PI/2,32);
+    assert.ok(carPrompt.sawTravelPrompt && carPrompt.x<-57 && carPrompt.alignment>.999 &&
+      await page.evaluate(()=>document.pointerLockElement!==null),
+      'Holding forward walks past the travel prompt without unlocking the camera: '+JSON.stringify(carPrompt));
     assert.deepEqual(errors,[]);
-    console.log('Street traffic · Player side impact, fast impact, vehicle yielding and pedestrian clearance passed.');
+    console.log('Street traffic and controls · Collisions, crossings, camera heading and walking past the travel prompt passed.');
   } finally {
     await browser.close();
   }

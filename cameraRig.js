@@ -9,6 +9,7 @@ const _dir = new THREE.Vector3();
 const _camDir = new THREE.Vector3();
 const _desired = new THREE.Vector3();
 const _lat = new THREE.Vector3();
+const _boomRay = new THREE.Vector3();
 
 // When a wall leaves no room behind the player, slide the camera around them
 // but stay in the rear quarter. An offset near PI parks the lens in front of
@@ -25,9 +26,10 @@ const SIDE_VIEW_OFFSETS = [
 const MIN_READABLE_BOOM = 1.2;
 
 export class CameraRig {
-  constructor(camera, boxWorld, sideViewArea = null, cameraFloor = null) {
+  constructor(camera, boxWorld, sideViewArea = null, cameraFloor = null, streetCast = null) {
     this.sideViewArea = sideViewArea;
     this.cameraFloor = cameraFloor;
+    this.streetCast = streetCast;
     this.camera = camera;
     this.bw = boxWorld;
     this.smoothLook = new THREE.Vector3();
@@ -35,6 +37,7 @@ export class CameraRig {
     this.collT = 1;
     this.fov = camera.fov;
     this.roll = 0;
+    this.keepHeading = false;
     this.occlusionAngle = 0;
     this.returnFromSideView = false;
     this.prevYaw = null;
@@ -73,6 +76,11 @@ export class CameraRig {
     const cam = this.camera;
     const speed = ctrl.vel.length();
     const speedN = Math.min(1, speed / 52);
+    const sideView = this.sideViewArea?.(ctrl.pos);
+    const streetFollow = this.streetCast && !sideView && (ctrl.mode === 'ground' ||
+      (ctrl.mode === 'air' && speed < 17 && Math.abs(ctrl.vel.y) < 10));
+    const steadyHeading = this.keepHeading && ctrl.mode !== 'sit';
+    const fixedFollow = streetFollow || steadyHeading;
 
     // gentle auto-yaw toward travel direction while swinging/zipping
     if (ctrl.mode === 'swing' || ctrl.mode === 'zip') {
@@ -93,9 +101,11 @@ export class CameraRig {
       : ctrl.mode === 'kneel' ? 1.05
       : ctrl.mode === 'ride' ? 1.18
       : 1.35;
-    _lat.copy(ctrl.vel).multiplyScalar(0.16);
-    if (_lat.length() > 4.5) _lat.setLength(4.5);
-    _look.add(_lat);
+    if (!fixedFollow) {
+      _lat.copy(ctrl.vel).multiplyScalar(0.16);
+      if (_lat.length() > 4.5) _lat.setLength(4.5);
+      _look.add(_lat);
+    }
     if (!this.initialized) {
       this.smoothLook.copy(_look);
       this.initialized = true;
@@ -129,7 +139,6 @@ export class CameraRig {
     else if (ctrl.mode === 'kneel') targetDist = 2.4;
     else if (ctrl.mode === 'lie') targetDist = ctrl.furnitureCamera?.distance ?? 2.35;
     this.dist += (targetDist - this.dist) * (1 - Math.exp(-4 * dt));
-    const sideView = this.sideViewArea?.(ctrl.pos);
     const floor = this.cameraFloor?.(ctrl, sideView);
     if (Number.isFinite(floor)) {
       // Shortening the boom against the ground would put the lens back by
@@ -152,6 +161,7 @@ export class CameraRig {
       _desired.copy(this.smoothLook).addScaledVector(direction, -this.dist);
       if (Number.isFinite(ctrl.furnitureCamera?.minY)) _desired.y = Math.max(_desired.y, ctrl.furnitureCamera.minY);
       let result = 1;
+      let verifyStreetWall = false;
       for (const idx of nearby) {
         const b = this.bw.aabbs[idx];
         if (!b.collide || b.camBlock === false) continue;
@@ -162,6 +172,12 @@ export class CameraRig {
             result = hit;
             blockedBySurface = true;
           }
+          continue;
+        }
+        if (streetFollow && !b.prop) {
+          // A facade's bounding box can cover the open pavement beside it.
+          // Use it as a broad-phase check before testing the actual geometry.
+          if (segmentAABB(this.smoothLook, _desired, b, 0.28) < result) verifyStreetWall = true;
           continue;
         }
         // Some imported building materials have one coarse box around a
@@ -176,6 +192,17 @@ export class CameraRig {
         if (hit < result) {
           result = hit;
           blockedBySurface = false;
+        }
+      }
+      if (verifyStreetWall) {
+        _boomRay.copy(direction).negate();
+        const hit = this.streetCast(this.smoothLook, _boomRay, this.dist * result);
+        if (hit) {
+          const fraction = Math.max(0, (hit.distance - 0.24) / this.dist);
+          if (fraction < result) {
+            result = fraction;
+            blockedBySurface = false;
+          }
         }
       }
       return result;
@@ -201,7 +228,7 @@ export class CameraRig {
     const previousAngle = this.occlusionAngle;
     const readableBoom = Math.min(1.75, this.dist * 0.72);
     rotatedDirection(this.occlusionAngle, _camDir);
-    let currentBoom = this.dist * collisionT(_camDir) * 0.97;
+    let currentBoom = fixedFollow ? 0 : this.dist * collisionT(_camDir) * 0.97;
     const surfaceTooClose = blockedBySurface && currentBoom < 0.9;
     let leveledUnderSurface = false;
     if (blockedBySurface && currentBoom < readableBoom && _dir.y < 0) {
@@ -217,7 +244,7 @@ export class CameraRig {
       }
     }
 
-    if (ctrl.mode === 'ride') {
+    if (fixedFollow || ctrl.mode === 'ride') {
       this.occlusionAngle = 0;
     } else if (turning && (!surfaceTooClose || currentBoom >= 0.9)) {
       // Carry the offset through indoor turns so the view follows the full
@@ -279,7 +306,9 @@ export class CameraRig {
     if (ctrl.mode === 'swim' && Number.isFinite(ctrl.waterY)) _desired.y = Math.max(_desired.y, ctrl.waterY + .35);
     cam.position.copy(_desired);
 
-    cam.lookAt(this.smoothLook);
+    // The tight cabin and stair floors can clamp the lens off the boom.
+    // Keep the requested view direction aligned with walking in that case.
+    cam.lookAt(steadyHeading ? _desired.copy(cam.position).add(_camDir) : this.smoothLook);
 
     let targetRoll = 0;
     if (ctrl.mode === 'swing' || ctrl.mode === 'air' || ctrl.mode === 'zip') {

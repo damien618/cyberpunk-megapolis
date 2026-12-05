@@ -28,7 +28,7 @@ export async function createDistantWalkers(capacity) {
     add(p, camera) {
       const yaw = Math.atan2(camera.position.x - p.position.x, camera.position.z - p.position.z);
       const angle = THREE.MathUtils.euclideanModulo(Math.round((yaw - p.heading) * 4 / Math.PI), 8);
-      const frame = p.speed < .18 ? 8 : Math.floor(p.stridePhase * 8) % 8;
+      const frame = p.gaitSpeed < .18 ? 8 : Math.floor(p.stridePhase * 8) % 8;
       const col = (p.cast % 3) * 8 + angle, row = Math.floor(p.cast / 3) * 9 + frame;
       const i = mesh.count++;
       cells.setXY(i, col, 17 - row);

@@ -14,14 +14,13 @@ import { mergeStaticAssembly } from './src/batching/StaticAssemblyMerger.js';
 import { CSMLightingManager } from './src/rendering/CSMLightingManager.js';
 import { PostProcessingPipeline } from './src/rendering/PostProcessingPipeline.js';
 import {
-  createWetAsphaltMaterial,
   upgradeToWetAsphalt,
   upgradeToPhysicalGlass,
   calibrateHDRNeon,
 } from './src/rendering/PBRMaterialCalibrator.js';
 import * as BufferGeometryUtils from 'three/addons/utils/BufferGeometryUtils.js';
 import { Player } from './player.js?v=20260922-plush-hug6';
-import { buildCar, carBounds } from './cars.js?v=8-optics';
+import { buildCar, carBounds } from './cars.js?v=9-city-finishes';
 import { buildLevel7Interior } from './level7Apartment.js?v=704-door-clearance';
 import { buildNeonMarket } from './neonMarket.js?v=konbini-street';
 import { createMetroService } from './megapolisMetro.js';
@@ -377,10 +376,8 @@ function applyPreset(name) {
   for (const c of cloudMeshes) c.material.color.set(p.clouds);
   const wet = name === 'night' || name === 'dusk';
   for (const m of asphaltMats) {
-    m.clearcoat = wet ? 0.85 : 0.25;
-    m.clearcoatRoughness = wet ? 0.12 : 0.38;
-    if ('iridescence' in m) m.iridescence = wet ? 0.65 : 0.15;
-    m.envMapIntensity = wet ? 1.45 : 0.95;
+    m.clearcoat = wet ? 0.20 : 0.04;
+    m.clearcoatRoughness = wet ? 0.42 : 0.57;
   }
 }
 
@@ -443,6 +440,7 @@ const KTX2_SET = new Set(await fetch('./data/textures_ktx2.json')
   })
   .catch(() => []));
 function texFile(file) {
+  if (file.endsWith('.webp')) return file;
   const base = file.replace(/\.(tga|psd|tif|png|webp|ktx2)$/i, '');
   if (KTX2_SET.has(base + '.ktx2')) return base + '.ktx2';
   return WEBP_SET.has(base + '.webp') ? base + '.webp' : base + '.png';
@@ -585,6 +583,7 @@ function texture(file, srgb = true) {
 // Pre-baked glTF 2.0 ORM map loader (R=AO, G=Roughness, B=Metalness)
 // Prefers KTX2 (UASTC/BC7) via KTX2_SET with PNG fallback and in-flight dedup.
 function ormTexFile(file) {
+  if (file.endsWith('_ORM.webp')) return file;
   const base = file.replace(/\.(tga|psd|tif|png|webp|ktx2)$/i, '').replace(/_MS$/i, '');
   const ktx2Name = `${base}_ORM.ktx2`;
   return KTX2_SET.has(ktx2Name) ? ktx2Name : `${base}_ORM.png`;
@@ -645,11 +644,34 @@ function loadOrmTexture(file, onReady) {
 }
 
 // ---------- material factory ----------
+const asphaltTextures = {
+  tex: 'Megapolis_Asphalt_A.webp',
+  normalTex: 'Megapolis_Asphalt_N.webp',
+  metalTex: 'Megapolis_Asphalt_ORM.webp',
+};
+Object.assign(MATS.CP_Asphalt, asphaltTextures);
+MATS.CP_Sidewalk.tex = 'Megapolis_Sidewalk_A.webp';
+const streetFinishes = {
+  CP_Asphalt: { normalScale: 0.62, aoMapIntensity: 0.7, metalness: 0, envMapIntensity: 0.85 },
+  CP_Sidewalk: { normalScale: 0.56, aoMapIntensity: 0.78, metalness: 0, envMapIntensity: 0.65 },
+  CP_Curbstone: { normalScale: 0.64, aoMapIntensity: 0.85, envMapIntensity: 0.7 },
+};
+const facadeFinishes = [
+  // Keep the joints and weathering on mineral walls while softening their fine relief.
+  { names: /^CP_(?:Concrete_0[1-4](?:_(?:White|Blue|Yellow))?|Column_Concrete|Wall_Panel)$/,
+    albedoMultiplier: 1.16, normalScale: 0.42, aoMapIntensity: 0.75, metalness: 0.12 },
+  { names: /^CP_Brick_Wall$/, normalScale: 0.62, aoMapIntensity: 0.82, metalness: 0.08 },
+  { names: /^CP_Metal_Panel_(?:Black|Red|White)$/, normalScale: 0.36, aoMapIntensity: 0.8 },
+  { names: /^CP_Windows_0[12](?:_NoEm)?$/, normalScale: 0.32, aoMapIntensity: 0.9 },
+  { names: /^CP_Skyscraper_0[12]$/, normalScale: 0.48, roughness: 0.62 },
+  { names: /^CP_Slums_Pack_0[12]$/, albedoMultiplier: 1.08, normalScale: 0.58 },
+];
 const matCache = {};
 function matFor(name) {
   if (!name || !MATS[name]) name = 'CP_Base';
   if (matCache[name]) return matCache[name];
   const i = MATS[name];
+  const finish = streetFinishes[name] ?? facadeFinishes.find(({ names }) => names.test(name));
   const isAsphalt = /asphalt/i.test(name);
   const isGlass = name === 'CP_Showcase_Fade';
   const isHDRNeon = /(^CP_Neon_|Signboard|Metro_Signage)/i.test(name);
@@ -658,25 +680,30 @@ function matFor(name) {
     : new THREE.MeshStandardMaterial({ name });
   const rep = i.texScale || [1, 1], tiled = rep[0] !== 1 || rep[1] !== 1;
   m.color.setRGB(i.color[0], i.color[1], i.color[2], THREE.SRGBColorSpace);
+  if (finish?.albedoMultiplier) m.color.multiplyScalar(finish.albedoMultiplier);
   if (i.tex) m.map = tiled ? tiledClone(texture(i.tex), rep) : texture(i.tex);
   if (i.normalTex) {
     m.normalMap = tiled ? tiledClone(texture(i.normalTex, false), rep) : texture(i.normalTex, false);
-    m.normalScale.setScalar(THREE.MathUtils.clamp((i.bumpScale ?? 1) * 1.15, 0.25, 1.6));
+    m.normalScale.setScalar(finish?.normalScale ?? THREE.MathUtils.clamp((i.bumpScale ?? 1) * 1.15, 0.25, 1.6));
   }
   if (i.metalTex && !isGlass) {
     loadOrmTexture(i.metalTex, t => {
       const ormTex = tiled ? tiledClone(t, rep) : t;
-      AssetManager.applyORMMap(m, ormTex, { aoMapIntensity: i.aoTex ? 1.25 : 1.0 });
+      AssetManager.applyORMMap(m, ormTex, {
+        aoMapIntensity: finish?.aoMapIntensity ?? (i.aoTex ? 1.25 : 1.0),
+        metalness: finish?.metalness,
+      });
     });
   } else {
     m.metalness = Math.min(i.metallic ?? 0, 0.5);
-    m.roughness = THREE.MathUtils.clamp(1 - (i.smoothness ?? 0.3), 0.28, 1);
+    m.roughness = finish?.roughness ?? THREE.MathUtils.clamp(1 - (i.smoothness ?? 0.3), 0.28, 1);
   }
   if (i.aoTex && !i.metalTex) {
     m.aoMap = texture(i.aoTex, false);
     m.aoMapIntensity = 1.25;
   }
-  m.envMapIntensity = isAsphalt ? 1.45 : (!i.metalTex && m.roughness >= 0.85 ? 0.72 : 0.92);
+  m.envMapIntensity = finish?.envMapIntensity ?? (!i.metalTex && m.roughness >= 0.85 ? 0.72 : 0.92);
+  if (name === 'CP_Road_Markings') m.envMapIntensity = 0.55;
   if (i.emission[0] + i.emission[1] + i.emission[2] > 0.03) {
     if (isHDRNeon) {
       const eMax = Math.max(i.emission[0], i.emission[1], i.emission[2], 1e-4);
@@ -711,12 +738,11 @@ function matFor(name) {
   }
   if (isAsphalt) {
     m = upgradeToWetAsphalt(m, {
-      roughness: i.metalTex ? 0.45 : m.roughness,
-      metalness: m.metalness,
-      clearcoat: 0.85,
-      clearcoatRoughness: 0.12,
-      iridescence: 0.65,
-      envMapIntensity: 1.45,
+      roughness: 0.88,
+      metalness: finish?.metalness ?? m.metalness,
+      clearcoat: 0.20,
+      clearcoatRoughness: 0.42,
+      iridescence: 0,
     });
     asphaltMats.push(m);
   } else if (isGlass) {
@@ -1290,66 +1316,22 @@ let fountain;
       new THREE.Vector2(hx1, hz1), new THREE.Vector2(hx0, hz1),
     ]));
   }
-  // full asphalt PBR (albedo+normal+MS), identical to the streets' material,
-  // so the filler ground is indistinguishable from authored pavement.
-  // ShapeGeometry UVs are raw meters — tile every 9 m like the road meshes.
-  const rep = 1 / 9;
-  const ta = tiledClone(texture('CP_Asphalt_A.tga'), [rep, rep]);
-  const tn = tiledClone(texture('CP_Asphalt_N.tga', false), [rep, rep]);
-  const slabMat = createWetAsphaltMaterial({
-    map: ta,
-    normalMap: tn,
-    color: 0xffffff,
-    metalness: 0.04,
-    roughness: 0.45,
-    clearcoat: 0.85,
-    clearcoatRoughness: 0.12,
-    iridescence: 0.65,
-    envMapIntensity: 1.45,
-    side: THREE.DoubleSide,
-  });
-  asphaltMats.push(slabMat);
-  // macro variation: the 9 m tile repeated over ~1 km reads as one synthetic
-  // sheet from eye level. Multiply albedo by 3 octaves of world-XZ value noise
-  // (170/41/9.5 m) so the expanse breaks into weathered patches and stains.
-  slabMat.onBeforeCompile = sh => {
-    sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vSlabW;')
-      .replace('#include <worldpos_vertex>',
-        '#include <worldpos_vertex>\nvSlabW = (modelMatrix * vec4(position, 1.0)).xyz;');
-    sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', `#include <common>
-varying vec3 vSlabW;
-float slabHash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-float slabNoise(vec2 p){
-  vec2 i = floor(p), f = fract(p);
-  vec2 u = f * f * (3.0 - 2.0 * f);
-  return mix(mix(slabHash(i), slabHash(i + vec2(1.0, 0.0)), u.x),
-             mix(slabHash(i + vec2(0.0, 1.0)), slabHash(i + vec2(1.0, 1.0)), u.x), u.y);
-}`)
-      .replace('#include <map_fragment>', `#include <map_fragment>
-{
-  float n1 = slabNoise(vSlabW.xz / 170.0);
-  float n2 = slabNoise(vSlabW.xz / 41.0 + 7.3);
-  float n3 = slabNoise(vSlabW.xz / 9.5 + 2.1);
-  float shade = 0.68 + 0.47 * (0.55 * n1 + 0.33 * n2 + 0.12 * n3);
-  diffuseColor.rgb *= shade;
-}`);
-  };
-  // Keep the asphalt connections just below authored road tiles.
-  const roadConnectionMat = slabMat.clone();
+  // These meshes use meters as UVs. Reuse the street finish with one repeat every 9 m.
+  const repeat = [1 / 9, 1 / 9];
+  const road = matFor('CP_Asphalt');
+  const roadConnectionMat = road.clone();
   roadConnectionMat.name = 'Road connection asphalt';
-  roadConnectionMat.setValues({
-    clearcoat: 0.24,
-    clearcoatRoughness: 0.52,
-    iridescence: 0,
-    envMapIntensity: 0.85,
-    side: THREE.FrontSide,
-  });
-  loadOrmTexture('CP_Asphalt_MS.tga', t => {
-    const tc = tiledClone(t, [rep, rep]);
-    AssetManager.applyORMMap(slabMat, tc, { aoMapIntensity: 1.0 });
-    AssetManager.applyORMMap(roadConnectionMat, tc, { aoMapIntensity: 0.75 });
+  roadConnectionMat.map = tiledClone(road.map, repeat);
+  roadConnectionMat.normalMap = tiledClone(road.normalMap, repeat);
+  const slabMat = roadConnectionMat.clone();
+  slabMat.name = 'Buried asphalt slab';
+  slabMat.side = THREE.DoubleSide;
+  asphaltMats.push(slabMat, roadConnectionMat);
+  loadOrmTexture(asphaltTextures.metalTex, orm => {
+    const tiled = tiledClone(orm, repeat);
+    for (const mat of [slabMat, roadConnectionMat]) {
+      AssetManager.applyORMMap(mat, tiled, { aoMapIntensity: streetFinishes.CP_Asphalt.aoMapIntensity, metalness: 0 });
+    }
   });
   const slab = new THREE.Mesh(new THREE.ShapeGeometry(shape).rotateX(Math.PI / 2), slabMat);
   // BELOW every authored surface: the slum districts' own grounds sit at
@@ -1542,7 +1524,7 @@ function charMatFor(name) {
 // ---------- game layer (architecture adapted from the web-slinger reference) ----------
 import { buildCityBoxes } from './cityBoxes.js?v=3';
 import { Controller } from './controller.js?v=5';
-import { CameraRig } from './cameraRig.js?v=20260921-corridor-cam';
+import { CameraRig } from './cameraRig.js?v=megapolis-street-metro-follow';
 import { Input } from './input.js?v=3';
 
 // ---------- floating-decal cull ----------
@@ -1779,7 +1761,7 @@ const MEGAPOLIS_TRAVEL_CAR = Object.freeze({
   // safety slab at -1.24 m. The car origin is the tyre contact plane.
   type: 'suv', x: -52, z: 2.5, yaw: 0, ground: 0.02,
 });
-const megapolisTravelCar = buildCar(MEGAPOLIS_TRAVEL_CAR.type, 0xf0ece6, { metallic: true, pearl: true });
+const megapolisTravelCar = buildCar(MEGAPOLIS_TRAVEL_CAR.type, 0xf0ece6, { pearl: true, cityFinish: true });
 megapolisTravelCar.position.set(
   MEGAPOLIS_TRAVEL_CAR.x, MEGAPOLIS_TRAVEL_CAR.ground, MEGAPOLIS_TRAVEL_CAR.z,
 );
@@ -1875,33 +1857,6 @@ function nearMainRoad(x, z, radius) {
   return mainRoadTiles.some(tile => Math.hypot(tile.x - x, tile.z - z) <= radius);
 }
 {
-  // Use the authored street modules as the boundary of the material pass.
-  const streetSurfaces = new Map([
-    ['CP_Asphalt', { clearcoat: 0.28, clearcoatRoughness: 0.48, iridescence: 0, envMapIntensity: 0.9 }],
-    ['CP_Sidewalk', { envMapIntensity: 0.7 }],
-    ['CP_Curbstone', { envMapIntensity: 0.7 }],
-    ['CP_Road_Markings', { envMapIntensity: 0.55 }],
-  ]);
-  const streetMaterials = new Map();
-  function streetMaterial({ material, userData }, matrix) {
-    const settings = streetSurfaces.get(material?.name);
-    if (!settings) return material;
-    const x = matrix.elements[12], y = matrix.elements[13], z = matrix.elements[14];
-    const streetDetail = /^CP_(?:Sidewalk_|Curbstone_|Road_Line_)/.test(userData.prefab);
-    if (Math.abs(y) >= 1 ||
-        !(roadModule.test(userData.prefab) || (streetDetail && nearMainRoad(x, z, 11)))) return material;
-    if (streetMaterials.has(material)) return streetMaterials.get(material);
-    const tuned = material.clone();
-    tuned.name = `${material.name} — rue principale`;
-    tuned.setValues(settings);
-    tuned.normalScale.multiplyScalar(0.65);
-    loadOrmTexture(MATS[material.name].metalTex, orm => {
-      AssetManager.applyORMMap(tuned, orm, { aoMapIntensity: 0.75 });
-    });
-    streetMaterials.set(material, tuned);
-    return tuned;
-  }
-
   const matBuckets = new Map();
   const _instM = new THREE.Matrix4();
   const pushBatchEntry = (mat, rawGeo, matrix, noShadow = false, detailRange = 0) => {
@@ -1927,7 +1882,7 @@ function nearMainRoad(x, z, radius) {
       const noShadow = skipCollide === true || prefab?.startsWith('__LOD');
       for (let i = 0; i < child.count; i++) {
         child.getMatrixAt(i, _instM);
-        pushBatchEntry(streetMaterial(child, _instM), child.geometry, _instM.clone(), noShadow, detailRange);
+        pushBatchEntry(child.material, child.geometry, _instM.clone(), noShadow, detailRange);
       }
     } else if (child.userData?.sceneBuiltin) {
       pushBatchEntry(child.material, child.geometry, child.matrix.clone());
@@ -2157,7 +2112,7 @@ const level7 = buildLevel7Interior({
 });
 world.add(level7.interiorGroup);
 const rig = new CameraRig(camera, bw, pos => metroService?.inside || level7.allowsSideCamera(pos),
-  () => metroService?.inside ? metroService.cameraFloor() : undefined);
+  () => metroService?.inside ? metroService.cameraFloor() : undefined, castRay);
 interiorCollisionMeshes.push(...level7.collisionMeshes);
 level7.interiorGroup.updateMatrixWorld(true);
 const level7CollisionSet = new Set(level7.collisionMeshes);
@@ -2183,14 +2138,14 @@ world.add(neonMarket.group);
   const seamZ = frontZ - edgeDepth;
   const paving = new THREE.MeshStandardMaterial({
     ...surfaceOffset,
-    map: texture('CP_Sidewalk_A.tga'),
-    normalMap: texture('CP_Sidewalk_N.tga', false),
+    map: texture(MATS.CP_Sidewalk.tex),
+    normalMap: texture(MATS.CP_Sidewalk.normalTex, false),
     normalScale: new THREE.Vector2(0.55, 0.55),
     color: 0xd6d1c8,
     roughness: 0.88,
     envMapIntensity: 0.55,
   });
-  loadOrmTexture('CP_Sidewalk_MS.tga', orm => {
+  loadOrmTexture(MATS.CP_Sidewalk.metalTex, orm => {
     AssetManager.applyORMMap(paving, orm, { roughness: 1, roughnessOnly: true });
   });
   // Both surfaces sit flush and meet at one edge, without overlapping.
@@ -2455,7 +2410,7 @@ function updateTravelInteraction(dt = 0.016) {
       if (metroAction.automatic || clicked || input.pressed('KeyE') || input.pressed('Enter')) {
         setTravelPrompt(false);
         metroAction.run();
-        return true;
+        return !metroAction.keepWalking;
       }
       setTravelPrompt(true, label, false);
       return metroService.seatedPose !== null;
@@ -2551,8 +2506,9 @@ function updateTravelInteraction(dt = 0.016) {
   // Check travel car interaction
   const closeToCar = Math.abs(ctrl.pos.y - (MEGAPOLIS_TRAVEL_CAR.ground + 0.5)) < 1.25 &&
     distanceToMegapolisTravelCar(ctrl.pos) < 1.25;
-  setTravelPrompt(closeToCar && !travelInProgress, 'Voyager à L.A.');
-  if (!closeToCar || travelInProgress || !(travelActionRequested || input.pressed('LMB') || input.pressed('Enter'))) {
+  setTravelPrompt(closeToCar && !travelInProgress, 'E · Voyager à L.A.', false);
+  if (!closeToCar || travelInProgress ||
+      !(travelActionRequested || input.pressed('KeyE') || input.pressed('LMB') || input.pressed('Enter'))) {
     return false;
   }
   travelInProgress = true;
@@ -2725,6 +2681,9 @@ window.__castRay = (ox, oy, oz, dx, dy, dz, far) =>
 // ---------- Phase 5: Unified PostProcessingPipeline (GTAO + HDR Bloom + Cyberpunk 3D LUT + NeutralToneMapping) ----------
 postProcessing = new PostProcessingPipeline(renderer, scene, camera, {
   preset: 'cyberpunk',
+  enableLens: false,
+  filmGrain: 0,
+  chromaticAberration: 0,
   exposure: SKY_PRESETS.dusk.exposure,
   samples: +(PERF.get('msaa') ?? 0),
   gtaoSamples: isSoftwareGL ? 4 : 8,
