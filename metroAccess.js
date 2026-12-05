@@ -134,6 +134,7 @@ export function buildMetroAccess(scene, stationBoxes, streetBoxes, layout, {box,
   const landingY = METRO_PLATFORM_Y + .024;
   const rise = -landingY / STEPS, tread = (top - bottom) / STEPS;
   const ceiling = -.42;
+  const roofTop = ceiling + .24;
   const underpass = top - 12*tread;
   const vestibuleCeiling = landingY + 2.8;
 
@@ -160,14 +161,17 @@ export function buildMetroAccess(scene, stationBoxes, streetBoxes, layout, {box,
   // Roof and retaining walls meet the cut in the street paving. The foot of
   // the stairs turns around the inner wall before opening onto the platform.
   for (const [low,high] of [[z0-.18,z0],[z1,z1+.18]]) {
-    block(bottom,mouthBack,METRO_PLATFORM_Y,ceiling+.24,low,high,tile,true);
+    block(bottom,mouthBack,METRO_PLATFORM_Y,roofTop,low,high,tile,true);
     block(mouthBack,underpass,METRO_PLATFORM_Y,.97,low,high,tile,true,true);
     block(underpass,top,METRO_PLATFORM_Y+1.84,.97,low,high,tile,true,true);
     block(mouthBack,top,.97,1.06,low-.027,high+.027,graphite);
   }
   block(top,top+.16,METRO_PLATFORM_Y+1.84,-2*rise,z0,z1,tile,true);
-  block(mouthBack-.09,mouthBack,ceiling,1.02,z0-.18,z1+.18,tile,true,true);
-  block(bottom,mouthBack,ceiling,ceiling+.24,z0-.18,z1+.18,graphite,true);
+  // The lintel starts above the roof so their front faces never overlap.
+  block(mouthBack-.09,mouthBack,roofTop,1.02,z0-.18,z1+.18,tile,true);
+  streetBoxes.add({...layout.bounds(mouthBack-.09,mouthBack,z0-.18,z1+.18),
+    y0:ceiling,y1:1.02,collide:true,prop:true});
+  block(bottom,mouthBack,ceiling,roofTop,z0-.18,z1+.18,graphite,true);
   block(landingBack,bottom,landingY-.24,landingY,z0,exitSide,stone);
   block(bottom,exit,landingY-.24,landingY,turn,exitSide,stone);
   block(landingBack-.18,landingBack,METRO_PLATFORM_Y,ceiling+.24,z0-.18,exitSide+.18,tile,true);

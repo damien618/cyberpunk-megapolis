@@ -105,12 +105,16 @@ const renderer = acquireWorldRenderer({
   // ?logdepth brings it back if distant flicker reappears.
   logarithmicDepthBuffer: PERF.has('logdepth'),
 });
-// Cap default DPR at 1.5 on HiDPI screens so HalfFloat GTAO/Bloom render targets do not
-// allocate 4x VRAM at DPR 2+; ?pr=<val> still overrides explicitly.
-const DEFAULT_DPR_CAP = 1.5;
-const targetPr = PERF.has('pr') ? +(PERF.get('pr') || DEFAULT_DPR_CAP) : DEFAULT_DPR_CAP;
-renderer.setPixelRatio(Math.min(devicePixelRatio || 1, targetPr));
-renderer.setSize(innerWidth, innerHeight);
+// Cap the city's pixel ratio at 1.75 by default. Use ?pr=<val> to override the cap.
+const pixelRatioOverride = Number(PERF.get('pr'));
+const pixelRatioCap = pixelRatioOverride > 0 ? pixelRatioOverride : 1.75;
+function resizeCityRenderer() {
+  const nativePixelRatio = window.devicePixelRatio || 1;
+  const pixelRatio = Math.min(nativePixelRatio, pixelRatioCap);
+  if (renderer.getPixelRatio() !== pixelRatio) renderer.setPixelRatio(pixelRatio);
+  renderer.setSize(innerWidth, innerHeight);
+}
+resizeCityRenderer();
 // surface GPU context loss instead of silently freezing on a blank canvas
 renderer.domElement.addEventListener('webglcontextlost', e => {
   e.preventDefault();
@@ -266,10 +270,10 @@ const SKY_PRESETS = {
     cloudCover: 0.52, cloudCol: 0x2b323f, cloudLit: 0.3, cloudAlpha: 0.8, cloudScale: 0.85,
     wind: [0.012, 0.005], stars: 1.0, moon: 1.0,
     moonDir: [-0.45, 0.5, -0.35], moonCol: 0xdfe6ff, moonSize: 0.022,
-    hemiSky: 0x9aa6b4, hemiGnd: 0x2a2622, hemiInt: 1.3,
+    hemiSky: 0x9aa6b4, hemiGnd: 0x2a2622, hemiInt: 1.55,
     sunInt: 0.55, sunLightCol: 0xcfd8e4,
-    exposure: 1.12, bloom: [0.45, 0.6, 1.1], fog: 0x454c56, fogD: 0.00085,
-    envInt: 0.55, clouds: 0x9aa0a8, bg: 0x141821,
+    exposure: 1.12, bloom: [0.32, 0.6, 1.1], fog: 0x454c56, fogD: 0.00085,
+    envInt: 0.62, clouds: 0x9aa0a8, bg: 0x141821,
   },
   day: {  // blue sky with white drifting clouds
     zenith: 0x2a6ad0, horizon: 0xc9dff2, ground: 0x1a2027,
@@ -295,7 +299,8 @@ const SKY_PRESETS = {
   },
 };
 const PRESET_ORDER = ['night', 'day', 'dusk'];
-let presetName = 'dusk';
+let presetName = 'night';
+const initialSky = SKY_PRESETS[presetName];
 const cloudMeshes = [];   // filled during scene build; tinted per preset
 const asphaltMats = [];
 let postProcessing = null;
@@ -322,16 +327,16 @@ AssetManager.loadCompressedTexture(renderer, './data/env_equirect.png', {
 }).finally(() => loadMgr.itemEnd('env_equirect'));
 
 // ---------- lights (driven by the sky preset + 4-cascade CSM) ----------
-const hemi = new THREE.HemisphereLight(0x8a86b0, 0x4a3f38, 1.35);
+const hemi = new THREE.HemisphereLight(initialSky.hemiSky, initialSky.hemiGnd, initialSky.hemiInt);
 scene.add(hemi);
-const _csmDir = new THREE.Vector3(-0.8, -0.28, -0.35).normalize();
+const _csmDir = skyUniforms.uMoonDir.value.clone().negate();
 const csm = new CSMLightingManager(scene, camera, {
   cascades: 4,
   maxFar: 320,
   shadowMapSize: 2048,
   lightDirection: _csmDir,
-  lightColor: SKY_PRESETS.dusk.sunLightCol,
-  lightIntensity: SKY_PRESETS.dusk.sunInt,
+  lightColor: initialSky.sunLightCol,
+  lightIntensity: initialSky.sunInt,
 });
 const memoryHUD = createMemoryHUD({ renderer, scene, csm });
 
@@ -651,6 +656,24 @@ const asphaltTextures = {
 };
 Object.assign(MATS.CP_Asphalt, asphaltTextures);
 MATS.CP_Sidewalk.tex = 'Megapolis_Sidewalk_A.webp';
+
+function addPavingGrain(material) {
+  // The atlas locates individual slabs. Sample the existing aggregate at a
+  // finer scale so close views retain pores without repeating the joints.
+  // Its mean linear green value is 0.097, neutral as the mip levels blend.
+  const aggregate = texture(asphaltTextures.tex);
+  material.customProgramCacheKey = () => 'paving-grain';
+  material.onBeforeCompile = shader => {
+    shader.uniforms.pavingGrain = { value: aggregate };
+    shader.fragmentShader = 'uniform sampler2D pavingGrain;\n' + shader.fragmentShader.replace(
+      '#include <map_fragment>',
+      `#include <map_fragment>
+       float grain = texture2D(pavingGrain, vMapUv * 5.0).g;
+       diffuseColor.rgb *= 1.0 + clamp((grain - 0.097) * 4.5, -0.23, 0.23);`
+    );
+  };
+}
+
 const streetFinishes = {
   CP_Asphalt: { normalScale: 0.62, aoMapIntensity: 0.7, metalness: 0, envMapIntensity: 0.85 },
   CP_Sidewalk: { normalScale: 0.56, aoMapIntensity: 0.78, metalness: 0, envMapIntensity: 0.65 },
@@ -682,6 +705,7 @@ function matFor(name) {
   m.color.setRGB(i.color[0], i.color[1], i.color[2], THREE.SRGBColorSpace);
   if (finish?.albedoMultiplier) m.color.multiplyScalar(finish.albedoMultiplier);
   if (i.tex) m.map = tiled ? tiledClone(texture(i.tex), rep) : texture(i.tex);
+  if (name === 'CP_Sidewalk') addPavingGrain(m);
   if (i.normalTex) {
     m.normalMap = tiled ? tiledClone(texture(i.normalTex, false), rep) : texture(i.normalTex, false);
     m.normalScale.setScalar(finish?.normalScale ?? THREE.MathUtils.clamp((i.bumpScale ?? 1) * 1.15, 0.25, 1.6));
@@ -2145,6 +2169,7 @@ world.add(neonMarket.group);
     roughness: 0.88,
     envMapIntensity: 0.55,
   });
+  addPavingGrain(paving);
   loadOrmTexture(MATS.CP_Sidewalk.metalTex, orm => {
     AssetManager.applyORMMap(paving, orm, { roughness: 1, roughnessOnly: true });
   });
@@ -2684,12 +2709,12 @@ postProcessing = new PostProcessingPipeline(renderer, scene, camera, {
   enableLens: false,
   filmGrain: 0,
   chromaticAberration: 0,
-  exposure: SKY_PRESETS.dusk.exposure,
+  exposure: initialSky.exposure,
   samples: +(PERF.get('msaa') ?? 0),
   gtaoSamples: isSoftwareGL ? 4 : 8,
-  bloomStrength: SKY_PRESETS.dusk.bloom[0],
-  bloomRadius: SKY_PRESETS.dusk.bloom[1],
-  bloomThreshold: SKY_PRESETS.dusk.bloom[2],
+  bloomStrength: initialSky.bloom[0],
+  bloomRadius: initialSky.bloom[1],
+  bloomThreshold: initialSky.bloom[2],
 });
 const composer = postProcessing.composer;
 window.__composer = composer;
@@ -2699,7 +2724,7 @@ if (memoryHUD) {
   memoryHUD.registries = { texCache, ormCache, charTexCache, charOrmCache, clonedTextures };
   memoryHUD.refresh();
 }
-applyPreset('dusk');
+applyPreset(presetName);
 
 // Add moving actors after static batching and collision have been built.
 let population = PERF.get('population') === 'off' ? null : await createMegapolisPopulation({
@@ -2785,7 +2810,7 @@ function animate() {
   if (neonMarket) neonMarket.update(dt);
 
   if (phase === 'menu') {
-    // aerial menu: slow orbit high above the dive drop point, sunset city
+    // aerial menu: slow orbit high above the dive drop point, night city
     // below — startGame spawns the diver right here, so the camera-rig blend
     // carries this exact shot straight into the plunge
     menuT += dt * 0.045;
@@ -3008,7 +3033,7 @@ setTimeout(showMenu, 30000);   // fallback, never trap the user on the loader
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
-  renderer.setSize(innerWidth, innerHeight);
+  resizeCityRenderer();
   postProcessing.setSize(innerWidth, innerHeight);
   csm.updateFrustums();
 });
