@@ -3,8 +3,8 @@
 // shell swept the same way as the lofted sleeves and legs, bound to whichever
 // of the pack's per-mesh skeletons actually knows about those joints.
 //
-// The robe supplies the torso, sleeves and lower drape; the rig's original
-// neck, hands and footwear remain visible.
+// The robe supplies the torso, sleeves and lower drape. Tabi and zōri
+// follow the same foot bones as the avatar’s walking animations.
 import * as THREE from 'three';
 
 const RADIAL = 24;
@@ -321,22 +321,21 @@ function silkMaterial(map, weave, collar = false) {
     }
     const panels = collar ? `
       float height = vKimonoCut.y;
-      float left = mix(0.31, 0.615, smoothstep(0.0, 0.52, height));
+      float left = mix(0.294, 0.62, smoothstep(-0.02, 0.46, height));
       float a = abs(vKimonoCut.x - left);
       float b = abs(vKimonoCut.x - (1.0 - left));
-      float inset = 0.46 - left;
-      float undercollar = 1.0 - smoothstep(inset - 0.008, inset, abs(vKimonoCut.x - 0.5));
       float leading = 1.0 - smoothstep(0.46, 0.51, height);
-      float trailing = 1.0 - smoothstep(0.29, 0.34, height);
-      float rim = 1.0 - smoothstep(0.029, 0.045, height);
-      float bound = max(rim, max((1.0 - smoothstep(0.048, 0.053, a)) * leading,
-                                 (1.0 - smoothstep(0.048, 0.053, b)) * trailing));
-      float facing = max(1.0 - smoothstep(0.021, 0.029, height),
-                         max((1.0 - smoothstep(0.036, 0.041, a)) * leading,
-                             (1.0 - smoothstep(0.036, 0.041, b)) * trailing));
-      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.67, 0.56, 0.46), undercollar);
-      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.38, 0.108, 0.13), bound);
-      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.82, 0.72, 0.60), facing);
+      float trailing = 1.0 - smoothstep(0.24, 0.28, height);
+      float lapelWidth = mix(0.028, 0.006, smoothstep(0.24, 0.31, height));
+      float nape = 1.0 - smoothstep(0.19, 0.30, min(vKimonoCut.x, 1.0 - vKimonoCut.x));
+      float rim = nape * (1.0 - smoothstep(0.014, 0.025, height));
+      float bound = max(rim, max((1.0 - smoothstep(lapelWidth + 0.004, lapelWidth + 0.009, a)) * leading,
+                                 (1.0 - smoothstep(0.032, 0.037, b)) * trailing));
+      float facing = max(nape * (1.0 - smoothstep(0.010, 0.016, height)),
+                         max((1.0 - smoothstep(lapelWidth - 0.003, lapelWidth + 0.002, a)) * trailing,
+                             (1.0 - smoothstep(0.025, 0.030, b)) * trailing));
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.38, 0.108, 0.13), bound * 0.74);
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.82, 0.72, 0.60), facing * 0.82);
     ` : '';
     shader.fragmentShader = shader.fragmentShader.replace('#include <color_fragment>',
       `#include <color_fragment>
@@ -369,13 +368,11 @@ function solidMaterial(color, roughness) {
 // in the middle of the floral.
 const ROBE_PROFILE = [
   // u,    lat,    med,    ant,    post
-  // Flares onto the shoulders within a few centimetres of the collar, the way
-  // a kimono runs straight out from the neck. Reached gradually, the shell was
-  // still inside the body at shoulder height and the tee showed over the top.
-  [0.00, 0.114, 0.114, 0.098, 0.092],
-  [0.04, 0.186, 0.186, 0.130, 0.114],
-  [0.09, 0.228, 0.228, 0.156, 0.134],
-  [0.20, 0.210, 0.210, 0.176, 0.136],
+  // Spread from the neck to meet the sleeve caps over the shoulders.
+  [0.00, 0.109, 0.109, 0.083, 0.091],
+  [0.04, 0.151, 0.151, 0.103, 0.110],
+  [0.10, 0.197, 0.197, 0.145, 0.124],
+  [0.20, 0.211, 0.211, 0.170, 0.134],
   [0.38, 0.178, 0.178, 0.170, 0.130],
   [0.55, 0.168, 0.168, 0.160, 0.128],
   // Below the obi the robe is swallowed by the skirt, so it has to stay
@@ -389,8 +386,8 @@ const SKIRT_PROFILE = [
   [0.00, 0.192, 0.192, 0.194, 0.188],
   [0.18, 0.252, 0.252, 0.256, 0.256],
   [0.42, 0.258, 0.258, 0.260, 0.260],
-  [0.68, 0.270, 0.270, 0.262, 0.262],
-  [1.00, 0.286, 0.286, 0.268, 0.268],
+  [0.68, 0.274, 0.274, 0.274, 0.298],
+  [1.00, 0.304, 0.304, 0.304, 0.355],
 ];
 
 // The whole sleeve, and the only piece on the arm. A furisode's hanging panel
@@ -406,8 +403,9 @@ const SLEEVE_PROFILE = [
   // Runs inboard of the shoulder joint to cap it. The robe leaves the neck as
   // a narrow ring, so nothing else covers the top of the deltoid, and cut at
   // the joint this let the nagajuban surface as a white epaulette.
-  [-0.15, 0.096, 0.082, 0.090, 0.096],
-  [0.00, 0.104, 0.088, 0.098, 0.106],
+  [-0.28, 0.053, 0.053, 0.057, 0.060],
+  [-0.13, 0.077, 0.065, 0.074, 0.080],
+  [0.00, 0.093, 0.079, 0.087, 0.098],
   [0.50, 0.128, 0.110, 0.118, 0.132],
   [1.00, 0.152, 0.130, 0.140, 0.158],
   [1.55, 0.178, 0.150, 0.162, 0.186],
@@ -418,15 +416,14 @@ const SLEEVE_PROFILE = [
   [2.08, 0.088, 0.074, 0.078, 0.090],
 ];
 
-// Barely a scoop. The V of a kimono is drawn by the crossed collar lying on
-// top of a closed robe, not by cutting the robe away underneath it — cut deep,
-// all the opening did was show the robe's own red lining as a bib, because
-// the collar bands run diagonally and cannot cover a gap that widens upward.
+// Drop the fabric at the front of the neck and blend into the upper chest.
+// The collar edging follows this contour instead of forming a flat oval.
 function necklineWarp(u, cs, sn, p) {
-  if (u > 0.20 || sn < 0.15) return;
-  const open = (1 - u / 0.20) * sn ** 1.35;
-  p.y -= open * 0.018;
-  p.z += open * 0.006;
+  const front = Math.max(0, sn);
+  const notch = Math.max(0, 1 - Math.abs(cs) * 1.7);
+  const blend = 1 - THREE.MathUtils.smoothstep(u, 0, 0.24);
+  p.y -= blend * front * (0.008 + 0.033 * notch);
+  p.z -= blend * front * 0.012;
 }
 
 function buildRobe(root, material) {
@@ -461,7 +458,7 @@ function buildRobe(root, material) {
     points: [neck.clone().setY(neck.y - 0.03), s3, s2, s1, pelvis, hem],
     pathU: [0, 0.16, 0.34, 0.54, 0.72, 1],
     profile: ROBE_PROFILE,
-    rings: ringParams(0, 1, u => u < 0.12 ? 0.03 : 0.05),
+    rings: ringParams(0, 1, u => u < 0.24 ? 0.019 : 0.05), radial: 48,
     weights, warp: necklineWarp, tile: TILE,
   }, out);
   return finish(out, rig, material, 'Wardrobe_KimonoRobe');
@@ -475,6 +472,13 @@ function skirtFolds(u, cs, sn, point) {
   point.z += sn * fold;
 }
 
+function turnHem(point, centerX, centerZ) {
+  point.x = THREE.MathUtils.lerp(point.x, centerX, 0.045);
+  point.z = THREE.MathUtils.lerp(point.z, centerZ, 0.045);
+  point.y += 0.024;
+  return point;
+}
+
 function buildSkirt(root, material) {
   const rig = findRig(root, ['pelvis', 'spine_01', 'thigh_l', 'thigh_r', 'calf_l', 'calf_r']);
   if (!rig) return null;
@@ -484,7 +488,7 @@ function buildSkirt(root, material) {
   const hip = pelvis.clone().add(new THREE.Vector3(0, -0.12, 0));
   const knee = new THREE.Vector3(pelvis.x, 0.50, pelvis.z);
   const shin = new THREE.Vector3(pelvis.x, 0.27, pelvis.z);
-  const hem = new THREE.Vector3(pelvis.x, 0.097, pelvis.z);
+  const hem = new THREE.Vector3(pelvis.x, 0.123, pelvis.z);
   const pelvisIndex = indexOf('pelvis');
   const spine = indexOf('spine_01');
   const weights = u => mixBones([
@@ -497,11 +501,24 @@ function buildSkirt(root, material) {
     points: [waist, hip, knee, shin, hem],
     pathU: [0, 0.22, 0.52, 0.76, 1],
     profile: SKIRT_PROFILE, rings,
-    weights, tile: TILE, warp: skirtFolds, capEnd: true,
+    weights, tile: TILE, warp: skirtFolds,
   }, out);
+  // Turn the fabric inward at the hem, leaving the center open for the shoes.
+  const outer = (rings.length - 1) * (RADIAL + 1);
+  const inner = outer + RADIAL + 1;
+  const point = new THREE.Vector3();
+  const hemWeight = weights(1);
+  for (let col = 0; col <= RADIAL; col++) {
+    const vertex = outer + col;
+    point.fromArray(out.pos, vertex * 3);
+    push(out, turnHem(point, hem.x, hem.z), hemWeight, out.uv[vertex * 2], out.uv[vertex * 2 + 1]);
+    if (col > 0) out.tri.push(vertex - 1, vertex, inner + col - 1, vertex, inner + col, inner + col - 1);
+  }
+  out.seams.push([inner, inner + RADIAL]);
   const skirt = finish(out, rig, material, 'Wardrobe_KimonoSkirt');
   skirtDrapes.set(skirt, {
-    pelvis, pelvisIndex, waist, rings, seams: out.seams, base: skirt.geometry.attributes.position.array.slice(),
+    pelvis, pelvisIndex, waist, rings, outer, inner, seams: out.seams,
+    base: skirt.geometry.attributes.position.array.slice(),
     pelvisRestToMesh: skirt.bindMatrix.clone().invert().multiply(skirt.skeleton.boneInverses[pelvisIndex].clone().invert()),
     posedToRest: new THREE.Matrix4(), scratch: new THREE.Vector3(), landmarks: new Float32Array(7),
     last: new Float32Array(7).fill(Infinity), posture: null,
@@ -581,7 +598,12 @@ export function updateKimonoDrape(skirt, posture, floorY, bones) {
           mix(drape.base[i * 3 + 2], scratch.z, blend));
       }
     }
-    positions.setXYZ(positions.count - 1, drape.pelvis.x, hem, (frontHem + rearHem) / 2);
+    const centerZ = (frontHem + rearHem) / 2;
+    for (let col = 0; col <= RADIAL; col++) {
+      scratch.fromBufferAttribute(positions, drape.outer + col);
+      turnHem(scratch, drape.pelvis.x, centerZ);
+      positions.setXYZ(drape.inner + col, scratch.x, scratch.y, scratch.z);
+    }
   }
 
   positions.needsUpdate = true;
@@ -620,15 +642,15 @@ function buildSleeves(root, material) {
     ]);
     loftShell({
       points: [
-        shoulder.clone().addScaledVector(inward, 0.15 * upper),
+        shoulder.clone().addScaledVector(inward, 0.28 * upper),
         shoulder,
         elbow,
         wrist,
         wrist.clone().addScaledVector(outward, 0.05),
       ],
-      pathU: [-0.15, 0, 1, 2, 2.08],
+      pathU: [-0.28, 0, 1, 2, 2.08],
       profile: SLEEVE_PROFILE,
-      rings: ringParams(-0.15, 2.08, u => u < 0.2 ? 0.05 : 0.08),
+      rings: ringParams(-0.28, 2.08, u => u < 0.2 ? 0.035 : 0.08),
       weights, radial: SLEEVE_RADIAL, tile: TILE, capStart: true,
       lateral: Math.sign(shoulder.x) || 1,
     }, out);
@@ -701,6 +723,92 @@ function buildBow(root, material) {
   return finish(out, rig, material, 'Wardrobe_KimonoBow');
 }
 
+function buildZori(root, weave) {
+  const feet = ['l', 'r'];
+  const rig = findRig(root, feet.flatMap(side => [`foot_${side}`, `ball_${side}`]));
+  if (!rig) return null;
+  const { pos, indexOf } = restReader(rig);
+  const out = { pos: [], tri: [], idx: [], wgt: [], uv: [] };
+  const groups = [];
+  const up = new THREE.Vector3(0, 1, 0);
+  const lasts = feet.map(side => {
+    const ankle = pos(`foot_${side}`), ball = pos(`ball_${side}`);
+    const forward = ball.clone().sub(ankle).setY(0);
+    const length = forward.length() / 0.47;
+    forward.normalize();
+    const across = new THREE.Vector3().crossVectors(up, forward).normalize()
+      .multiplyScalar(Math.sign(ankle.x));
+    const at = (u, w, y) => ankle.clone().addScaledVector(forward, (u - 0.25) * length)
+      .addScaledVector(across, w * length).setY(y);
+    const footBone = indexOf(`foot_${side}`), ballBone = indexOf(`ball_${side}`);
+    const weights = u => {
+      const bend = THREE.MathUtils.smoothstep(u, 0.54, 0.83);
+      return { idx: [footBone, ballBone, 0, 0], wgt: [1 - bend, bend, 0, 0] };
+    };
+    return { at, ankle, forward, weights, length };
+  });
+
+  // One skinned pair with three fabrics. The sole, socks and straps all
+  // follow the same ankle-to-ball bend, so they stay together on push-off.
+  const part = (material, build) => {
+    const start = out.tri.length;
+    for (const last of lasts) {
+      const { at, weights, length } = last;
+      const shell = (points, profile, fraction, reference = up) => {
+        loftShell({
+          points, pathU: points.length === 2 ? [0, 1] : [0, 0.5, 1],
+          profile: profile.map(([u, w, h]) => [u, w * length, w * length, h * length, h * length]),
+          weights: u => weights(fraction(u)), radial: 18, tile: 0.13,
+          rings: ringParams(0, 1, () => 0.083), anterior0: reference,
+          capStart: true, capEnd: true,
+        }, out);
+      };
+      build(last, shell);
+    }
+    groups.push([start, out.tri.length - start, material]);
+  };
+
+  part(0, ({ at }, shell) => {
+    const y = 0.018;
+    shell([at(0, 0, y + 0.005), at(0.52, 0, y), at(1.05, 0, y + 0.005)],
+      [[0, 0.12, 0.045], [0.17, 0.16, 0.058], [0.5, 0.175, 0.052],
+        [0.75, 0.214, 0.048], [0.91, 0.198, 0.043], [1, 0.106, 0.038]],
+      u => u * 1.05);
+  });
+  part(1, ({ at, ankle, forward }, shell) => {
+    shell([at(0.10, 0, .048), at(0.47, 0, .054), at(0.86, 0, .042)],
+      [[0, .086, .070], [.28, .131, .106], [.58, .160, .093], [1, .147, .054]],
+      u => .10 + .76 * u);
+    // The inward toe has its own cloth lobe, with a notch at the tip for the thong.
+    for (const [offset, width, end] of [[-.105, .062, 1.00], [.065, .093, .964]]) {
+      shell([at(.74, offset * .66, .044), at(.86, offset, .043), at(end, offset, .039)],
+        [[0, width * .7, .049], [.61, width, .054], [1, width * .51, .033]],
+        u => .74 + (end - .74) * u);
+    }
+    shell([at(.28, 0, .046), at(.25, 0, ankle.y), at(.25, 0, ankle.y + .048)],
+      [[0, .108, .092], [.43, .143, .133], [1, .128, .123]], () => .25, forward);
+  });
+  part(2, ({ at, forward }, shell) => {
+    const toe = at(.872, -.048, .058);
+    for (const side of [-1, 1]) {
+      shell([at(.47, side * .164, .030), at(.66, side * .093, .082), toe],
+        [[0, .025, .019], [.6, .039, .026], [1, .024, .018]],
+        u => .47 + .402 * u, forward);
+    }
+    shell([at(.872, -.048, .024), toe],
+      [[0, .020, .018], [1, .021, .019]], () => .872, forward);
+  });
+  const mats = [
+    new THREE.MeshStandardMaterial({ color: 0xa97747, roughness: .82, normalMap: weave }),
+    new THREE.MeshStandardMaterial({ color: 0xede2cb, roughness: .89, normalMap: weave }),
+    new THREE.MeshStandardMaterial({ color: 0x81394b, roughness: .67, normalMap: weave }),
+  ];
+  for (const mat of mats) mat.normalScale.set(.27, .27);
+  const pair = finish(out, rig, mats, 'Wardrobe_KimonoZori');
+  for (const group of groups) pair.geometry.addGroup(...group);
+  return pair;
+}
+
 export function buildKimono(root) {
   const weave = makeWeaveNormal();
   const print = loadTex('./textures/kimono/silk.jpg', canvasTex(512, paintSilkFallback));
@@ -712,6 +820,7 @@ export function buildKimono(root) {
   const parts = [];
   const robe = buildRobe(root, silkMaterial(print, weave, true));
   const skirt = buildSkirt(root, silk);
+  const zori = buildZori(root, weave);
   const sleeves = buildSleeves(root, silk);
   // A formal obi is a hand's span of brocade carried high, from the waist to
   // just under the bust — the narrow belt it used to be read as a bathrobe tie.
@@ -728,7 +837,7 @@ export function buildKimono(root) {
     uvU: 1, uvV: 0.2,
   });
   const bow = buildBow(root, brocade);
-  for (const m of [robe, skirt, sleeves, obi, obiage, obijime, bow]) {
+  for (const m of [robe, skirt, sleeves, obi, obiage, obijime, bow, zori]) {
     if (m) parts.push(m);
   }
   return parts;

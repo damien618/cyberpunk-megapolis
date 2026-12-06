@@ -10,7 +10,7 @@ import { PostProcessingPipeline } from './src/rendering/PostProcessingPipeline.j
 import { calibrateScenePBR } from './src/rendering/PBRMaterialCalibrator.js';
 import { mergeStaticAssembly } from './src/batching/StaticAssemblyMerger.js';
 import { AssetManager } from './src/loaders/AssetManager.js';
-import { Player } from './player.js?v=20261206-kimono-drape';
+import { Player } from './player.js?v=20261206-kimono-neckline';
 import { harmoniseHair } from './hair.js?v=8';
 import { Input } from './input.js';
 import { Controller } from './controller.js?v=7';

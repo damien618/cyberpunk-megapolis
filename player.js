@@ -4,7 +4,7 @@
 import * as THREE from 'three';
 import { AssetManager } from './src/loaders/AssetManager.js';
 import { buildBareLegs, buildFlipFlops, buildSleeves } from './limbs.js?v=45';
-import { buildKimono, updateKimonoDrape } from './kimono.js?v=28';
+import { buildKimono, updateKimonoDrape } from './kimono.js?v=30';
 import { createSwimPose } from './playerSwimPose.js';
 
 // Keep only rotation tracks (+ pelvis position): scale tracks and the other
@@ -2080,6 +2080,7 @@ export class Player {
       denimShorts, flipFlops, vest, zooTrousers, hairCrown: null,
       swimsuitTop, swimsuitBottom, swimsuitBack, swimsuitArms,
       kimonoParts, kimonoSkirt: kimonoParts.find(mesh => mesh.name === 'Wardrobe_KimonoSkirt'),
+      kimonoZori: kimonoParts.find(mesh => mesh.name === 'Wardrobe_KimonoZori'),
       casinoTop, casinoPants, casinoShoes, casinoSleeves, casinoJewelry: casinoJewelryGroup,
       casinoLooseHair: casinoLooseHairGroup,
     };
@@ -2191,7 +2192,8 @@ export class Player {
     this.setPartVisible('tshirt', outfit.tshirt && !outfit.night && !outfit.casino && !outfit.swimsuit && !outfit.kimono && !outfit.pyjama);
     this.setPartVisible('pants', outfit.pants && !noTrousers && !outfit.zoo && !outfit.casino
       && !outfit.pyjama && !(outfit.kimono && this.wardrobe.kimonoSkirt));
-    this.setPartVisible('shoes', outfit.shoes && !legs && !outfit.casino);
+    const zori = this.wardrobe.kimonoZori;
+    this.setPartVisible('shoes', outfit.shoes && !legs && !outfit.casino && !(outfit.kimono && zori));
     if (this.wardrobe.sleeves) this.wardrobe.sleeves.visible = outfit.longSleeves && dressed;
     if (this.armsMesh) this.armsMesh.visible = !((outfit.longSleeves && dressed) || outfit.kimono || outfit.pyjama || (outfit.casino && this.wardrobe.casinoSleeves));
     const pyjamaLegs = this.wardrobe.pyjamaLegs;
@@ -2215,7 +2217,7 @@ export class Player {
     if (this.wardrobe.vest) this.wardrobe.vest.visible = outfit.zoo;
     if (this.wardrobe.flipFlops) this.wardrobe.flipFlops.visible = outfit.zoo;
     for (const mesh of this.wardrobe.kimonoParts ?? []) {
-      if (mesh) mesh.visible = outfit.kimono;
+      mesh.visible = outfit.kimono && (mesh !== zori || outfit.shoes);
     }
     if (this.wardrobe.casinoTop) this.wardrobe.casinoTop.visible = outfit.casino;
     if (this.wardrobe.casinoPants) this.wardrobe.casinoPants.visible = outfit.casino;
@@ -2866,13 +2868,15 @@ export class Player {
     // still enough to clear the skirt's rear wall, which is where it kept
     // showing up — the camera sits behind her, not in front. Capping the
     // absolute angle instead holds the same small shuffle at every speed.
-    const maxAngle = 0.12;
-    for (const name of ['thigh_l', 'thigh_r', 'calf_l', 'calf_r']) {
-      const bone = this.bones[name];
-      const rest = this.restRotation.get(name);
-      if (!bone || !rest) continue;
-      const angle = bone.quaternion.angleTo(rest);
-      if (angle > maxAngle) bone.quaternion.slerp(rest, 1 - maxAngle / angle);
+    for (const side of ['l', 'r']) {
+      for (const [joint, limit] of [['thigh', 0.12], ['calf', 0.12], ['foot', 0.20], ['ball', 0.14]]) {
+        const name = `${joint}_${side}`;
+        const bone = this.bones[name];
+        const rest = this.restRotation.get(name);
+        if (!bone || !rest) continue;
+        const angle = bone.quaternion.angleTo(rest);
+        if (angle > limit) bone.quaternion.slerp(rest, 1 - limit / angle);
+      }
     }
   }
 
@@ -2957,7 +2961,9 @@ export class Player {
     }
     if (this.outfit?.kimono && posture !== 'sit' && posture !== 'lie' && posture !== 'kneel') {
       this.dampKimonoStride();
-      if (mode === 'ground') this.groundFeet(pos.y, this.clothing.shoes.mesh);
+      if (mode === 'ground' && this.outfit.shoes) {
+        this.groundFeet(pos.y, this.wardrobe.kimonoZori ?? this.clothing.shoes.mesh);
+      }
     }
     this.setEyesClosed(posture === 'lie' || posture === 'kneel');
     this.sleepPlush.visible = posture === 'lie' && ctx.sleepPlush === true;
@@ -2967,6 +2973,9 @@ export class Player {
       this.applyLyingPose(this.sleepPlush.visible, ctx.liePose);
     } else if (posture === 'kneel') {
       this.applyKneelingPose(ctx.floorY);
+      if (this.outfit?.kimono && this.outfit.shoes && Number.isFinite(ctx.floorY)) {
+        this.groundFeet(ctx.floorY, this.wardrobe.kimonoZori);
+      }
     }
     if (this.outfit?.kimono) {
       updateKimonoDrape(this.wardrobe.kimonoSkirt, posture, ctx.floorY, this.bones);
