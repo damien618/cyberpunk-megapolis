@@ -1,17 +1,17 @@
 {
   "schemaVersion": "1.0",
-  "generatedAt": "2026-11-29T13:46:43.048891+00:00",
+  "generatedAt": "2026-12-06T15:50:12.494000+00:00",
   "summary": {
     "totalTextures": 283,
-    "uastcCount": 186,
-    "etc1sCount": 97,
-    "totalSourceBytes": 136571422,
-    "totalKtx2Bytes": 210200110,
-    "aggregateCompressionRatio": "0.65x",
+    "uastcCount": 191,
+    "etc1sCount": 92,
+    "totalSourceBytes": 136838332,
+    "totalKtx2Bytes": 214568615,
+    "aggregateCompressionRatio": "0.64x",
     "uncompressedVramMB": 1894.63,
-    "compressedVramMB": 398.95,
-    "vramSavedMB": 1495.68,
-    "vramCompressionRatio": "4.75x"
+    "compressedVramMB": 402.28,
+    "vramSavedMB": 1492.35,
+    "vramCompressionRatio": "4.71x"
   },
   "pairs": {
     "chars/textures/T_SURVMAN_BODY_BaseColor_nodirt_01.webp": "chars/textures/T_SURVMAN_BODY_BaseColor_nodirt_01.ktx2",
@@ -2002,16 +2002,16 @@
     },
     "textures/CP_Column_Concrete_A.ktx2": {
       "source": "textures/CP_Column_Concrete_A.webp",
-      "format": "ETC1S",
+      "format": "UASTC",
       "oetf": "sRGB",
       "width": 1024,
       "height": 1024,
       "sourceBytes": 144230,
-      "ktx2Bytes": 201886,
-      "ratio": "0.71x",
+      "ktx2Bytes": 1206881,
+      "ratio": "0.12x",
       "mipmaps": 11,
       "uncompressedVramBytes": 5592405,
-      "compressedVramBytes": 699050
+      "compressedVramBytes": 1398101
     },
     "textures/CP_Column_Concrete_N.ktx2": {
       "source": "textures/CP_Column_Concrete_N.webp",
@@ -2145,16 +2145,16 @@
     },
     "textures/CP_Conditioner_A.ktx2": {
       "source": "textures/CP_Conditioner_A.webp",
-      "format": "ETC1S",
+      "format": "UASTC",
       "oetf": "sRGB",
       "width": 1024,
       "height": 1024,
       "sourceBytes": 130652,
-      "ktx2Bytes": 185058,
-      "ratio": "0.71x",
+      "ktx2Bytes": 1142120,
+      "ratio": "0.11x",
       "mipmaps": 11,
       "uncompressedVramBytes": 5592405,
-      "compressedVramBytes": 699050
+      "compressedVramBytes": 1398101
     },
     "textures/CP_Conditioner_N.ktx2": {
       "source": "textures/CP_Conditioner_N.webp",
@@ -3666,16 +3666,16 @@
     },
     "textures/CP_Trim_Sheet_A.ktx2": {
       "source": "textures/CP_Trim_Sheet_A.webp",
-      "format": "ETC1S",
+      "format": "UASTC",
       "oetf": "sRGB",
       "width": 1024,
       "height": 1024,
       "sourceBytes": 150446,
-      "ktx2Bytes": 157752,
-      "ratio": "0.95x",
+      "ktx2Bytes": 888734,
+      "ratio": "0.17x",
       "mipmaps": 11,
       "uncompressedVramBytes": 5592405,
-      "compressedVramBytes": 699050
+      "compressedVramBytes": 1398101
     },
     "textures/CP_Trim_Sheet_E.ktx2": {
       "source": "textures/CP_Trim_Sheet_E.webp",
@@ -3835,16 +3835,16 @@
     },
     "textures/CP_Windows_01_A.ktx2": {
       "source": "textures/CP_Windows_01_A.webp",
-      "format": "ETC1S",
+      "format": "UASTC",
       "oetf": "sRGB",
       "width": 1024,
       "height": 1024,
-      "sourceBytes": 69974,
-      "ktx2Bytes": 145850,
-      "ratio": "0.48x",
+      "sourceBytes": 187528,
+      "ktx2Bytes": 935254,
+      "ratio": "0.20x",
       "mipmaps": 11,
       "uncompressedVramBytes": 5592405,
-      "compressedVramBytes": 699050
+      "compressedVramBytes": 1398101
     },
     "textures/CP_Windows_01_E.ktx2": {
       "source": "textures/CP_Windows_01_E.webp",
@@ -3887,16 +3887,16 @@
     },
     "textures/CP_Windows_02_A.ktx2": {
       "source": "textures/CP_Windows_02_A.webp",
-      "format": "ETC1S",
+      "format": "UASTC",
       "oetf": "sRGB",
       "width": 1024,
       "height": 1024,
-      "sourceBytes": 100068,
-      "ktx2Bytes": 161397,
-      "ratio": "0.62x",
+      "sourceBytes": 249424,
+      "ktx2Bytes": 1047459,
+      "ratio": "0.24x",
       "mipmaps": 11,
       "uncompressedVramBytes": 5592405,
-      "compressedVramBytes": 699050
+      "compressedVramBytes": 1398101
     },
     "textures/CP_Windows_02_E.ktx2": {
       "source": "textures/CP_Windows_02_E.webp",

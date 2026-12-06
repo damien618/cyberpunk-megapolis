@@ -198,6 +198,168 @@ export function createProceduralLUT3D(preset = 'neutral', size = 16) {
   return tex3D;
 }
 
+class SceneGTAOPass extends GTAOPass {
+  constructor(scene, camera, width, height, resolutionScale, blendInPlace) {
+    super(scene, camera, Math.max(1, Math.floor(width * resolutionScale)),
+      Math.max(1, Math.floor(height * resolutionScale)));
+    this.resolutionScale = resolutionScale;
+    this.blendInPlace = blendInPlace;
+  }
+
+  reuseSceneDepth() {
+    this.useSceneDepth = true;
+    // The AO target normally writes the same value to all three color channels.
+    // Store the reconstructed normal alongside AO for the denoiser to reuse.
+    this.gtaoMaterial.fragmentShader = this.gtaoMaterial.fragmentShader.replace(
+      'gl_FragColor = FRAGMENT_OUTPUT;', `
+        #ifdef REUSE_SCENE_NORMALS
+          gl_FragColor = vec4(ao, packNormalToRGB(viewNormal));
+        #else
+          gl_FragColor = FRAGMENT_OUTPUT;
+        #endif`
+    );
+    this.pdMaterial.fragmentShader = this.pdMaterial.fragmentShader
+      .replace('vec3 getViewNormal(const vec2 uv) {', `vec3 getViewNormal(const vec2 uv, const vec4 aoSample) {
+        #ifdef REUSE_SCENE_NORMALS
+          return normalize(unpackRGBToNormal(aoSample.gba));
+        #endif`)
+      .replace('vec3 sampleNormal = getViewNormal(sampleUv);', 'vec3 sampleNormal = getViewNormal(sampleUv, sampleTexel);')
+      .replace('vec3 neighborColor = sampleTexel.rgb;', `
+        #ifdef REUSE_SCENE_NORMALS
+          if (sampleDepth >= 1.0) return;
+          vec3 neighborColor = vec3(sampleTexel.r);
+        #else
+          vec3 neighborColor = sampleTexel.rgb;
+        #endif`)
+      .replace('vec3 viewNormal = getViewNormal(vUv);', 'vec4 texel = textureLod(tDiffuse, vUv, 0.0);\n        vec3 viewNormal = getViewNormal(vUv, texel);')
+      .replace(/vec4 texel = textureLod\(tDiffuse, vUv, 0\.0\);\s+vec3 center = texel\.rgb;/, `
+        #ifdef REUSE_SCENE_NORMALS
+          vec3 center = vec3(texel.r);
+        #else
+          vec3 center = texel.rgb;
+        #endif`)
+      .replace('vec3 denoised = texel.rgb;', 'vec3 denoised = center;');
+  }
+
+  setSize(width, height) {
+    super.setSize(Math.max(1, Math.floor(width * this.resolutionScale)),
+      Math.max(1, Math.floor(height * this.resolutionScale)));
+  }
+
+  render(renderer, writeBuffer, readBuffer, dt, maskActive) {
+    const output = this.output;
+    const sceneDepth = this.useSceneDepth && output === GTAOPass.OUTPUT.Default ? readBuffer.depthTexture : null;
+    if (sceneDepth && this.depthTexture !== sceneDepth) {
+      const needsUpdate = this._renderGBuffer;
+      this.setGBuffer(sceneDepth);
+      this.depthRenderMaterial.uniforms.tDepth.value = sceneDepth;
+      if (needsUpdate) {
+        for (const material of [this.gtaoMaterial, this.pdMaterial]) {
+          material.defines.REUSE_SCENE_NORMALS = '';
+          material.needsUpdate = true;
+        }
+      }
+    } else if (!sceneDepth && !this._renderGBuffer) {
+      this.setGBuffer(this.normalRenderTarget.depthTexture, this.normalRenderTarget.texture);
+      this._renderGBuffer = true;
+      for (const material of [this.gtaoMaterial, this.pdMaterial]) {
+        delete material.defines.REUSE_SCENE_NORMALS;
+        material.needsUpdate = true;
+      }
+    }
+    const inPlace = this.blendInPlace && output === GTAOPass.OUTPUT.Default &&
+      !this.renderToScreen && !maskActive && readBuffer.samples === 0;
+    this.needsSwap = !inPlace;
+    if (!inPlace) {
+      super.render(renderer, writeBuffer, readBuffer, dt, maskActive);
+      return;
+    }
+
+    // Generate the same AO, then multiply the scene buffer directly. The
+    // blend shader reads only the AO texture, so the color copy is redundant.
+    this.output = GTAOPass.OUTPUT.Off;
+    try {
+      super.render(renderer, writeBuffer, readBuffer, dt, maskActive);
+    } finally {
+      this.output = output;
+    }
+    this.blendMaterial.uniforms.intensity.value = this.blendIntensity;
+    this.blendMaterial.uniforms.tDiffuse.value = this.gtaoMap;
+    this.renderPass(renderer, this.blendMaterial, readBuffer);
+  }
+
+  renderOverride(renderer, material, target, clearColor, clearAlpha) {
+    // The unlit normal/depth pass cannot use shadows. Keep the maps from RenderPass.
+    const shadowsEnabled = renderer.shadowMap.enabled;
+    renderer.shadowMap.enabled = false;
+    try {
+      super.renderOverride(renderer, material, target, clearColor, clearAlpha);
+    } finally {
+      renderer.shadowMap.enabled = shadowsEnabled;
+    }
+  }
+}
+
+// Reuse the stock output transform, but sample the grading LUT before it.
+// This eliminates the intermediate full-resolution HDR image when lens is off.
+class GradedOutputPass extends OutputPass {
+  constructor(lutPass) {
+    super();
+    this.lutPass = lutPass;
+    const material = this.material;
+    material.glslVersion = THREE.GLSL3;
+    material.vertexShader = material.vertexShader.replaceAll('attribute ', 'in ')
+      .replace('varying vec2 vUv;', 'out vec2 vUv;');
+    material.fragmentShader = material.fragmentShader
+      .replace('varying vec2 vUv;', `in vec2 vUv;
+        out vec4 outputColor;
+        uniform highp sampler3D gradingLut;
+        uniform float gradingLutSize;
+        uniform float gradingIntensity;`)
+      .replace('gl_FragColor = texture2D( tDiffuse, vUv );', `gl_FragColor = texture(tDiffuse, vUv);
+        if (gradingIntensity != 0.0) {
+          float pixelWidth = 1.0 / gradingLutSize;
+          vec3 uvw = vec3(0.5 * pixelWidth) + gl_FragColor.rgb * (1.0 - pixelWidth);
+          gl_FragColor.rgb = mix(gl_FragColor.rgb, texture(gradingLut, uvw).rgb, gradingIntensity);
+        }`)
+      .replaceAll('gl_FragColor', 'outputColor');
+    this.uniforms.gradingLut = lutPass.uniforms.lut;
+    this.uniforms.gradingLutSize = lutPass.uniforms.lutSize;
+    this.uniforms.gradingIntensity = { value: 0 };
+  }
+
+  render(renderer, writeBuffer, readBuffer) {
+    this.uniforms.gradingIntensity.value = this.lutPass.useOutputGrading ? this.lutPass.intensity : 0;
+    super.render(renderer, writeBuffer, readBuffer);
+  }
+}
+
+class OutputCompatibleLUTPass extends LUTPass {
+  render(...args) {
+    this.needsSwap = !this.useOutputGrading;
+    if (!this.useOutputGrading) super.render(...args);
+  }
+}
+
+function optimizeBloomBuffers(pass) {
+  for (const target of [pass.renderTargetBright, ...pass.renderTargetsHorizontal, ...pass.renderTargetsVertical]) {
+    target.depthBuffer = false;
+  }
+  // The highest-resolution blur has equally sized input and output in both
+  // directions. One bilinear sample can therefore combine adjacent taps.
+  const firstBlur = pass.separableBlurMaterials[0];
+  const [, tap1, tap2] = firstBlur.uniforms.gaussianCoefficients.value;
+  firstBlur.uniforms.tapPair = { value: new THREE.Vector2((tap1 + 2 * tap2) / (tap1 + tap2), tap1 + tap2) };
+  firstBlur.fragmentShader = firstBlur.fragmentShader.replace(/void main\(\) \{[\s\S]*$/, `
+    uniform vec2 tapPair;
+    void main() {
+      vec2 offset = direction * invSize * tapPair.x;
+      vec3 center = texture2D(colorTexture, vUv).rgb * gaussianCoefficients[0];
+      vec3 sides = texture2D(colorTexture, vUv - offset).rgb + texture2D(colorTexture, vUv + offset).rgb;
+      gl_FragColor = vec4((center + sides * tapPair.y) / (gaussianCoefficients[0] + 2.0 * tapPair.y), 1.0);
+    }`);
+}
+
 /**
  * Unified Stage A WebGL 2 Post-Processing Pipeline:
  * RenderPass -> GTAOPass -> UnrealBloomPass -> LUTPass -> CinemaLensShader -> OutputPass
@@ -234,10 +396,13 @@ export class PostProcessingPipeline {
     const effHeight = Math.max(1, Math.floor(height * pixelRatio));
 
     const rtSamples = options.samples ?? 0;
+    const sceneDepth = options.gtaoUseSceneDepth && rtSamples === 0
+      ? new THREE.DepthTexture(effWidth, effHeight, THREE.UnsignedIntType) : null;
     const baseTarget = new THREE.WebGLRenderTarget(effWidth, effHeight, {
       type: THREE.HalfFloatType,
       samples: rtSamples,
       depthBuffer: true,
+      depthTexture: sceneDepth,
       stencilBuffer: false,
     });
     baseTarget.texture.name = 'PostProcessingPipeline.rt1';
@@ -250,7 +415,10 @@ export class PostProcessingPipeline {
     this.composer.addPass(this.renderPass);
 
     // 2. Ground Truth Ambient Occlusion (GTAOPass)
-    this.gtaoPass = new GTAOPass(this.scene, this.camera, effWidth, effHeight);
+    this.gtaoPass = new SceneGTAOPass(this.scene, this.camera, effWidth, effHeight,
+      options.gtaoResolutionScale ?? 1, options.gtaoBlendInPlace === true);
+    if (sceneDepth && options.gtaoReuseSceneNormals !== false) this.gtaoPass.reuseSceneDepth();
+    else this.gtaoPass.useSceneDepth = Boolean(sceneDepth);
     if (GTAOPass.OUTPUT && GTAOPass.OUTPUT.Default !== undefined) {
       this.gtaoPass.output = GTAOPass.OUTPUT.Default;
     }
@@ -277,6 +445,7 @@ export class PostProcessingPipeline {
       bloomRadius,
       bloomThreshold
     );
+    if (options.combineColorPasses) optimizeBloomBuffers(this.bloomPass);
     this.bloomPass.enabled = options.enableBloom !== false;
     this.composer.addPass(this.bloomPass);
 
@@ -292,7 +461,8 @@ export class PostProcessingPipeline {
 
     const initialPreset = SCENE_TO_LUT_ALIAS[String(options.preset ?? 'neutral').toLowerCase()] ?? 'neutral';
     this.currentPreset = initialPreset;
-    this.lutPass = new LUTPass({
+    const ColorLUTPass = options.combineColorPasses ? OutputCompatibleLUTPass : LUTPass;
+    this.lutPass = new ColorLUTPass({
       lut: this.lutTextures.get(initialPreset),
       intensity: this.lutIntensity,
     });
@@ -307,7 +477,7 @@ export class PostProcessingPipeline {
     this.composer.addPass(this.lensPass);
 
     // 6. Final OutputPass (NeutralToneMapping + linear-to-sRGB output transform)
-    this.outputPass = new OutputPass();
+    this.outputPass = options.combineColorPasses ? new GradedOutputPass(this.lutPass) : new OutputPass();
     this.composer.addPass(this.outputPass);
 
     // Synchronize CSS dimensions and pixelRatio across composer targets & all 6 passes
@@ -443,6 +613,10 @@ export class PostProcessingPipeline {
     this.elapsedTime += safeDt;
     if (this.lensPass?.uniforms?.uTime) {
       this.lensPass.uniforms.uTime.value = this.elapsedTime;
+    }
+    if (this.outputPass instanceof GradedOutputPass) {
+      const combine = this.outputPass.enabled && !this.lensPass.enabled;
+      this.lutPass.useOutputGrading = combine && this.lutPass.enabled && this.lutPass.lut;
     }
     this.composer.render(safeDt);
   }

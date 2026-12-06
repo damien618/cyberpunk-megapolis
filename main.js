@@ -26,6 +26,8 @@ import { buildNeonMarket } from './neonMarket.js?v=konbini-street';
 import { createMetroService } from './megapolisMetro.js';
 import { cutMetroAccesses, METRO_ACCESSES, METRO_ACCESS_VOIDS, EAST_ACCESS, WEST_ACCESS } from './metroAccess.js';
 import { buildTrafficDepot } from './megapolisDepot.js';
+import { stabilizeMegapolisLighting } from './megapolisLighting.js';
+import { indexMegapolisCollisions } from './megapolisCollisionIndex.js';
 import { createMegapolisPopulation } from './megapolisPopulation.js';
 import { buildForecourt, forecourtPlacements } from './megapolisForecourt.js';
 import { buildMegapolisFountain, FOUNTAIN_APPROACH } from './megapolisFountain.js';
@@ -42,7 +44,7 @@ import {
 // build stamp: shown in the HUD + console so a stale-cache session is
 // recognizable at a glance (a mixed old/new module graph once reproduced the
 // "restart from the sky every few seconds" loop with zero errors)
-const BUILD = '2026-11-11-STAGE-A-SPA';
+const BUILD = '2026-12-06-AVENUE-FRAME-PACING';
 console.log(`[build] ${BUILD}`);
 
 // ---------- coordinate convention (verified: case A — Blender FBX->glTF export_yup) ----------
@@ -97,6 +99,7 @@ const J = u => { loadMgr.itemStart(u); return fetch(u).then(r => r.json()).final
 // ---------- renderer / scene ----------
 // perf bisect switches: ?logdepth  ?nopost  ?msaa=0|2|4  ?pr=0.75
 const PERF = new URLSearchParams(location.search);
+const isSafari = /Version\/[\d.]+.*Safari\//.test(navigator.userAgent);
 const renderer = acquireWorldRenderer({
   antialias: false,
   powerPreference: 'high-performance',
@@ -140,7 +143,6 @@ const MAXANISO = Math.min(renderer.capabilities.getMaxAnisotropy(), 4);
 AssetManager.initAssetLoaders(renderer);
 
 const scene = new THREE.Scene();
-scene.fog = new THREE.FogExp2(0x454c56, 0.00085);
 
 const camera = new THREE.PerspectiveCamera(75, innerWidth / innerHeight, 0.3, 9000);
 
@@ -259,7 +261,8 @@ const skyDome = new THREE.Mesh(
       }`,
   }));
 skyDome.frustumCulled = false;
-skyDome.renderOrder = -1;
+// Let opaque buildings reject covered sky pixels before running the cloud shader.
+skyDome.renderOrder = 3;
 scene.add(skyDome);
 
 // presets: sky colors + sun + light + post + fog per time of day
@@ -270,10 +273,13 @@ const SKY_PRESETS = {
     cloudCover: 0.52, cloudCol: 0x2b323f, cloudLit: 0.3, cloudAlpha: 0.8, cloudScale: 0.85,
     wind: [0.012, 0.005], stars: 1.0, moon: 1.0,
     moonDir: [-0.45, 0.5, -0.35], moonCol: 0xdfe6ff, moonSize: 0.022,
-    hemiSky: 0x9aa6b4, hemiGnd: 0x2a2622, hemiInt: 1.55,
-    sunInt: 0.55, sunLightCol: 0xcfd8e4,
-    exposure: 1.12, bloom: [0.32, 0.6, 1.1], fog: 0x454c56, fogD: 0.00085,
-    envInt: 0.62, clouds: 0x9aa0a8, bg: 0x141821,
+    // Reflected street light fills shaded walls and undersides between lamps.
+    hemiSky: 0xb9c6d6, hemiGnd: 0x737a86, hemiInt: 2.15,
+    sunInt: 0.8, sunLightCol: 0xcfd8e4,
+    exposure: 1.28, bloom: [0.2, 0.38, 1.25], fog: 0x454c56, fogD: 0.00049,
+    gtaoBlendIntensity: 0.58, lutIntensity: 0.14,
+    envInt: 0.74, clouds: 0x9aa0a8, cloudOpacity: 0.23, bg: 0x141821,
+    streetLightRange: 15, streetLightAngle: 0.95,
   },
   day: {  // blue sky with white drifting clouds
     zenith: 0x2a6ad0, horizon: 0xc9dff2, ground: 0x1a2027,
@@ -301,6 +307,7 @@ const SKY_PRESETS = {
 const PRESET_ORDER = ['night', 'day', 'dusk'];
 let presetName = 'night';
 const initialSky = SKY_PRESETS[presetName];
+scene.fog = new THREE.FogExp2(initialSky.fog, initialSky.fogD);
 const cloudMeshes = [];   // filled during scene build; tinted per preset
 const asphaltMats = [];
 let postProcessing = null;
@@ -326,19 +333,33 @@ AssetManager.loadCompressedTexture(renderer, './data/env_equirect.png', {
   pmrem.dispose();
 }).finally(() => loadMgr.itemEnd('env_equirect'));
 
-// ---------- lights (driven by the sky preset + 4-cascade CSM) ----------
+// ---------- lights (driven by the sky preset + cascaded shadows) ----------
 const hemi = new THREE.HemisphereLight(initialSky.hemiSky, initialSky.hemiGnd, initialSky.hemiInt);
 scene.add(hemi);
 const _csmDir = skyUniforms.uMoonDir.value.clone().negate();
 const csm = new CSMLightingManager(scene, camera, {
-  cascades: 4,
-  maxFar: 320,
+  // Keep the 20 m and 75 m splits on Safari and drop the outer skyline cascade.
+  cascades: isSafari ? 3 : 4,
+  maxFar: isSafari ? 200 : 320,
   shadowMapSize: 2048,
   lightDirection: _csmDir,
   lightColor: initialSky.sunLightCol,
   lightIntensity: initialSky.sunInt,
 });
+const shadowIntervals = [60, 140, 250, 400];
+const cityShadows = csm.lights.map((light, index) => {
+  light.shadow.autoUpdate = false;
+  light.shadow.needsUpdate = true;
+  return { shadow: light.shadow, interval: shadowIntervals[index], lastUpdate: -Infinity,
+    position: new THREE.Vector3(Infinity, Infinity, Infinity), rotation: new THREE.Quaternion() };
+});
+const previousShadowView = new THREE.Vector3(Infinity, Infinity, Infinity);
+const previousShadowRotation = new THREE.Quaternion();
 const memoryHUD = createMemoryHUD({ renderer, scene, csm });
+
+function refreshCityShadows() {
+  for (const { shadow } of cityShadows) shadow.needsUpdate = true;
+}
 
 function applyPreset(name) {
   presetName = name;
@@ -368,17 +389,27 @@ function applyPreset(name) {
   _csmDir.set(-skyEmitter.x, -Math.max(skyEmitter.y, 0.28), -skyEmitter.z).normalize();
   csm.setLightDirection(_csmDir);
   csm.setLightColorAndIntensity(p.sunLightCol, p.sunInt);
+  refreshCityShadows();
   renderer.toneMapping = THREE.NeutralToneMapping;
   renderer.toneMappingExposure = p.exposure;
-  if (postProcessing?.bloomPass) {
+  if (postProcessing) {
     postProcessing.bloomPass.strength = p.bloom[0];
     postProcessing.bloomPass.radius = p.bloom[1];
     postProcessing.bloomPass.threshold = p.bloom[2];
+    postProcessing.gtaoPass.blendIntensity = p.gtaoBlendIntensity ?? 0.85;
+    postProcessing.lutPass.intensity = p.lutIntensity ?? postProcessing.lutIntensity;
   }
   scene.fog.color.set(p.fog); scene.fog.density = p.fogD;
   scene.background = new THREE.Color(p.bg);
   scene.environmentIntensity = p.envInt;
-  for (const c of cloudMeshes) c.material.color.set(p.clouds);
+  for (const c of cloudMeshes) {
+    c.material.color.set(p.clouds);
+    c.material.opacity = p.cloudOpacity ?? 0.45;
+  }
+  for (const light of streetLights) {
+    light.distance = p.streetLightRange ?? 13;
+    light.angle = p.streetLightAngle ?? 0.85;
+  }
   const wet = name === 'night' || name === 'dusk';
   for (const m of asphaltMats) {
     m.clearcoat = wet ? 0.20 : 0.04;
@@ -679,9 +710,44 @@ const streetFinishes = {
   CP_Sidewalk: { normalScale: 0.56, aoMapIntensity: 0.78, metalness: 0, envMapIntensity: 0.65 },
   CP_Curbstone: { normalScale: 0.64, aoMapIntensity: 0.85, envMapIntensity: 0.7 },
 };
+const FACADE_ATLAS_RE = /^CP_(?:Slums_Pack_0[12]|Windows_0[12]|Trim_Sheet|Brick_Wall|Conditioner)_A\./i;
+const facadeMapFragment = THREE.ShaderChunk.map_fragment.replace(
+  'texture2D( map, vMapUv )', 'texture2D( map, vMapUv, -0.5 )'
+);
+const CONCRETE_FACADE_RE = /^CP_(?:Concrete_0[1-4](?:_(?:White|Blue|Yellow))?|Column_Concrete|Wall_Panel)$/;
+function addConcreteDetail(material) {
+  const detail = texture('CP_Concrete_02_A.tga');
+  material.customProgramCacheKey = () => 'concrete-facade-detail';
+  material.onBeforeCompile = shader => {
+    shader.uniforms.facadeDetail = { value: detail };
+    shader.vertexShader = 'varying vec3 vFacadePosition;\n' + shader.vertexShader.replace(
+      '#include <worldpos_vertex>',
+      `#include <worldpos_vertex>
+       vec4 facadePosition = vec4(transformed, 1.0);
+       #ifdef USE_BATCHING
+         facadePosition = batchingMatrix * facadePosition;
+       #endif
+       #ifdef USE_INSTANCING
+         facadePosition = instanceMatrix * facadePosition;
+       #endif
+       vFacadePosition = (modelMatrix * facadePosition).xyz;`
+    );
+    // Keep the authored stains and joints. Add finer grain at a fixed scale in meters.
+    shader.fragmentShader = 'varying vec3 vFacadePosition;\nuniform sampler2D facadeDetail;\n' +
+      shader.fragmentShader.replace('#include <map_fragment>',
+        `#include <map_fragment>
+         vec3 facadeNormal = abs(cross(dFdx(vFacadePosition), dFdy(vFacadePosition)));
+         vec2 facadeUv = facadeNormal.x > max(facadeNormal.y, facadeNormal.z) ? vFacadePosition.zy
+           : facadeNormal.y > facadeNormal.z ? vFacadePosition.xz : vFacadePosition.xy;
+         float detailFade = 1.0 - smoothstep(25.0, 60.0, length(vViewPosition));
+         float grain = texture2D(facadeDetail, facadeUv * 0.85).g;
+         diffuseColor.rgb *= 1.0 + detailFade * clamp((grain - 0.357) * 2.4, -0.22, 0.22);`
+      );
+  };
+}
+
 const facadeFinishes = [
-  // Keep the joints and weathering on mineral walls while softening their fine relief.
-  { names: /^CP_(?:Concrete_0[1-4](?:_(?:White|Blue|Yellow))?|Column_Concrete|Wall_Panel)$/,
+  { names: CONCRETE_FACADE_RE,
     albedoMultiplier: 1.16, normalScale: 0.42, aoMapIntensity: 0.75, metalness: 0.12 },
   { names: /^CP_Brick_Wall$/, normalScale: 0.62, aoMapIntensity: 0.82, metalness: 0.08 },
   { names: /^CP_Metal_Panel_(?:Black|Red|White)$/, normalScale: 0.36, aoMapIntensity: 0.8 },
@@ -706,6 +772,14 @@ function matFor(name) {
   if (finish?.albedoMultiplier) m.color.multiplyScalar(finish.albedoMultiplier);
   if (i.tex) m.map = tiled ? tiledClone(texture(i.tex), rep) : texture(i.tex);
   if (name === 'CP_Sidewalk') addPavingGrain(m);
+  if (m.map && CONCRETE_FACADE_RE.test(name)) addConcreteDetail(m);
+  if (m.map && FACADE_ATLAS_RE.test(i.tex)) {
+    // Keep details on receding window frames without sharpening the full frame.
+    m.customProgramCacheKey = () => 'facade-map-mip-bias';
+    m.onBeforeCompile = shader => {
+      shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', facadeMapFragment);
+    };
+  }
   if (i.normalTex) {
     m.normalMap = tiled ? tiledClone(texture(i.normalTex, false), rep) : texture(i.normalTex, false);
     m.normalScale.setScalar(finish?.normalScale ?? THREE.MathUtils.clamp((i.bumpScale ?? 1) * 1.15, 0.25, 1.6));
@@ -1275,7 +1349,7 @@ for (const pl of cloudPlacements) {
   const texFile = pl.p + '.png';
   const mat = new THREE.MeshBasicMaterial({
     map: texture(texFile), transparent: true, depthWrite: false,
-    opacity: 0.45, side: THREE.DoubleSide, fog: true, color: 0x9aa0a8,
+    opacity: initialSky.cloudOpacity ?? 0.45, side: THREE.DoubleSide, fog: true, color: initialSky.clouds,
   });
   const sc = Math.min(pl.s[0], 20);
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(30 * sc / pl.s[0], 15 * sc / pl.s[0]), mat);
@@ -1962,27 +2036,21 @@ function nearMainRoad(x, z, radius) {
 const _groundRay = new THREE.Raycaster();
 const _down = new THREE.Vector3(0, -1, 0);
 const _gOrigin = new THREE.Vector3();
+let intersectCity = indexMegapolisCollisions(collisionWorld.children);
 function groundRayHit(x, z, yFrom, far, capY = Infinity) {
   _groundRay.set(_gOrigin.set(x, yFrom, z), _down);
   _groundRay.far = far;
-  let best = null;
-  for (const group of [collisionWorld, world]) {
-    for (const mesh of group.children) {
-      if (!mesh.isMesh || mesh.isBatchedMesh || mesh.userData.skipCollide === true) continue;
-      if (mesh.userData?.prefab === '__travel_car') continue;
-      // Clouds, decals and other blended planes must never become walkable just
-      // because they momentarily face upward.
-      const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-      if (!mesh.isInstancedMesh && materials.some(m => m?.transparent)) continue;
-      const hits = _groundRay.intersectObject(mesh, false);
-      // hits come sorted by distance (straight down => by descending y): skip
-      // everything ABOVE the cap (roofs/awnings over the head, not ground) and
-      // take this mesh's first surface at or under it
-      for (const h of hits) {
-        if (h.point.y > capY) continue;
-        if (!best || h.distance < best.distance) best = h;
-        break;
-      }
+  let best = intersectCity(_groundRay, true, point => point.y <= capY);
+  for (const mesh of world.children) {
+    if (!mesh.isMesh || mesh.isBatchedMesh || mesh.userData.skipCollide === true) continue;
+    if (mesh.userData?.prefab === '__travel_car') continue;
+    // Clouds, decals and other blended planes are excluded from walkable ground.
+    const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    if (!mesh.isInstancedMesh && materials.some(m => m?.transparent)) continue;
+    for (const h of _groundRay.intersectObject(mesh, false)) {
+      if (h.point.y > capY) continue;
+      if (!best || h.distance < best.distance) best = h;
+      break;
     }
   }
   return best;
@@ -2027,24 +2095,15 @@ const _castRC = new THREE.Raycaster();
 const _instMat = new THREE.Matrix4();
 const _normMat = new THREE.Matrix3();
 const interiorCollisionMeshes = [];
+function outsideMetroDoorway(point) {
+  return !(point.x > -49.6 && point.x < -46.4 && point.y >= 0.0 && point.y <= 2.85 &&
+    point.z > 6.5 && point.z < 7.6);
+}
 function castRay(origin, dir, far, verifyBox = null) {
   _castRC.set(origin, dir);
   _castRC.near = 0;
   _castRC.far = far;
-  let best = null;
-  for (const im of collisionWorld.children) {
-    if (!im.isInstancedMesh || im.userData.skipCollide === true) continue;
-    const hits = _castRC.intersectObject(im, false);
-    for (const h of hits) {
-      if (h.point.x > -49.6 && h.point.x < -46.4 &&
-          h.point.y >= 0.0 && h.point.y <= 2.85 &&
-          h.point.z > 6.5 && h.point.z < 7.6) {
-        continue;
-      }
-      if (!best || h.distance < best.distance) best = h;
-      break;
-    }
-  }
+  let best = intersectCity(_castRC, false, outsideMetroDoorway);
   // Interior walls are ordinary meshes outside world, not city instances.
   // Include them in swept collision rays so a sprint/long frame cannot cross
   // a thin landing wall before the endpoint AABB test gets a chance to react.
@@ -2215,7 +2274,7 @@ mergeStaticAssembly(neonMarket.group, {
   },
 });
 
-// Bind all eligible lit scene materials (including BatchedMesh buckets, slab, interiors, SUV, runners) to 4-cascade CSM
+// Bind all eligible lit scene materials (including BatchedMesh buckets, slab, interiors, SUV, runners) to CSM.
 csm.setupSceneMaterials(scene);
 
 // Forward rendering evaluates every visible light, so keep room and street
@@ -2271,13 +2330,11 @@ function updateStreetLights() {
     light.intensity = intensity * (1 - THREE.MathUtils.smoothstep(source.distance, 31, 42));
   }
 }
-let lightZonesWarm = true;
 function setLightZone(z, on) {
   z.on = on;
   for (const l of z.lights) l.visible = on;
 }
 function updateLightZones() {
-  if (!lightZonesWarm) return;
   for (const z of lightZones) {
     const d = camera.position.distanceTo(z.center);
     const on = z.on ? d < z.radius + 10 : d < z.radius;   // 10 m hysteresis
@@ -2298,20 +2355,6 @@ const isSoftwareGL = (() => {
   }
 })();
 
-async function warmLightZones() {
-  if (isSoftwareGL || worldDisposed) return;
-  // Pre-compile individual zones. Combined variants compile on demand.
-  lightZonesWarm = false;
-  for (let zi = 0; zi < lightZones.length; zi++) {
-    if (worldDisposed) return;
-    lightZones.forEach((z, idx) => setLightZone(z, idx === zi));
-    try { await renderer.compileAsync(scene, camera); } catch (e) { console.warn('[lights] warm-up', e); }
-  }
-  if (worldDisposed) return;
-  lightZonesWarm = true;
-  lightZones.forEach(z => setLightZone(z, false));
-  updateLightZones();
-}
 window.__lightZones = lightZones;
 
 let activeFurnitureInteraction = null;
@@ -2620,7 +2663,7 @@ function startGame() {
   } else {
     doDive(false);
   }
-  if (!arrivedAtMetro && !arrivedAtFountain) rig.blendFrom(camera, 1.5);
+  if (!arrivedAtMetro && !arrivedAtFountain && !arrivedAtAvenue) rig.blendFrom(camera, 1.5);
   menuEl.classList.add('gone');
   $('stats').classList.add('on');
   phase = 'play';   // game logic must not depend on pointer lock (headless can't lock)
@@ -2680,7 +2723,8 @@ $('pause').addEventListener('click', requestGamePointerLock);
 
 // ---------- HUD ----------
 const statsEl = { speed: $('stSpeed'), height: $('stHeight'), state: $('stState') };
-if (location.search.includes('nofps')) $('fps').style.display = 'none';   // production builds can hide the perf line
+const fpsEl = $('fps');
+if (PERF.has('nofps')) fpsEl.style.display = 'none';
 let msgTimer = 0;
 function showMsg(text, seconds = 2.2) {
   const el = $('msg');
@@ -2711,11 +2755,18 @@ postProcessing = new PostProcessingPipeline(renderer, scene, camera, {
   chromaticAberration: 0,
   exposure: initialSky.exposure,
   samples: +(PERF.get('msaa') ?? 0),
+  gtaoResolutionScale: 0.5,
+  gtaoBlendInPlace: true,
+  gtaoUseSceneDepth: !PERF.has('aonormal') && !PERF.has('logdepth'),
+  gtaoReuseSceneNormals: !PERF.has('rebuildaonormals'),
+  combineColorPasses: !PERF.has('separatecolor'),
   gtaoSamples: isSoftwareGL ? 4 : 8,
   bloomStrength: initialSky.bloom[0],
   bloomRadius: initialSky.bloom[1],
   bloomThreshold: initialSky.bloom[2],
 });
+// Match the denoise radius to the half-resolution AO target.
+postProcessing.gtaoPass.updatePdMaterial({ radius: 4, samples: 8 });
 const composer = postProcessing.composer;
 window.__composer = composer;
 window.__postProcessing = postProcessing;
@@ -2739,13 +2790,14 @@ metroService = await createMetroService({
   scene, world, bw, ctrl, rig, input, population, bakePrefab, showMsg,
   facePlayer: yaw => { chosen.yaw = yaw; },
 });
+const updateLightSlots = stabilizeMegapolisLighting(scene, population?.people.map(person => person.model));
 window.__population = population;
 if (memoryHUD && population) memoryHUD.populationLine = () => population.diagnostic();
 
 // ---------- loop ----------
 const camDir = new THREE.Vector3();
 const walkStart = new THREE.Vector3();
-let frames = 0, fpsT = performance.now(), fps = 0;
+let frames = 0, fpsT = performance.now();
 let menuT = 0;
 const clock = new THREE.Clock();
 // Level 07 bedroom wardrobe: she changes into the pyjama set on the way in
@@ -2865,15 +2917,58 @@ function animate() {
   updateStreetLights();
   fountain.update(phase==='pause'?0:dt,camera,renderer.domElement.height);
   updateBuildingDetailVisibility();
+  // Stagger shadow draws. The overlapping cascades already cover small camera
+  // movements, while turns and cuts refresh the near view without waiting.
+  const shadowTime = performance.now();
+  if (previousShadowView.distanceToSquared(camera.position) > 14 ** 2 ||
+      previousShadowRotation.angleTo(camera.quaternion) > 0.9) {
+    refreshCityShadows();
+  } else {
+    const near = cityShadows[0];
+    if (near.position.distanceToSquared(camera.position) > 4 || near.rotation.angleTo(camera.quaternion) > 0.14) {
+      near.shadow.needsUpdate = true;
+    } else {
+      let priority = 1;
+      let next = null;
+      for (let i = 0; i < cityShadows.length; i++) {
+        const state = cityShadows[i];
+        const age = (shadowTime - state.lastUpdate) / state.interval;
+        const angularChange = state.rotation.angleTo(camera.quaternion) / (i === 0 ? 0.14 : 0.26);
+        const urgency = Math.max(age, angularChange);
+        if (urgency < priority) continue;
+        priority = urgency;
+        next = state;
+      }
+      if (next) next.shadow.needsUpdate = true;
+    }
+  }
+  for (const state of cityShadows) {
+    if (!state.shadow.needsUpdate) continue;
+    state.lastUpdate = shadowTime;
+    state.position.copy(camera.position);
+    state.rotation.copy(camera.quaternion);
+  }
+  previousShadowView.copy(camera.position);
+  previousShadowRotation.copy(camera.quaternion);
+  camera.updateMatrixWorld();
   csm.update();
   if (world.visible) level7.bathroom.updateMirror(camera);
-  if (PERF.has('nopost')) renderer.render(scene, camera); else postProcessing.render(dt);
+  const mirrorVisible = world.visible && level7.bathroom.mirror.visible;
+  const restoreLocalLights = updateLightSlots(mirrorVisible ? null : camera);
+  try {
+    if (PERF.has('nopost')) renderer.render(scene, camera); else postProcessing.render(dt);
+  } finally {
+    restoreLocalLights();
+  }
   frames++;
   const now = performance.now();
   memoryHUD?.tick(now);
-  if (now - fpsT > 500) { fps = Math.round(frames * 1000 / (now - fpsT)); frames = 0; fpsT = now; }
-  const fpsEl = $('fps');
-  if (fpsEl) fpsEl.textContent = `${fps} fps · draw ${renderer.info.render.calls} · ${BUILD}`;
+  if (now - fpsT > 500) {
+    const fps = Math.round(frames * 1000 / (now - fpsT));
+    fpsEl.textContent = `${fps} fps · draw ${renderer.info.render.calls} · ${BUILD}`;
+    frames = 0;
+    fpsT = now;
+  }
 }
 
 function startRenderLoop() {
@@ -2883,40 +2978,95 @@ function startRenderLoop() {
 }
 
 // ---------- go ----------
-// warm-up: upload every loaded texture to the GPU NOW — first-visibility
-// uploads during the dive were a major source of fall judder
-setTimeout(() => {
-  if (worldDisposed) return;
-  for (const cache of [texCache, charTexCache]) {
-    for (const k in cache) {
-      const t = cache[k];
-      if (t && (t.isCompressedTexture ? t.mipmaps?.length : t.image?.width)) {
-        renderer.initTexture(t);
-      }
-    }
-  }
-  warmLightZones();
-}, 1200);
-
-loadMsg('choose your runner');
 const loaderEl = $('loader');
 // show the menu only when the loading queue is REALLY drained (was a fixed 400 ms —
 // on slow links users stared at "LOADING CHARACTERS…" with no idea of progress)
 let menuShown = false;
-function showMenu() {
+async function showMenu() {
   if (menuShown || worldDisposed) return;
   menuShown = true;
+  loadMsg('preparing the city…');
+  // Prepare the same shader variants and texture uploads the game will use,
+  // with the loader still visible and before handing controls to the player.
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  if (worldDisposed) return;
+  const warmTextures = new Set([
+    ...Object.values(texCache), ...Object.values(charTexCache),
+    ...Object.values(ormCache), ...Object.values(charOrmCache), ...clonedTextures,
+  ]);
+  const streetModels = population?.people.map(person => person.model) ?? [];
+  for (const model of streetModels) {
+    model.traverse(object => {
+      if (object.isSkinnedMesh) {
+        const skeleton = object.skeleton;
+        if (!skeleton.boneTexture) skeleton.computeBoneTexture();
+        warmTextures.add(skeleton.boneTexture);
+      }
+      for (const material of Array.isArray(object.material) ? object.material : [object.material]) {
+        if (!material) continue;
+        for (const value of Object.values(material)) if (value?.isTexture) warmTextures.add(value);
+      }
+    });
+  }
+  for (const texture of warmTextures) {
+    if (texture && (texture.isCompressedTexture ? texture.mipmaps?.length : texture.image?.width)) {
+      renderer.initTexture(texture);
+    }
+  }
+  if (!isSoftwareGL) {
+    // The full street rigs are detached until they are near the camera.
+    // Include them for shader preparation without changing their in-game LOD.
+    const warmModels = new THREE.Group();
+    for (const model of streetModels) if (!model.parent) warmModels.add(model);
+    scene.add(warmModels);
+    try {
+      updateLightSlots();
+      const target = renderer.getRenderTarget();
+      let ready;
+      try {
+        renderer.setRenderTarget(PERF.has('nopost') ? null : composer.readBuffer);
+        ready = renderer.compileAsync(scene, camera);
+      } finally {
+        renderer.setRenderTarget(target);
+      }
+      await ready;
+      if (worldDisposed) return;
+      // Linking can finish before the first synchronous uniform/attribute query.
+      // Resolve those locations while the loading screen is still visible.
+      for (const program of renderer.info.programs) program.getUniforms();
+    } catch (error) {
+      console.warn('City shader warm-up', error);
+    } finally {
+      warmModels.clear();
+      scene.remove(warmModels);
+    }
+    if (!worldDisposed && arrivedAtAvenue) {
+      // Prepare near-street shadow and framebuffer variants at this entry.
+      camera.position.copy(avenueArrivalPoint).add(new THREE.Vector3(3.2, 1.8, 0));
+      camera.lookAt(avenueArrivalPoint.x - 12, avenueArrivalPoint.y + 1.3, avenueArrivalPoint.z);
+      camera.updateMatrixWorld();
+      skyDome.position.copy(camera.position);
+      updateLightZones();
+      updateStreetLights();
+      updateLightSlots();
+      csm.update();
+      if (PERF.has('nopost')) renderer.render(scene, camera); else postProcessing.render(0);
+      refreshCityShadows();
+    }
+  }
+  if (worldDisposed) return;
+  if (!arrivedAtAvenue) startRenderLoop();
   loadMsg('choose your runner');
   if (loaderEl) {
     loaderEl.style.opacity = '0';
     setTimeout(() => { if (!worldDisposed && loaderEl) loaderEl.style.display = 'none'; }, 600);
   }
   menuEl?.classList.add('show');
-  startRenderLoop();
   if (arrivedFromVilla || arrivedAtMarket || arrivedAtAvenue || arrivedAtMetro) {
     selectGender('girl');
     startGame();
   }
+  if (arrivedAtAvenue) startRenderLoop();
 }
 window.__showMenu = showMenu;
 
@@ -2984,6 +3134,7 @@ registerWorldLifecycle('city', {
 
     SceneDisposer.disposeScene(collisionWorld);
     collisionWorld.clear();
+    intersectCity = null;
     interiorCollisionMeshes.length = 0;
     buildingDetails.length = 0;
 
@@ -3026,7 +3177,6 @@ registerWorldLifecycle('city', {
   },
 });
 
-startRenderLoop();
 if (loadDone) showMenu();   // the queue may have drained before showMenu existed
 setTimeout(showMenu, 30000);   // fallback, never trap the user on the loader
 
@@ -3036,6 +3186,7 @@ addEventListener('resize', () => {
   resizeCityRenderer();
   postProcessing.setSize(innerWidth, innerHeight);
   csm.updateFrustums();
+  refreshCityShadows();
 });
 
 window.__megapolisTravel = {
