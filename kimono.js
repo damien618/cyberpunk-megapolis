@@ -3,21 +3,13 @@
 // shell swept the same way as the lofted sleeves and legs, bound to whichever
 // of the pack's per-mesh skeletons actually knows about those joints.
 //
-// Pieces, from the skin out:
-//   robe    — neck to mid-thigh, on the t-shirt skeleton
-//   skirt   — waist to ankle, on the trousers (the only skin that reaches the
-//             calves). Weighted mostly to the pelvis so it stays one volume
-//             rather than splitting into a pair of floral trousers.
-//   sleeves — wide hanging sode on the arms skeleton
-//   obi     — gold brocade sash + taiko musubi on the back
-//   collar  — overlapping eri in cream over a pink date-eri
-//
-// The trousers stay underneath the skirt. The robe replaces the t-shirt;
-// its neckline is finished by the separate eri bands above.
+// The robe supplies the torso, sleeves and lower drape; the rig's original
+// neck, hands and footwear remain visible.
 import * as THREE from 'three';
 
 const RADIAL = 24;
-const SLEEVE_RADIAL = 18;
+const SLEEVE_RADIAL = 24;
+const skirtDrapes = new WeakMap();
 // Deep lacquer red. Any lighter and the slice of it visible inside the
 // neckline stops reading as lining and turns into a pink bib.
 const LINING = [0.34, 0.055, 0.085];
@@ -93,8 +85,9 @@ function finish(out, rig, material, name) {
   g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(out.idx, 4));
   g.setAttribute('skinWeight', new THREE.Float32BufferAttribute(out.wgt, 4));
   if (out.uv.length) g.setAttribute('uv', new THREE.Float32BufferAttribute(out.uv, 2));
+  if (out.cut) g.setAttribute('kimonoCut', new THREE.Float32BufferAttribute(out.cut, 2));
   g.setIndex(out.tri);
-  g.computeVertexNormals();
+  smoothClothNormals(g, out.seams);
   g.computeBoundingSphere();
 
   const mesh = new THREE.SkinnedMesh(g, material);
@@ -113,6 +106,19 @@ function finish(out, rig, material, name) {
   return mesh;
 }
 
+function smoothClothNormals(geometry, seams) {
+  geometry.computeVertexNormals();
+  const normals = geometry.attributes.normal;
+  const normal = new THREE.Vector3();
+  const other = new THREE.Vector3();
+  for (const [a, b] of seams ?? []) {
+    normal.fromBufferAttribute(normals, a).add(other.fromBufferAttribute(normals, b)).normalize();
+    normals.setXYZ(a, normal.x, normal.y, normal.z);
+    normals.setXYZ(b, normal.x, normal.y, normal.z);
+  }
+  normals.needsUpdate = true;
+}
+
 function push(out, p, w, u, v) {
   out.pos.push(p.x, p.y, p.z);
   out.idx.push(w.idx[0], w.idx[1], w.idx[2], w.idx[3]);
@@ -129,7 +135,7 @@ function push(out, p, w, u, v) {
 function loftShell({
   points, pathU, profile, rings, weights, radial = RADIAL,
   anterior0 = null, lateral = 1, warp = null,
-  uvUScale = 1, uvVScale = 2.2, tile = null, caps = false,
+  uvUScale = 1, uvVScale = 2.2, tile = null, capStart = false, capEnd = false,
 }, out) {
   const path = new THREE.CatmullRomCurve3(points, false, 'centripetal');
   const segs = pathU.length - 1;
@@ -163,11 +169,13 @@ function loftShell({
   if (tile) {
     const r = profile.reduce(
       (s, row) => s + (row[1] + row[2] + row[3] + row[4]) / 4, 0) / profile.length;
-    uvUScale = (2 * Math.PI * r) / tile;
+    uvUScale = Math.max(1, Math.round((2 * Math.PI * r) / tile));
   }
   const firstCentre = centres[0], lastCentre = centres[centres.length - 1];
 
+  out.seams ??= [];
   rings.forEach((u, ri) => {
+    out.seams.push([base + ri * cols, base + ri * cols + radial]);
     const t = curveT(u);
     const c = centres[ri];
     path.getTangent(t, tangent).normalize();
@@ -187,6 +195,7 @@ function loftShell({
         .addScaledVector(anterior, rv * Math.sign(sn || 1) * Math.abs(sn));
       if (warp) warp(u, cs, sn, p, side3, anterior, c);
       push(out, p, weights(u, cs, sn), (j / radial) * uvUScale, vUv);
+      if (out.cut) out.cut.push(j / radial, u);
     }
   });
 
@@ -201,16 +210,16 @@ function loftShell({
     }
   }
 
-  if (caps) {
-    const capA = out.pos.length / 3;
-    push(out, firstCentre, weights(rings[0], 0, 0), 0.5, 0);
-    const capB = out.pos.length / 3;
-    push(out, lastCentre, weights(rings[rings.length - 1], 0, 0), 0.5, 1);
-    for (let j = 0; j < radial; j++) {
-      tri(capA, base + j + 1, base + j);
-      const last = base + (rings.length - 1) * cols;
-      tri(capB, last + j, last + j + 1);
-    }
+  if (capStart) {
+    const cap = out.pos.length / 3;
+    push(out, firstCentre, weights(u0, 0, 0), 0.5, 0);
+    for (let j = 0; j < radial; j++) tri(cap, base + j + 1, base + j);
+  }
+  if (capEnd) {
+    const cap = out.pos.length / 3;
+    const last = base + (rings.length - 1) * cols;
+    push(out, lastCentre, weights(u1, 0, 0), 0.5, 1);
+    for (let j = 0; j < radial; j++) tri(cap, last + j, last + j + 1);
   }
 }
 
@@ -278,44 +287,76 @@ function loadTex(url, fallback) {
   return tex;
 }
 
-function withLining(mat, rgb = LINING) {
-  mat.side = THREE.DoubleSide;
-  const key = `kimoLining${rgb.join('')}`;
-  mat.onBeforeCompile = shader => {
-    shader.fragmentShader = shader.fragmentShader.replace(
-      '#include <color_fragment>',
+function makeWeaveNormal() {
+  const map = canvasTex(128, (ctx, size) => {
+    const image = ctx.createImageData(size, size);
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const i = (y * size + x) * 4;
+        const warp = Math.sin(x * Math.PI / 2);
+        const weft = Math.cos(y * Math.PI / 2);
+        image.data.set([128 + 17 * warp, 128 + 16 * weft, 252, 255], i);
+      }
+    }
+    ctx.putImageData(image, 0, 0);
+  });
+  map.colorSpace = THREE.NoColorSpace;
+  map.repeat.set(4, 4);
+  return map;
+}
+
+function silkMaterial(map, weave, collar = false) {
+  const material = new THREE.MeshStandardMaterial({
+    map, color: 0xfff3e7, normalMap: weave, normalScale: new THREE.Vector2(0.24, 0.24),
+    roughness: 0.61, side: THREE.DoubleSide,
+  });
+  // The lapels follow the robe's own triangles and weights, including at the
+  // nape. No independently skinned decal or strip can peel away from the seam.
+  material.onBeforeCompile = shader => {
+    if (collar) {
+      shader.vertexShader = 'attribute vec2 kimonoCut; varying vec2 vKimonoCut;\n' + shader.vertexShader;
+      shader.vertexShader = shader.vertexShader.replace(
+        '#include <begin_vertex>', '#include <begin_vertex>\nvKimonoCut = kimonoCut;');
+      shader.fragmentShader = 'varying vec2 vKimonoCut;\n' + shader.fragmentShader;
+    }
+    const panels = collar ? `
+      float height = vKimonoCut.y;
+      float left = mix(0.31, 0.615, smoothstep(0.0, 0.52, height));
+      float a = abs(vKimonoCut.x - left);
+      float b = abs(vKimonoCut.x - (1.0 - left));
+      float inset = 0.46 - left;
+      float undercollar = 1.0 - smoothstep(inset - 0.008, inset, abs(vKimonoCut.x - 0.5));
+      float leading = 1.0 - smoothstep(0.46, 0.51, height);
+      float trailing = 1.0 - smoothstep(0.29, 0.34, height);
+      float rim = 1.0 - smoothstep(0.029, 0.045, height);
+      float bound = max(rim, max((1.0 - smoothstep(0.048, 0.053, a)) * leading,
+                                 (1.0 - smoothstep(0.048, 0.053, b)) * trailing));
+      float facing = max(1.0 - smoothstep(0.021, 0.029, height),
+                         max((1.0 - smoothstep(0.036, 0.041, a)) * leading,
+                             (1.0 - smoothstep(0.036, 0.041, b)) * trailing));
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.67, 0.56, 0.46), undercollar);
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.38, 0.108, 0.13), bound);
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.82, 0.72, 0.60), facing);
+    ` : '';
+    shader.fragmentShader = shader.fragmentShader.replace('#include <color_fragment>',
       `#include <color_fragment>
-       if (!gl_FrontFacing) diffuseColor.rgb = vec3(${rgb[0]}, ${rgb[1]}, ${rgb[2]});`
-    );
+      ${panels}
+      if (!gl_FrontFacing) diffuseColor.rgb = vec3(${LINING.join(', ')});`);
   };
-  mat.customProgramCacheKey = () => key;
-  return mat;
+  material.customProgramCacheKey = () => collar ? 'kimono-crossed-collar' : 'kimono-lined-silk';
+  return material;
 }
 
-function silkMaterial() {
-  return withLining(new THREE.MeshStandardMaterial({
-    map: loadTex('./textures/kimono/silk.jpg', canvasTex(512, paintSilkFallback)),
-    color: 0xffffff,
-    roughness: 0.48,
-    metalness: 0.04,
-  }));
-}
-
-function brocadeMaterial() {
+function brocadeMaterial(weave) {
   return new THREE.MeshStandardMaterial({
     map: loadTex('./textures/kimono/brocade.jpg', canvasTex(512, paintBrocadeFallback)),
-    color: 0xffffff,
-    roughness: 0.38,
-    metalness: 0.22,
-    side: THREE.DoubleSide,
+    normalMap: weave, normalScale: new THREE.Vector2(0.22, 0.22),
+    color: 0xe9cf9f, roughness: 0.57, metalness: 0.10, side: THREE.DoubleSide,
   });
 }
 
-function solidMaterial(color, { rough = 0.55, metal = 0.04, lining = false } = {}) {
-  const mat = new THREE.MeshStandardMaterial({
-    color, roughness: rough, metalness: metal, side: THREE.DoubleSide,
-  });
-  return lining ? withLining(mat) : mat;
+function solidMaterial(color, roughness) {
+  return new THREE.MeshStandardMaterial({ color, roughness, side: THREE.DoubleSide });
 }
 
 // ---------------------------------------------------------------------------
@@ -343,19 +384,7 @@ const ROBE_PROFILE = [
   [1.00, 0.158, 0.158, 0.126, 0.128],
 ];
 
-// A kimono is wrapped, not gathered — near enough a straight column, where
-// the old profile flared into a Victorian ball gown. It keeps a few
-// centimetres of taper the real garment does not have, because the hem is the
-// only thing standing between a running stride and a leg out through the
-// front, and it is roughly cylindrical rather than flattened front-to-back so
-// the nagajuban underneath stays hidden.
-// The hip row is set off the trousers underneath, which reach 0.247 there —
-// anything tighter and the nagajuban surfaces as a pale stripe down the front
-// of the floral, in the idle pose, every time.
-// The camera sits behind the player, not in front of her, so post needs the
-// same clearance as ant — a back-heavier stride (the leg swinging backward on
-// push-off) put the trousers through the rear wall while the front stayed
-// clean, the moment post trailed ant by even a centimetre.
+// The standing wrap falls in a nearly straight column below the obi.
 const SKIRT_PROFILE = [
   [0.00, 0.192, 0.192, 0.194, 0.188],
   [0.18, 0.252, 0.252, 0.256, 0.256],
@@ -385,7 +414,8 @@ const SLEEVE_PROFILE = [
   [1.92, 0.186, 0.156, 0.170, 0.194],
   // Drawn in at the wrist. Left open at full sleeve width, the cuff was a hoop
   // we looked straight down, and its red lining read as a plate on her hip.
-  [2.08, 0.104, 0.092, 0.098, 0.108],
+  [2.00, 0.129, 0.112, 0.116, 0.141],
+  [2.08, 0.088, 0.074, 0.078, 0.090],
 ];
 
 // Barely a scoop. The V of a kimono is drawn by the crossed collar lying on
@@ -426,7 +456,7 @@ function buildRobe(root, material) {
       [b.tr, ss(u, 0.78, 0.96) * (1 - left)],
     ]);
   };
-  const out = { pos: [], tri: [], idx: [], wgt: [], uv: [] };
+  const out = { pos: [], tri: [], idx: [], wgt: [], uv: [], cut: [] };
   loftShell({
     points: [neck.clone().setY(neck.y - 0.03), s3, s2, s1, pelvis, hem],
     pathU: [0, 0.16, 0.34, 0.54, 0.72, 1],
@@ -437,58 +467,125 @@ function buildRobe(root, material) {
   return finish(out, rig, material, 'Wardrobe_KimonoRobe');
 }
 
+function skirtFolds(u, cs, sn, point) {
+  const angle = Math.atan2(sn, cs);
+  const amplitude = THREE.MathUtils.smoothstep(u, 0.13, 0.60);
+  const fold = (Math.cos(5 * angle + 0.5) * 0.008 + Math.cos(9 * angle - u) * 0.004) * amplitude;
+  point.x += cs * fold;
+  point.z += sn * fold;
+}
+
 function buildSkirt(root, material) {
-  const bones = ['pelvis', 'spine_01', 'thigh_l', 'thigh_r', 'calf_l', 'calf_r'];
-  const rig = findRig(root, bones);
+  const rig = findRig(root, ['pelvis', 'spine_01', 'thigh_l', 'thigh_r', 'calf_l', 'calf_r']);
   if (!rig) return null;
   const { indexOf, pos } = restReader(rig);
   const pelvis = pos('pelvis');
-  const waist = pelvis.clone(); waist.y += 0.11;
-  const hip = pelvis.clone(); hip.y -= 0.12;
+  const waist = pelvis.clone().add(new THREE.Vector3(0, 0.11, 0));
+  const hip = pelvis.clone().add(new THREE.Vector3(0, -0.12, 0));
   const knee = new THREE.Vector3(pelvis.x, 0.50, pelvis.z);
-  const shin = new THREE.Vector3(pelvis.x, 0.26, pelvis.z);
-  const hem = new THREE.Vector3(pelvis.x, 0.052, pelvis.z);
-  const b = {
-    pelvis: indexOf('pelvis'), s1: indexOf('spine_01'),
-    tl: indexOf('thigh_l'), tr: indexOf('thigh_r'),
-    cl: indexOf('calf_l'), cr: indexOf('calf_r'),
-  };
-  const ss = THREE.MathUtils.smoothstep;
-  // Pelvis-dominant all the way down. The legs get a minority share so the hem
-  // drifts with a stride instead of being speared by it, but not enough to tear
-  // the skirt into a pair of floral trousers when she runs — which is what the
-  // old two-thirds thigh weighting did the moment the profile stopped being a
-  // bell wide enough to hide it.
-  const weights = (u, cs) => {
-    const left = ss(cs, -0.30, 0.30);
-    // Only the flanks follow a leg. Front and back sit at cs ≈ 0, where `left`
-    // is a half, so they used to take half of each calf — and the average of
-    // two legs stood apart is the midline, which sucked the front and back of
-    // the hem in against the shins and opened it onto the nagajuban.
-    // Token shares only. Weighted any harder, the flanks get dragged from the
-    // hem line onto the calves themselves — which is the collision it was
-    // meant to prevent, not avoid. Clearance is the profile's job.
-    const flank = Math.abs(cs);
-    const thigh = ss(u, 0.22, 0.62) * 0.14 * flank;
-    const calf = ss(u, 0.66, 0.98) * 0.06 * flank;
-    return mixBones([
-      [b.s1, (1 - ss(u, 0.00, 0.18)) * 0.35],
-      [b.pelvis, 1 - thigh - calf],
-      [b.tl, thigh * left],
-      [b.tr, thigh * (1 - left)],
-      [b.cl, calf * left],
-      [b.cr, calf * (1 - left)],
-    ]);
-  };
+  const shin = new THREE.Vector3(pelvis.x, 0.27, pelvis.z);
+  const hem = new THREE.Vector3(pelvis.x, 0.097, pelvis.z);
+  const pelvisIndex = indexOf('pelvis');
+  const spine = indexOf('spine_01');
+  const weights = u => mixBones([
+    [spine, (1 - THREE.MathUtils.smoothstep(u, 0, 0.19)) * 0.28],
+    [pelvisIndex, 1],
+  ]);
   const out = { pos: [], tri: [], idx: [], wgt: [], uv: [] };
+  const rings = ringParams(0, 1, () => 0.035);
   loftShell({
     points: [waist, hip, knee, shin, hem],
     pathU: [0, 0.22, 0.52, 0.76, 1],
-    profile: SKIRT_PROFILE,
-    rings: ringParams(0, 1, () => 0.045),
-    weights, tile: TILE,
+    profile: SKIRT_PROFILE, rings,
+    weights, tile: TILE, warp: skirtFolds, capEnd: true,
   }, out);
-  return finish(out, rig, material, 'Wardrobe_KimonoSkirt');
+  const skirt = finish(out, rig, material, 'Wardrobe_KimonoSkirt');
+  skirtDrapes.set(skirt, {
+    pelvis, pelvisIndex, waist, rings, seams: out.seams, base: skirt.geometry.attributes.position.array.slice(),
+    pelvisRestToMesh: skirt.bindMatrix.clone().invert().multiply(skirt.skeleton.boneInverses[pelvisIndex].clone().invert()),
+    posedToRest: new THREE.Matrix4(), scratch: new THREE.Vector3(), landmarks: new Float32Array(7),
+    last: new Float32Array(7).fill(Infinity), posture: null,
+  });
+  return skirt;
+}
+
+export function updateKimonoDrape(skirt, posture, floorY, bones) {
+  const drape = skirtDrapes.get(skirt);
+  if (!drape) return;
+  const fold = (posture === 'sit' || posture === 'kneel') && Number.isFinite(floorY);
+  if (!fold && drape.posture === null) return;
+  const positions = skirt.geometry.attributes.position;
+
+  if (!fold) {
+    positions.array.set(drape.base);
+    drape.posture = null;
+  } else {
+    const { pelvisIndex, posedToRest, scratch, landmarks, last } = drape;
+    const pelvisBone = skirt.skeleton.bones[pelvisIndex];
+    pelvisBone.updateWorldMatrix(true, false);
+    // Convert posed world landmarks into the coordinate space in which the
+    // lower cloth is bound to the pelvis.
+    posedToRest.copy(pelvisBone.matrixWorld).invert().premultiply(drape.pelvisRestToMesh);
+    const locate = bone => bone.getWorldPosition(scratch).applyMatrix4(posedToRest);
+    const kneeL = locate(bones.calf_l);
+    landmarks[0] = kneeL.y;
+    landmarks[1] = kneeL.z;
+    landmarks[2] = Math.abs(kneeL.x - drape.pelvis.x);
+    const kneeR = locate(bones.calf_r);
+    landmarks[0] = (landmarks[0] + kneeR.y) / 2;
+    landmarks[1] = Math.max(landmarks[1], kneeR.z);
+    landmarks[2] = Math.max(landmarks[2], Math.abs(kneeR.x - drape.pelvis.x));
+    const footL = locate(bones.foot_l);
+    landmarks[3] = footL.z;
+    landmarks[6] = Math.abs(footL.x - drape.pelvis.x);
+    const footR = locate(bones.foot_r);
+    landmarks[4] = footR.z;
+    landmarks[6] = Math.max(landmarks[6], Math.abs(footR.x - drape.pelvis.x));
+    landmarks[5] = scratch.setFromMatrixPosition(pelvisBone.matrixWorld).setY(floorY).applyMatrix4(posedToRest).y;
+    if (drape.posture === posture && landmarks.every((value, i) => Math.abs(value - last[i]) < 0.001)) return;
+    last.set(landmarks);
+    drape.posture = posture;
+
+    const [kneeY, kneeZ, kneeWidth, leftFootZ, rightFootZ, floor, footWidth] = landmarks;
+    const sitting = posture === 'sit';
+    const waist = drape.waist.y;
+    const hem = Math.min(waist - 0.22, floor + (sitting ? 0.083 : 0.028));
+    const atKnee = THREE.MathUtils.clamp((waist - kneeY) / (waist - hem), 0.26, 0.70);
+    const smooth = THREE.MathUtils.smoothstep;
+    const mix = THREE.MathUtils.lerp;
+    const frontKnee = kneeZ + 0.16;
+    const rearHip = drape.pelvis.z - 0.235;
+    const frontHem = sitting ? Math.max(leftFootZ, rightFootZ) + 0.17 : frontKnee - 0.025;
+    const rearHem = Math.min(leftFootZ, rightFootZ) - (sitting ? 0.17 : 0.25);
+    for (const [row, u] of drape.rings.entries()) {
+      const kneeEase = smooth(u, 0.015, atKnee);
+      const hemEase = smooth(u, atKnee, 1);
+      const rear = mix(mix(drape.pelvis.z - 0.19, rearHip, kneeEase), rearHem, hemEase);
+      const front = mix(mix(drape.pelvis.z + 0.195, frontKnee, kneeEase), frontHem, hemEase);
+      const halfWidth = mix(mix(0.192, kneeWidth + 0.115, kneeEase),
+        Math.max(0.22, footWidth + 0.095), hemEase);
+      const centerZ = (front + rear) / 2;
+      for (let col = 0; col <= RADIAL; col++) {
+        const theta = col / RADIAL * 2 * Math.PI + 1.5 * Math.PI;
+        const cs = Math.cos(theta), sn = Math.sin(theta);
+        const i = row * (RADIAL + 1) + col;
+        scratch.set(
+          drape.pelvis.x + halfWidth * Math.sign(cs) * Math.abs(cs) ** 0.83,
+          mix(waist, hem, u),
+          centerZ + (front - rear) * 0.5 * Math.sign(sn) * Math.abs(sn) ** 0.83);
+        skirtFolds(u, cs, sn, scratch);
+        const blend = smooth(u, 0.015, 0.16);
+        positions.setXYZ(i,
+          mix(drape.base[i * 3], scratch.x, blend),
+          mix(drape.base[i * 3 + 1], scratch.y, blend),
+          mix(drape.base[i * 3 + 2], scratch.z, blend));
+      }
+    }
+    positions.setXYZ(positions.count - 1, drape.pelvis.x, hem, (frontHem + rearHem) / 2);
+  }
+
+  positions.needsUpdate = true;
+  smoothClothNormals(skirt.geometry, drape.seams);
 }
 
 function buildSleeves(root, material) {
@@ -532,11 +629,19 @@ function buildSleeves(root, material) {
       pathU: [-0.15, 0, 1, 2, 2.08],
       profile: SLEEVE_PROFILE,
       rings: ringParams(-0.15, 2.08, u => u < 0.2 ? 0.05 : 0.08),
-      weights, radial: SLEEVE_RADIAL, tile: TILE,
+      weights, radial: SLEEVE_RADIAL, tile: TILE, capStart: true,
       lateral: Math.sign(shoulder.x) || 1,
     }, out);
   }
   return finish(out, rig, material, 'Wardrobe_KimonoSleeves');
+}
+
+function obiWeights(indexOf) {
+  const pelvis = indexOf('pelvis'), spine = indexOf('spine_01');
+  return y => {
+    const higher = THREE.MathUtils.smoothstep(y, 1.01, 1.20);
+    return mixBones([[pelvis, 1 - higher], [spine, higher]]);
+  };
 }
 
 function buildBand(root, material, { y0, y1, radius, name, uvU = 2.4, uvV = 0.45, tile = null }) {
@@ -549,209 +654,81 @@ function buildBand(root, material, { y0, y1, radius, name, uvU = 2.4, uvV = 0.45
   const top = new THREE.Vector3(pelvis.x, y1, pelvis.z);
   const cen = new THREE.Vector3(pelvis.x, mid, pelvis.z);
   const bot = new THREE.Vector3(pelvis.x, y0, pelvis.z);
-  const b = { pelvis: indexOf('pelvis'), s1: indexOf('spine_01') };
   const profile = [
     [0, radius * 0.98, radius * 0.98, radius * 0.92, radius * 0.94],
     [0.5, radius, radius, radius * 0.94, radius * 0.96],
     [1, radius * 0.98, radius * 0.98, radius * 0.92, radius * 0.94],
   ];
-  const ss = THREE.MathUtils.smoothstep;
-  const weights = u => mixBones([
-    [b.s1, 1 - ss(u, 0.15, 0.75)],
-    [b.pelvis, ss(u, 0.15, 0.75)],
-  ]);
+  const bandWeights = obiWeights(indexOf);
   const out = { pos: [], tri: [], idx: [], wgt: [], uv: [] };
   loftShell({
     points: [top, cen, bot],
     pathU: [0, 0.5, 1],
     profile,
     rings: ringParams(0, 1, () => 0.12),
-    weights, uvUScale: uvU, uvVScale: uvV, tile,
+    weights: u => bandWeights(THREE.MathUtils.lerp(y1, y0, u)), uvUScale: uvU, uvVScale: uvV, tile,
   }, out);
   return finish(out, rig, material, name);
 }
 
-function appendBox(out, origin, ox, oy, oz, w, h, d, bone, tile = 0.30) {
-  const hx = w / 2, hy = h / 2, hz = d / 2;
-  const c = [
-    [-hx, -hy, -hz], [hx, -hy, -hz], [hx, hy, -hz], [-hx, hy, -hz],
-    [-hx, -hy, hz], [hx, -hy, hz], [hx, hy, hz], [-hx, hy, hz],
-  ];
-  // Each face carries its own four vertices and its own pair of UV axes.
-  // Sharing the eight corners left every side and top face with a constant U
-  // or V, which dragged the brocade lattice out into stripes.
-  const faces = [
-    [[0, 1, 2, 3], 0, 1, w, h],
-    [[5, 4, 7, 6], 0, 1, w, h],
-    [[4, 0, 3, 7], 2, 1, d, h],
-    [[1, 5, 6, 2], 2, 1, d, h],
-    [[3, 2, 6, 7], 0, 2, w, d],
-    [[4, 5, 1, 0], 0, 2, w, d],
-  ];
-  for (const [quad, ua, va, us, vs] of faces) {
-    const base = out.pos.length / 3;
-    for (const i of quad) {
-      const p = c[i];
-      out.pos.push(origin.x + ox + p[0], origin.y + oy + p[1], origin.z + oz + p[2]);
-      out.idx.push(bone, 0, 0, 0);
-      out.wgt.push(1, 0, 0, 0);
-      out.uv.push((p[ua] + us / 2) / tile, (p[va] + vs / 2) / tile);
-    }
-    out.tri.push(base, base + 1, base + 2, base, base + 2, base + 3);
-  }
-}
-
 function buildBow(root, material) {
-  const rig = findRig(root, ['pelvis']);
+  const rig = findRig(root, ['pelvis', 'spine_01']);
   if (!rig) return null;
   const { indexOf, pos } = restReader(rig);
   const origin = pos('pelvis');
-  const bone = indexOf('pelvis');
+  const weight = obiWeights(indexOf)(origin.y + 0.11);
   const out = { pos: [], tri: [], idx: [], wgt: [], uv: [] };
-  // Taiko musubi sits where the backpack was — behind the waist, a boxy
-  // drum with two wings. All of it is 100 % pelvis: the sash does not
-  // bend with the spine the way a shirt does.
-  appendBox(out, origin, 0.000, 0.108, -0.216, 0.150, 0.170, 0.082, bone);
-  appendBox(out, origin, -0.128, 0.106, -0.210, 0.108, 0.130, 0.050, bone);
-  appendBox(out, origin, 0.128, 0.106, -0.210, 0.108, 0.130, 0.050, bone);
-  appendBox(out, origin, 0.000, 0.108, -0.262, 0.062, 0.192, 0.030, bone);
-  appendBox(out, origin, 0.000, -0.020, -0.198, 0.040, 0.190, 0.016, bone);
+  const point = (x, y, z) => origin.clone().add(new THREE.Vector3(x, y, z));
+  const fold = (points, width, depth) => loftShell({
+    points, pathU: [0, 0.45, 1],
+    profile: [
+      [0, width * 0.32, width * 0.32, depth * 0.45, depth * 0.45],
+      [0.38, width, width, depth, depth],
+      [0.63, width * 0.91, width * 0.91, depth, depth],
+      [1, width * 0.48, width * 0.48, depth * 0.60, depth * 0.60],
+    ],
+    rings: ringParams(0, 1, () => 0.075), radial: 18, weights: () => weight, tile: 0.30,
+    capStart: true, capEnd: true,
+  }, out);
+  for (const side of [-1, 1]) {
+    fold([
+      point(0.157 * side, 0.115, -0.23),
+      point(0.105 * side, 0.125, -0.253),
+      point(0.008 * side, 0.086, -0.218),
+    ], 0.071, 0.048);
+  }
+  fold([point(0, 0.191, -0.252), point(0, 0.106, -0.279), point(0, 0.027, -0.251)], 0.041, 0.041);
   return finish(out, rig, material, 'Wardrobe_KimonoBow');
 }
 
-function buildCollar(root, outerMat, innerMat) {
-  const bones = ['neck_01', 'spine_03', 'spine_02', 'spine_01'];
-  const rig = findRig(root, bones);
-  if (!rig) return [];
-  const { indexOf, pos } = restReader(rig);
-  const b = {
-    neck: indexOf('neck_01'), s3: indexOf('spine_03'),
-    s2: indexOf('spine_02'), s1: indexOf('spine_01'),
-  };
-  const ss = THREE.MathUtils.smoothstep;
-  const weights = t => mixBones([
-    [b.neck, 1 - ss(t, 0.05, 0.28)],
-    [b.s3, ss(t, 0.05, 0.25) * (1 - ss(t, 0.35, 0.58))],
-    [b.s2, ss(t, 0.35, 0.55) * (1 - ss(t, 0.65, 0.88))],
-    [b.s1, ss(t, 0.65, 0.88)],
-  ]);
-
-  // Ride the robe's own front surface. Hand-copied z values were how the
-  // collar ended up buried inside the shell in the first place, and they go
-  // stale the moment the robe's chest is recut.
-  const spineU = [
-    [pos('neck_01').y - 0.03, 0], [pos('spine_03').y, 0.16],
-    [pos('spine_02').y, 0.34], [pos('spine_01').y, 0.54],
-  ];
-  const prof = new Array(4);
-  const frontZ = y => {
-    let u = spineU[spineU.length - 1][1];
-    for (let i = 0; i < spineU.length - 1; i++) {
-      const [ya, ua] = spineU[i], [yb, ub] = spineU[i + 1];
-      if (y >= yb) {
-        u = ua + THREE.MathUtils.clamp((ya - y) / (ya - yb || 1), 0, 1) * (ub - ua);
-        break;
-      }
-    }
-    return sampleProfile(ROBE_PROFILE, THREE.MathUtils.clamp(u, 0, 1), prof)[2];
-  };
-
-  const meshes = [];
-  // The eri is the collar you see: a broad band of the kimono's own cream
-  // silk. The date-eri is the same band cut wider and set behind it, so all
-  // that shows is a centimetre of colour rimming the cream — sizing it as its
-  // own narrower band instead just parked a pink bib on top of the chest.
-  for (const [sign, mat, width, zPush, name] of [
-    [1, innerMat, 0.080, 0.000, 'Wardrobe_KimonoDateEri'],
-    [1, outerMat, 0.062, 0.008, 'Wardrobe_KimonoEriL'],
-    [-1, outerMat, 0.062, 0.008, 'Wardrobe_KimonoEriR'],
-  ]) {
-    // Date-eri (pink) is both halves in one mesh; the cream eri is one side each.
-    const sides = mat === innerMat ? [1, -1] : [sign];
-    const out = { pos: [], tri: [], idx: [], wgt: [], uv: [] };
-    for (const s of sides) {
-      // The nape and the side of the neck sit above the robe's collar ring, so
-      // those two keep hand-set z; everything from the shoulder down rides the
-      // shell.
-      const lift = 0.011 + zPush;
-      const pts = [
-        new THREE.Vector3(0.015 * s, 1.565, -0.055),
-        new THREE.Vector3(0.058 * s, 1.545, -0.004),
-        new THREE.Vector3(0.078 * s, 1.470, frontZ(1.470) + lift),
-        new THREE.Vector3(0.064 * s, 1.360, frontZ(1.360) + lift),
-        new THREE.Vector3(0.030 * s, 1.230, frontZ(1.230) + lift),
-        new THREE.Vector3(0.008 * s, 1.145, frontZ(1.145) + lift),
-      ];
-      // Sampled off a curve rather than straight off the six control points.
-      // The band twists a full quarter-turn as it comes round the neck, and
-      // over six spans that arrives as a handful of folded shards.
-      const curve = new THREE.CatmullRomCurve3(pts, false, 'centripetal');
-      const STEPS = 28;
-      const start = out.pos.length / 3;
-      const _p = new THREE.Vector3(), _t = new THREE.Vector3();
-      const normal = new THREE.Vector3(), side = new THREE.Vector3();
-      for (let i = 0; i < STEPS; i++) {
-        const t = i / (STEPS - 1);
-        curve.getPoint(t, _p);
-        curve.getTangent(t, _t).normalize();
-        // Outward from the body axis, so the band lies on the torso and its
-        // width runs across the collar rather than along it. The z term is
-        // weighted over x because the path hugs the neck, where a raw radial
-        // direction is dominated by whichever of the two happens to be larger.
-        normal.set(_p.x * 0.35, 0, _p.z);
-        if (normal.lengthSq() < 1e-9) normal.set(0, 0, 1); else normal.normalize();
-        // normal × tang, not tang × normal: the quads wind off `side`, so the
-        // other order turns the whole collar inside out and what faces the
-        // camera is the lining.
-        side.crossVectors(normal, _t);
-        if (side.lengthSq() < 1e-9) side.set(1, 0, 0); else side.normalize();
-        const w = weights(t);
-        push(out, _p.clone().addScaledVector(side, width * 0.5), w, 0, t * 3);
-        push(out, _p.clone().addScaledVector(side, -width * 0.5), w, 1, t * 3);
-      }
-      for (let i = 0; i < STEPS - 1; i++) {
-        const a = start + i * 2;
-        out.tri.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
-      }
-    }
-    meshes.push(finish(out, rig, mat, name));
-  }
-  return meshes;
-}
-
-// ---------------------------------------------------------------------------
-
 export function buildKimono(root) {
-  const silk = silkMaterial();
-  const brocade = brocadeMaterial();
-  const pink = solidMaterial(0xe4b4ae, { rough: 0.52 });
-
-  const cord = solidMaterial(0xb03040, { rough: 0.45 });
-  // The collar is plain cloth, not more of the floral. A 7 cm band only ever
-  // catches a sliver of the peony print, which arrives as smeared streaks.
-  const cream = solidMaterial(0xf3ecdd, { rough: 0.5 });
+  const weave = makeWeaveNormal();
+  const print = loadTex('./textures/kimono/silk.jpg', canvasTex(512, paintSilkFallback));
+  const silk = silkMaterial(print, weave);
+  const brocade = brocadeMaterial(weave);
+  const pink = solidMaterial(0xc6918e, 0.62);
+  const cord = solidMaterial(0x812d41, 0.65);
 
   const parts = [];
-  const robe = buildRobe(root, silk);
+  const robe = buildRobe(root, silkMaterial(print, weave, true));
   const skirt = buildSkirt(root, silk);
   const sleeves = buildSleeves(root, silk);
   // A formal obi is a hand's span of brocade carried high, from the waist to
   // just under the bust — the narrow belt it used to be read as a bathrobe tie.
   const obi = buildBand(root, brocade, {
-    y0: 0.985, y1: 1.212, radius: 0.197, name: 'Wardrobe_KimonoObi', tile: 0.30,
+    y0: 0.985, y1: 1.212, radius: 0.222, name: 'Wardrobe_KimonoObi', tile: 0.30,
   });
   const obiage = buildBand(root, pink, {
-    y0: 1.204, y1: 1.262, radius: 0.194, name: 'Wardrobe_KimonoObiage',
+    y0: 1.201, y1: 1.234, radius: 0.217, name: 'Wardrobe_KimonoObiage',
     uvU: 1, uvV: 0.2,
   });
   // Obijime: the cord tied across the obi that holds the whole knot shut.
   const obijime = buildBand(root, cord, {
-    y0: 1.088, y1: 1.117, radius: 0.203, name: 'Wardrobe_KimonoObijime',
+    y0: 1.088, y1: 1.117, radius: 0.228, name: 'Wardrobe_KimonoObijime',
     uvU: 1, uvV: 0.2,
   });
   const bow = buildBow(root, brocade);
-  const collar = buildCollar(root, cream, pink);
-  for (const m of [robe, skirt, sleeves, obi, obiage, obijime, bow, ...collar]) {
+  for (const m of [robe, skirt, sleeves, obi, obiage, obijime, bow]) {
     if (m) parts.push(m);
   }
   return parts;

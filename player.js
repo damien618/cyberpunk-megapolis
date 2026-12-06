@@ -4,7 +4,7 @@
 import * as THREE from 'three';
 import { AssetManager } from './src/loaders/AssetManager.js';
 import { buildBareLegs, buildFlipFlops, buildSleeves } from './limbs.js?v=45';
-import { buildKimono } from './kimono.js?v=27';
+import { buildKimono, updateKimonoDrape } from './kimono.js?v=28';
 import { createSwimPose } from './playerSwimPose.js';
 
 // Keep only rotation tracks (+ pelvis position): scale tracks and the other
@@ -2079,7 +2079,7 @@ export class Player {
       pyjamaTop, pyjamaUpperSkin, pyjamaBareArms, pyjamaShoulders, pyjamaSleeves, pyjamaShorts, pyjamaLegs,
       denimShorts, flipFlops, vest, zooTrousers, hairCrown: null,
       swimsuitTop, swimsuitBottom, swimsuitBack, swimsuitArms,
-      kimonoParts,
+      kimonoParts, kimonoSkirt: kimonoParts.find(mesh => mesh.name === 'Wardrobe_KimonoSkirt'),
       casinoTop, casinoPants, casinoShoes, casinoSleeves, casinoJewelry: casinoJewelryGroup,
       casinoLooseHair: casinoLooseHairGroup,
     };
@@ -2189,7 +2189,8 @@ export class Player {
     // The kimono supplies its own robe and collar. The crew-neck tee protrudes
     // above that neckline at the nape and shoulders, so hide it with this outfit.
     this.setPartVisible('tshirt', outfit.tshirt && !outfit.night && !outfit.casino && !outfit.swimsuit && !outfit.kimono && !outfit.pyjama);
-    this.setPartVisible('pants', (outfit.pants && !noTrousers && !outfit.zoo && !outfit.casino && !outfit.pyjama) || outfit.kimono);
+    this.setPartVisible('pants', outfit.pants && !noTrousers && !outfit.zoo && !outfit.casino
+      && !outfit.pyjama && !(outfit.kimono && this.wardrobe.kimonoSkirt));
     this.setPartVisible('shoes', outfit.shoes && !legs && !outfit.casino);
     if (this.wardrobe.sleeves) this.wardrobe.sleeves.visible = outfit.longSleeves && dressed;
     if (this.armsMesh) this.armsMesh.visible = !((outfit.longSleeves && dressed) || outfit.kimono || outfit.pyjama || (outfit.casino && this.wardrobe.casinoSleeves));
@@ -2320,7 +2321,7 @@ export class Player {
   }
 
   onLand(impact) {
-    if (impact > 15) {
+    if (impact > 15 && !this.outfit?.kimono) {
       this.play('landRoll', 0.08, false);
       this.landTimer = 1.15;
     } else if (impact > 5) {
@@ -2877,11 +2878,13 @@ export class Player {
 
   // Sample the underside of each foot at rest, including the heel, toe and
   // both edges. During a stride any one of them can be the first to land.
-  groundBareFeet(floorY) {
-    const legs = this.wardrobe?.pyjamaLegs;
-    if (!legs) return;
-    if (!this.soleContacts) {
-      const pos = legs.geometry.attributes.position;
+  groundFeet(floorY, mesh) {
+    if (!mesh) return;
+    this.soleContacts ??= new WeakMap();
+    this.solePoint ??= new THREE.Vector3();
+    let indices = this.soleContacts.get(mesh);
+    if (!indices) {
+      const pos = mesh.geometry.attributes.position;
       const contacts = new Set();
       for (const side of [-1, 1]) {
         for (const [tiltX, tiltZ] of [[0, 0], [-0.5, 0], [0.5, 0], [0, -1], [0, 1]]) {
@@ -2895,17 +2898,17 @@ export class Player {
           if (index >= 0) contacts.add(index);
         }
       }
-      this.soleContacts = [...contacts];
-      this.solePoint = new THREE.Vector3();
+      indices = [...contacts];
+      this.soleContacts.set(mesh, indices);
     }
     // Refresh the two animated leg chains before the renderer updates the scene.
     this.bones.ball_l.updateWorldMatrix(true, false);
     this.bones.ball_r.updateWorldMatrix(true, false);
-    legs.updateWorldMatrix(true, false);
-    legs.updateMatrixWorld(true);
+    mesh.updateWorldMatrix(true, false);
+    mesh.updateMatrixWorld(true);
     let lowest = Infinity;
-    for (const i of this.soleContacts) {
-      legs.getVertexPosition(i, this.solePoint).applyMatrix4(legs.matrixWorld);
+    for (const i of indices) {
+      mesh.getVertexPosition(i, this.solePoint).applyMatrix4(mesh.matrixWorld);
       lowest = Math.min(lowest, this.solePoint.y);
     }
     this.poseRoot.position.y += Math.max(0, floorY + 0.004 - lowest);
@@ -2949,9 +2952,12 @@ export class Player {
       this.play('fall', 0.3);   // wallrun / zip
     }
     this.mixer.update(dt);
-    if (this.outfit?.pyjama && mode === 'ground' && !posture) this.groundBareFeet(pos.y);
+    if (this.outfit?.pyjama && mode === 'ground' && !posture) {
+      this.groundFeet(pos.y, this.wardrobe.pyjamaLegs);
+    }
     if (this.outfit?.kimono && posture !== 'sit' && posture !== 'lie' && posture !== 'kneel') {
       this.dampKimonoStride();
+      if (mode === 'ground') this.groundFeet(pos.y, this.clothing.shoes.mesh);
     }
     this.setEyesClosed(posture === 'lie' || posture === 'kneel');
     this.sleepPlush.visible = posture === 'lie' && ctx.sleepPlush === true;
@@ -2961,6 +2967,9 @@ export class Player {
       this.applyLyingPose(this.sleepPlush.visible, ctx.liePose);
     } else if (posture === 'kneel') {
       this.applyKneelingPose(ctx.floorY);
+    }
+    if (this.outfit?.kimono) {
+      updateKimonoDrape(this.wardrobe.kimonoSkirt, posture, ctx.floorY, this.bones);
     }
     if (mode === 'swim') this.swimPose ??= createSwimPose(this);
     this.swimPose?.update(ctx, hsp);

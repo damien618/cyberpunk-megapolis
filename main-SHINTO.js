@@ -10,7 +10,7 @@ import { PostProcessingPipeline } from './src/rendering/PostProcessingPipeline.j
 import { calibrateScenePBR } from './src/rendering/PBRMaterialCalibrator.js';
 import { mergeStaticAssembly } from './src/batching/StaticAssemblyMerger.js';
 import { AssetManager } from './src/loaders/AssetManager.js';
-import { Player } from './player.js?v=20260911-kimono-tex';
+import { Player } from './player.js?v=20261206-kimono-drape';
 import { harmoniseHair } from './hair.js?v=8';
 import { Input } from './input.js';
 import { Controller } from './controller.js?v=7';
@@ -793,28 +793,101 @@ function drawSakuraBud(g, scale, fillBase) {
 }
 
 // Young bronze-copper leaflet emerging alongside sakura blossoms
-function drawSakuraYoungLeaf(g, scale) {
+function drawSakuraYoungLeaf(g, length, bronze) {
   g.save();
-  const lGrad = g.createLinearGradient(0, scale * 0.2, 0, -scale * 0.5);
-  lGrad.addColorStop(0, '#752216');
-  lGrad.addColorStop(0.35, '#826f34');
-  lGrad.addColorStop(1, '#617a2e');
-  g.fillStyle = lGrad;
+  const grad = g.createLinearGradient(-length * 0.25, 0, length * 0.25, 0);
+  grad.addColorStop(0, bronze ? '#7a452a' : '#556e31');
+  grad.addColorStop(0.52, bronze ? '#a97644' : '#87994e');
+  grad.addColorStop(1, bronze ? '#8a5237' : '#667b38');
+  g.fillStyle = grad;
 
+  // Prunus leaves are ovate, with a pointed end and fine forward-facing teeth.
+  const teeth = 11;
   g.beginPath();
-  g.moveTo(0, scale * 0.2);
-  g.quadraticCurveTo(-scale * 0.14, -scale * 0.15, 0, -scale * 0.5);
-  g.quadraticCurveTo(scale * 0.14, -scale * 0.15, 0, scale * 0.2);
+  g.moveTo(0, 0);
+  for (const side of [1, -1]) {
+    for (let i = 1; i < teeth * 2; i++) {
+      const t = (side > 0 ? i : teeth * 2 - i) / (teeth * 2);
+      const width = Math.sin(Math.PI * Math.pow(t, 0.8)) * length * 0.235;
+      const notch = i % 2 === 0;
+      g.lineTo(side * width * (notch ? 0.90 : 1), -length * (t + (notch ? 0 : 0.012)));
+    }
+    g.lineTo(0, side > 0 ? -length : 0);
+  }
   g.fill();
 
-  g.strokeStyle = '#8e2b18';
-  g.lineWidth = Math.max(0.7, scale * 0.022);
+  g.strokeStyle = bronze ? '#be9561' : '#a9ad62';
+  g.lineWidth = length * 0.022;
   g.beginPath();
-  g.moveTo(0, scale * 0.2);
-  g.lineTo(0, -scale * 0.45);
+  g.moveTo(0, length * 0.17);
+  g.quadraticCurveTo(-length * 0.045, -length * 0.45, 0, -length * 0.93);
+  for (let i = 1; i <= 5; i++) {
+    const t = i * 0.13;
+    const spread = Math.sin(Math.PI * t) * length * 0.17;
+    g.moveTo(-length * 0.02, -t * length);
+    g.quadraticCurveTo(-spread * 0.8, -(t + 0.055) * length, -spread, -(t + 0.14) * length);
+    g.moveTo(-length * 0.02, -t * length);
+    g.quadraticCurveTo(spread * 0.7, -(t + 0.055) * length, spread, -(t + 0.14) * length);
+  }
+  g.stroke();
+  g.restore();
+}
+
+function makeSakuraSprig(seed, tones, center) {
+  const size = 256;
+  const canvas = makeCanvas(size);
+  const g = canvas.getContext('2d');
+  const rnd = mulberry32(seed);
+  const bend = (rnd() - 0.5) * 50;
+  const twigX = t => size / 2 + bend * t * t;
+  const twigY = t => 240 - 204 * t;
+  const pickTone = () => tones[Math.floor(rnd() * tones.length)];
+  g.strokeStyle = '#795244';
+  g.lineCap = 'round';
+  g.lineWidth = 2.8;
+  g.beginPath();
+  g.moveTo(twigX(0), twigY(0));
+  g.quadraticCurveTo(twigX(0), twigY(0.5), twigX(1), twigY(1));
   g.stroke();
 
-  g.restore();
+  // Short pedicels and alternating leaves emerge from the same five nodes.
+  for (let node = 0; node < 5; node++) {
+    const t = 0.17 + node * 0.17;
+    const x = twigX(t), y = twigY(t);
+    const side = node % 2 === 0 ? 1 : -1;
+    g.save();
+    g.translate(x, y);
+    g.rotate(side * (0.85 + rnd() * 0.55));
+    drawSakuraYoungLeaf(g, 26 + rnd() * 26, rnd() < 0.42);
+    g.restore();
+
+    const count = 4 + Math.floor(rnd() * 2);
+    for (let i = 0; i < count; i++) {
+      const angle = -Math.PI * 0.95 + i / (count - 1) * Math.PI * 0.86 + (rnd() - 0.5) * 0.36;
+      const length = 20 + rnd() * 27;
+      const tipX = x + Math.cos(angle) * length * side;
+      const tipY = y + Math.sin(angle) * length;
+      g.lineWidth = 1.7;
+      g.beginPath();
+      g.moveTo(x, y);
+      g.quadraticCurveTo(tipX, y - 2, tipX, tipY);
+      g.stroke();
+
+      const scale = 12 + rnd() * 11;
+      const tone = pickTone();
+      const edge = pickTone();
+      const pose = rnd();
+      g.save();
+      g.translate(tipX, tipY);
+      g.rotate((rnd() - 0.5) * 1.9);
+      if (pose < 0.14) drawSakuraBud(g, scale, tone);
+      else if (pose < 0.45) drawSakuraSideBlossom(g, scale, tone, edge);
+      else drawSakuraBlossom(g, scale, tone, edge, center);
+      g.restore();
+    }
+  }
+
+  return canvasTexture(canvas);
 }
 
 // Bamboo Blade: graceful arching lanceolate leaf with sunlit highlight and midrib
@@ -854,7 +927,6 @@ function drawBambooBlade(g, scale, fill, vein) {
 
 function drawLeafKind(g, kind, scale, fill, vein, fillEdge) {
   if (kind === 'pine') drawPineTuft(g, scale, fill, vein);
-  else if (kind === 'sakura' || kind === 'sakuraWhite') drawSakuraBlossom(g, scale, fill, fillEdge || fill, vein);
   else if (kind === 'bamboo') drawBambooBlade(g, scale, fill, vein);
   else drawMapleLeaf(g, scale, fill, vein, fillEdge);
 }
@@ -871,11 +943,10 @@ function makeFoliageClump(kind, tones, vein, {
   const rnd = mulberry32(seed);
   g.clearRect(0, 0, size, size);
   const cx = size / 2, cy = spray ? size * 0.22 : size / 2;
-  const isBlossom = kind === 'sakura' || kind === 'sakuraWhite';
 
   // 1. Organic branching woody twig structure
-  const twigCount = spray ? 6 : isBlossom ? 4 : 8;
-  g.strokeStyle = isBlossom ? '#824754' : '#3d2b1b';
+  const twigCount = spray ? 6 : 8;
+  g.strokeStyle = '#3d2b1b';
   g.lineCap = 'round';
   g.lineJoin = 'round';
   for (let t = 0; t < twigCount; t++) {
@@ -883,8 +954,8 @@ function makeFoliageClump(kind, tones, vein, {
     const twigLen = size * (spray ? (0.28 + rnd() * 0.15) : (0.22 + rnd() * 0.16));
     const tx = cx + Math.cos(baseAng) * twigLen;
     const ty = cy + Math.sin(baseAng) * twigLen;
-    g.lineWidth = Math.max(1.4, size * (isBlossom ? 0.0045 : 0.007));
-    g.globalAlpha = isBlossom ? 0.58 : 0.85;
+    g.lineWidth = Math.max(1.4, size * 0.007);
+    g.globalAlpha = 0.85;
     g.beginPath();
     g.moveTo(cx, cy);
     const midX = cx + Math.cos(baseAng + (rnd() - 0.5) * 0.3) * twigLen * 0.55;
@@ -906,7 +977,7 @@ function makeFoliageClump(kind, tones, vein, {
 
   // 2. Understorey deep core layer
   if (!spray) {
-    const shade = kind === 'pine' ? '#081708' : kind === 'maple' ? '#3d0c06' : '#941c42';
+    const shade = kind === 'pine' ? '#081708' : '#3d0c06';
     // Real self-shadowing already darkens the core; baking in more on top
     // turned the crown into a dusty mauve.
     const backTones = tones.map(t => mixHex(t, shade, 0.4));
@@ -941,22 +1012,7 @@ function makeFoliageClump(kind, tones, vein, {
     g.rotate(rot);
     g.globalAlpha = 0.95;
 
-    if (kind === 'sakura' || kind === 'sakuraWhite') {
-      const r = rnd();
-      const col = tones[(rnd() * tones.length) | 0];
-      const colEdge = tones[(rnd() * tones.length) | 0];
-      if (r < 0.65) {
-        drawSakuraBlossom(g, sc, col, colEdge, vein);
-      } else if (r < 0.82) {
-        drawSakuraSideBlossom(g, sc * 1.05, col, colEdge);
-      } else if (r < 0.92) {
-        drawSakuraBud(g, sc * 0.85, col);
-      } else {
-        drawSakuraYoungLeaf(g, sc * 0.95);
-      }
-    } else {
-      drawLeafKind(g, kind, sc, tones[(rnd() * tones.length) | 0], vein, tones[(rnd() * tones.length) | 0]);
-    }
+    drawLeafKind(g, kind, sc, tones[(rnd() * tones.length) | 0], vein, tones[(rnd() * tones.length) | 0]);
     g.restore();
   }
 
@@ -975,22 +1031,7 @@ function makeFoliageClump(kind, tones, vein, {
     g.rotate(rot);
     g.globalAlpha = 1.0;
 
-    if (kind === 'sakura' || kind === 'sakuraWhite') {
-      const r = rnd();
-      const col = tones[(rnd() * tones.length) | 0];
-      const colEdge = tones[(rnd() * tones.length) | 0];
-      if (r < 0.55) {
-        drawSakuraBlossom(g, sc, col, colEdge, vein);
-      } else if (r < 0.75) {
-        drawSakuraSideBlossom(g, sc, col, colEdge);
-      } else if (r < 0.88) {
-        drawSakuraBud(g, sc * 0.85, col);
-      } else {
-        drawSakuraPetal(g, sc * 0.75, sc * 0.45, col, colEdge);
-      }
-    } else {
-      drawLeafKind(g, kind, sc, tones[(rnd() * tones.length) | 0], vein, tones[(rnd() * tones.length) | 0]);
-    }
+    drawLeafKind(g, kind, sc, tones[(rnd() * tones.length) | 0], vein, tones[(rnd() * tones.length) | 0]);
     g.restore();
   }
 
@@ -1013,13 +1054,13 @@ function foliageSheets(n, kind, tones, vein, opts = {}) {
   });
 }
 
-function foliageMats(texes, { alphaTest = 0.22, roughness = 0.64, normalScale = 1.15 } = {}) {
+function foliageMats(texes, { alphaTest = 0.22, roughness = 0.64, normalScale = 1.15, alphaToCoverage = true } = {}) {
   return texes.map(entry => {
     const map = entry.map || entry;
     const normalMap = entry.normalMap || null;
     const mat = new THREE.MeshStandardMaterial({
       color: 0xffffff, roughness, metalness: 0.02,
-      map, alphaTest, alphaToCoverage: true,
+      map, alphaTest, alphaToCoverage,
       side: THREE.DoubleSide,
     });
     if (normalMap) {
@@ -1028,6 +1069,17 @@ function foliageMats(texes, { alphaTest = 0.22, roughness = 0.64, normalScale = 
     }
     return mat;
   });
+}
+
+function sakuraMaterials(maps) {
+  const materials = foliageMats(maps, { alphaTest: 0.39, roughness: 0.9, alphaToCoverage: false });
+  for (const mat of materials) {
+    // A little transmitted light keeps the flowers readable under the crown.
+    mat.emissiveMap = mat.map;
+    mat.emissive.setHex(0xffffff);
+    mat.emissiveIntensity = 0.2;
+  }
+  return materials;
 }
 
 // Washi: long paper fibres caught in the pulp, plus a faint cloudiness.
@@ -1914,14 +1966,10 @@ function makeCelestialVaultCanvas({ size = 512, seed = 97 } = {}) {
 const pineLeafTs = foliageSheets(2, 'pine',
   ['#1b3819', '#244820', '#2d5828', '#1a3318', '#3d6c34'], '#0f200e',
   { size: 256, count: 30, seed: 5, scaleMin: 0.085, scaleMax: 0.14 });
-// Density lives in the sheets, not in more cards: at two dozen blossoms a sheet
-// the crowns let the sky through every sprig and read as a sparse speckle.
-const sakuraLeafTs = foliageSheets(3, 'sakura',
-  ['#f178a2', '#ef8fb1', '#f5a6bf', '#e96998', '#f8bbcd'], '#c83f70',
-  { size: 256, count: 40, seed: 13, scaleMin: 0.062, scaleMax: 0.105 });
-const sakuraWhiteLeafTs = foliageSheets(3, 'sakuraWhite',
-  ['#f9e9ef', '#fff4f6', '#eedbe4', '#f7e3ea', '#fff8f8'], '#cf829e',
-  { size: 256, count: 40, seed: 17, scaleMin: 0.062, scaleMax: 0.105 });
+const sakuraSprigMaps = [13, 114, 215].map(seed =>
+  makeSakuraSprig(seed, ['#de91a6', '#e7a5b7', '#f0b5c2', '#f5c5ce', '#f4d0d7'], '#b25569'));
+const sakuraWhiteSprigMaps = [17, 118, 219].map(seed =>
+  makeSakuraSprig(seed, ['#eedde0', '#f5e8e8', '#f7ebec', '#f6efeb', '#faefef'], '#c98192'));
 const momijiLeafTs = foliageSheets(3, 'maple',
   ['#c92a2a', '#e03131', '#e8590c', '#f76707', '#a61e1e', '#d9480f'], '#491212',
   { size: 256, count: 34, seed: 29, scaleMin: 0.07, scaleMax: 0.12 });
@@ -2105,8 +2153,8 @@ const M = {
   waterLanternWood: new THREE.MeshStandardMaterial({
     color: 0x4a2e1e, roughness: 0.8, metalness: 0.05,
   }),
-  sakuraBlossom: foliageMats(sakuraLeafTs, { alphaTest: 0.24, roughness: 0.8, normalScale: 0.72 }),
-  sakuraBlossomWhite: foliageMats(sakuraWhiteLeafTs, { alphaTest: 0.24, roughness: 0.8, normalScale: 0.72 }),
+  sakuraBlossom: sakuraMaterials(sakuraSprigMaps),
+  sakuraBlossomWhite: sakuraMaterials(sakuraWhiteSprigMaps),
   pineFoliage: foliageMats(pineLeafTs, { alphaTest: 0.28, roughness: 0.88, normalScale: 0.8 }),
   momijiRed: foliageMats(momijiLeafTs, { alphaTest: 0.25, roughness: 0.82, normalScale: 0.78 }),
   bambooGreen: new THREE.MeshStandardMaterial({
@@ -2539,13 +2587,14 @@ function flushFoliageCards() {
   }
   const m = new THREE.Matrix4(), q = new THREE.Quaternion();
   const e = new THREE.Euler(), s = new THREE.Vector3(), p = new THREE.Vector3();
+  const meshes = [];
   for (const [mat, items] of byMat) {
     const im = new THREE.InstancedMesh(G.card, mat, items.length);
     for (let i = 0; i < items.length; i++) {
       const it = items[i];
       p.set(it.x, it.y, it.z);
-      e.set(it.rx || 0, it.ry || 0, it.rz || 0, 'YXZ');
-      q.setFromEuler(e);
+      if (it.orientation) q.copy(it.orientation);
+      else q.setFromEuler(e.set(it.rx || 0, it.ry || 0, it.rz || 0, 'YXZ'));
       s.set(it.sx, it.sy, 1);
       m.compose(p, q, s);
       im.setMatrixAt(i, m);
@@ -2555,7 +2604,18 @@ function flushFoliageCards() {
     im.frustumCulled = false;
     im.instanceMatrix.needsUpdate = true;
     scenery.add(im);
+    meshes.push(im);
   }
+
+  // GTAO's normal pass replaces every material, losing the alpha cutout and
+  // stamping the whole rectangle into the occlusion buffer. Its visibility
+  // cache restores these meshes after the normal pass.
+  const ao = postProcessing.gtaoPass;
+  const overrideVisibility = ao.overrideVisibility.bind(ao);
+  ao.overrideVisibility = () => {
+    overrideVisibility();
+    for (const mesh of meshes) mesh.visible = false;
+  };
 }
 
 function seedAt(x, z, k = 0) {
@@ -2626,44 +2686,120 @@ function treeRootFlairs(mat, x, y, z, S, count = 5) {
 // ---------------------------------------------------------------------------
 // 1. Grand Torii Gate (大鳥居)
 // ---------------------------------------------------------------------------
-function buildTorii(x, y, z, scale = 1, ry = 0) {
-  const S = scale;
-  const H = 8.5 * S;
-  const W = 9.0 * S;
-  const colR = 0.42 * S;
-  const halfW = W / 2;
+function makeToriiBeam(halfSpan, height, depth, rake, rise) {
+  const shape = new THREE.Shape();
+  const segments = 36;
+  for (const edge of [-1, 1]) {
+    for (let i = 0; i <= segments; i++) {
+      const t = edge * (1 - 2 * i / segments);
+      const x = t * (halfSpan + edge * rake / 2);
+      const y = rise(x) + edge * height / 2;
+      if (edge === -1 && i === 0) shape.moveTo(x, y);
+      else shape.lineTo(x, y);
+    }
+  }
+  shape.closePath();
+  const bevel = Math.min(0.042, height * 0.24);
+  const beam = new THREE.ExtrudeGeometry(shape, {
+    depth: depth - 2 * bevel,
+    bevelThickness: bevel, bevelSize: bevel, bevelSegments: 2,
+  });
+  return beam.translate(0, 0, -depth / 2 + bevel);
+}
 
-  // Base stone plinths (Kamebara)
-  cylinder(M.stoneLantern, x - halfW * 0.72, y + 0.35 * S, z, colR * 1.6, 0.7 * S, ry, 0, 0, true);
-  cylinder(M.stoneLantern, x + halfW * 0.72, y + 0.35 * S, z, colR * 1.6, 0.7 * S, ry, 0, 0, true);
+function makeToriiPlaque() {
+  const canvas = makeCanvas(256);
+  canvas.height = 384;
+  const g = canvas.getContext('2d');
+  const lacquer = g.createLinearGradient(0, 0, 256, 384);
+  lacquer.addColorStop(0, '#30231a');
+  lacquer.addColorStop(1, '#161719');
+  g.fillStyle = lacquer;
+  g.fillRect(0, 0, 256, 384);
+  for (const [inset, stroke, weight] of [[11, '#b88a43', 10], [29, '#785733', 2]]) {
+    g.strokeStyle = stroke;
+    g.lineWidth = weight;
+    g.strokeRect(inset, inset, 256 - inset * 2, 384 - inset * 2);
+  }
+  g.font = 'bold 120px "Hiragino Mincho ProN", "Yu Mincho", "Noto Serif CJK JP", serif';
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.fillStyle = '#dbb66a';
+  g.fillText('神', 128, 113);
+  g.fillText('社', 128, 270);
+  return new THREE.MeshStandardMaterial({ map: canvasTexture(canvas), roughness: 0.74 });
+}
 
-  // Black copper base cuffs (Nemaki)
-  cylinder(M.toriiBlack, x - halfW * 0.72, y + 0.85 * S, z, colR * 1.15, 0.4 * S, ry, 0, 0, true);
-  cylinder(M.toriiBlack, x + halfW * 0.72, y + 0.85 * S, z, colR * 1.15, 0.4 * S, ry, 0, 0, true);
+function buildTorii(x, y, z, scale = 1, yaw = 0) {
+  const cos = Math.cos(yaw), sin = Math.sin(yaw);
+  const point = (u, v, d = 0) => [
+    x + scale * (u * cos + d * sin), y + scale * v, z + scale * (d * cos - u * sin),
+  ];
+  const put = (geo, mat, u, v, d, width, height, depth, tilt = 0, prop = false) =>
+    emit(geo, mat, ...point(u, v, d), width * scale, height * scale, depth * scale, 0, yaw, tilt, prop);
 
-  // Main vertical pillars (Hashira)
-  cylinder(M.toriiRed, x - halfW * 0.72, y + H * 0.5, z, colR, H, ry, 0, -0.02, true);
-  cylinder(M.toriiRed, x + halfW * 0.72, y + H * 0.5, z, colR, H, ry, 0, 0.02, true);
+  const plinth = new THREE.LatheGeometry([
+    [0, 0], [0.59, 0], [0.67, 0.07], [0.67, 0.31], [0.63, 0.42],
+    [0.56, 0.54], [0.48, 0.61], [0, 0.61],
+  ].map(([r, h]) => new THREE.Vector2(r, h)), 32);
+  const postFoot = 3.24;
+  const postHead = 2.79;
+  const postBottom = 0.55;
+  const postTop = 8.31;
+  const postHeight = postTop - postBottom;
+  const postInset = postFoot - postHead;
+  const tieY = 6.29;
 
-  // Tie-beam (Nuki) passing through
-  box(M.toriiRed, x, y + H * 0.74, z, W * 1.12, 0.38 * S, 0.44 * S, ry, 0, 0, true);
-  // Wedges on Nuki ends (Kusabi)
-  box(M.toriiBlack, x - halfW * 0.72 - 0.28 * S, y + H * 0.74, z, 0.08 * S, 0.52 * S, 0.48 * S, ry, 0, 0, true);
-  box(M.toriiBlack, x + halfW * 0.72 + 0.28 * S, y + H * 0.74, z, 0.08 * S, 0.52 * S, 0.48 * S, ry, 0, 0, true);
+  for (const side of [-1, 1]) {
+    const tilt = side * Math.atan2(postInset, postHeight);
+    const postAt = v => side * (postFoot - postInset * (v - postBottom) / postHeight);
+    put(plinth, M.stoneLantern, side * postFoot, 0, 0, 1, 1, 1, 0, true);
+    put(G.cyl, M.toriiBlack, postAt(0.82), 0.82, 0, 1.01, 0.52, 1.01, tilt, true);
+    for (const v of [0.64, 1.04]) {
+      put(G.cyl, M.toriiBlack, postAt(v), v, 0, 1.045, 0.078, 1.045, tilt);
+    }
 
-  // Sub-lintel (Shimaki)
-  box(M.toriiRed, x, y + H * 0.94, z, W * 1.18, 0.36 * S, 0.62 * S, ry, 0, 0, true);
+    // Hashira lean inward and taper where they meet the upper lintels.
+    const center = (postBottom + postTop) / 2;
+    put(G.taperCyl, M.toriiRed, postAt(center), center, 0,
+      0.94, Math.hypot(postHeight, postInset), 0.94, tilt, true);
 
-  // Curved upper lintel (Kasagi) with upturned ends
-  box(M.toriiRed, x, y + H * 1.01, z, W * 1.28, 0.42 * S, 0.72 * S, ry, 0, 0, true);
-  // Kasagi black top cover & gold tips
-  box(M.toriiBlack, x, y + H * 1.05, z, W * 1.30, 0.12 * S, 0.76 * S, ry, 0, 0, true);
-  box(M.goldGiboshi, x - (W * 1.30) / 2 + 0.15 * S, y + H * 1.05, z, 0.32 * S, 0.16 * S, 0.78 * S, ry, 0, 0, true);
-  box(M.goldGiboshi, x + (W * 1.30) / 2 - 0.15 * S, y + H * 1.05, z, 0.32 * S, 0.16 * S, 0.78 * S, ry, 0, 0, true);
+    // Fitted wedges on either side of the through-tenon.
+    for (const offset of [-0.39, 0.39]) {
+      put(G.box, M.templeWoodLight, postAt(tieY) + offset, tieY + 0.24, 0,
+        0.24, 0.12, 0.39, Math.sign(offset) * 0.11);
+    }
+  }
 
-  // Central vertical plaque tablet (Gakuzuka)
-  box(M.toriiBlack, x, y + H * 0.84, z, 0.9 * S, 1.2 * S, 0.14 * S, ry, 0, 0, true);
-  box(M.goldGiboshi, x, y + H * 0.84, z + 0.08 * S, 0.7 * S, 0.95 * S, 0.02 * S, ry, 0, 0, true);
+  const roofHalfSpan = 5.82;
+  const rise = u => {
+    const t = u / roofHalfSpan;
+    return 0.57 * (0.25 * t ** 2 + 0.75 * t ** 4);
+  };
+  const beam = (mat, v, span, height, depth, rake, curve) => {
+    put(makeToriiBeam(span, height, depth, rake, curve), mat, 0, v, 0, 1, 1, 1);
+  };
+
+  beam(M.toriiRed, tieY, 4.91, 0.40, 0.55, 0.08, () => 0); // Nuki
+  beam(M.toriiRed, 8.24, 5.45, 0.47, 0.84, 0.26, rise); // Shimaki
+  beam(M.toriiRed, 8.67, 5.70, 0.42, 1.04, 0.30, rise); // Kasagi
+  const capY = 8.91;
+  const capHeight = 0.16;
+  beam(M.toriiBlack, capY, roofHalfSpan, capHeight, 1.15, 0.20, rise);
+
+  // The plaque faces arrivals and departures. A red strut ties the two
+  // beams together behind it, so it reads as part of the assembly.
+  put(G.box, M.toriiRed, 0, 7.30, 0, 0.43, 1.72, 0.50);
+  put(G.box, M.templeWoodLight, 0, 7.31, 0, 0.94, 1.35, 0.60);
+  const plaque = makeToriiPlaque();
+  const plaqueFace = new THREE.PlaneGeometry(1, 1);
+  for (const side of [-1, 1]) {
+    emit(plaqueFace, plaque, ...point(0, 7.31, side * 0.335), 0.87 * scale, 1.28 * scale, 1,
+      0, yaw + (side < 0 ? Math.PI : 0));
+  }
+
+  const perchU = -2.45;
+  return point(perchU, capY + capHeight / 2 + 0.038 + rise(perchU));
 }
 
 // ---------------------------------------------------------------------------
@@ -2781,14 +2917,10 @@ const BRIDGE_Z = 32;
 const BRIDGE_SPAN = 16;
 const BRIDGE_W = 3.8;
 const BRIDGE_ARCH_H = 2.4;
-const BRIDGE_Z0 = BRIDGE_Z - BRIDGE_SPAN / 2;
-const BRIDGE_Z1 = BRIDGE_Z + BRIDGE_SPAN / 2;
-const DECK_PLANK_H = 0.18;
-const DECK_HALF = DECK_PLANK_H / 2;
-// Sit the timber a finger above the pier pavers — same Y as the stone made the
-// deck flicker (z-fight) where the planks still overlap the landing.
-const DECK_LIFT = 0.06;
-const DECK_TOP = BRIDGE_Y + DECK_HALF;
+const BRIDGE_DECK_THICKNESS = 0.18;
+const BRIDGE_RAIL_WIDTH = 0.20;
+const BRIDGE_RAIL_X = BRIDGE_W / 2 - 0.13;
+const DECK_TOP = BRIDGE_Y + 0.09;
 
 const LANDING_W = 5.6;
 const LANDING_D = 2.7;
@@ -2807,45 +2939,19 @@ const NORTH_STEP1_Z = 46.74;
 const NORTH_STEP0_Z = 47.42;
 const SANDO_NORTH_Z0 = NORTH_STEP0_Z + STEP_D / 2;
 
-// Timber walkable span: pier face → pier face (flat slabs + arched planks).
-const PIER_SOUTH_FACE = SOUTH_LAND_Z + LANDING_D / 2;
-const PIER_NORTH_FACE = NORTH_LAND_Z - LANDING_D / 2;
-const BRIDGE_PLANK_N = 28;
-const SOUTH_WOOD_Z0 = PIER_SOUTH_FACE;
-const NORTH_WOOD_Z1 = PIER_NORTH_FACE;
+// The continuous timber span meets the two stone piers at their exact edges.
+const SOUTH_WOOD_Z0 = SOUTH_LAND_Z + LANDING_D / 2;
+const NORTH_WOOD_Z1 = NORTH_LAND_Z - LANDING_D / 2;
 
-// Cosine drum: flat derivative at the arch ends, so the timber approaches meet it.
-function crossingDeckY(z) {
-  if (z < BRIDGE_Z0 || z > BRIDGE_Z1) return BRIDGE_Y;
-  const t = ((z - BRIDGE_Z0) / BRIDGE_SPAN - 0.5) * 2;
-  return BRIDGE_Y + BRIDGE_ARCH_H * 0.5 * (1 + Math.cos(Math.PI * t));
-}
-function crossingPitch(z) {
-  if (z <= BRIDGE_Z0 || z >= BRIDGE_Z1) return 0;
-  const t = ((z - BRIDGE_Z0) / BRIDGE_SPAN - 0.5) * 2;
-  const dydz = -(BRIDGE_ARCH_H * Math.PI / BRIDGE_SPAN) * Math.sin(Math.PI * t);
-  return Math.atan(dydz);
-}
 function crossingTop(z) {
-  return crossingDeckY(z) + DECK_HALF + DECK_LIFT;
+  // Flat tangent at both ends of the arch, including the timber approaches.
+  const t = THREE.MathUtils.clamp((z - BRIDGE_Z) * 2 / BRIDGE_SPAN, -1, 1);
+  return DECK_TOP + BRIDGE_ARCH_H * 0.5 * (1 + Math.cos(Math.PI * t));
 }
 
 // ---------------------------------------------------------------------------
 // 4. Arched Red Wooden Bridge (Taiko-bashi 太鼓橋)
 // ---------------------------------------------------------------------------
-function bridgeRails(x, py, pz, width, plankD, pitch, withGiboshi) {
-  const leftX = x - width / 2 + 0.12;
-  const rightX = x + width / 2 - 0.12;
-  box(M.bridgeRed, leftX, py + 0.5, pz, 0.12, 0.85, 0.12, 0, pitch, 0, true);
-  box(M.bridgeRed, rightX, py + 0.5, pz, 0.12, 0.85, 0.12, 0, pitch, 0, true);
-  box(M.bridgeRed, leftX, py + 0.95, pz, 0.16, 0.12, plankD, 0, pitch, 0, true);
-  box(M.bridgeRed, rightX, py + 0.95, pz, 0.16, 0.12, plankD, 0, pitch, 0, true);
-  if (withGiboshi) {
-    cylinder(M.goldGiboshi, leftX, py + 1.12, pz, 0.14, 0.22, 0, 0, 0, true);
-    cylinder(M.goldGiboshi, rightX, py + 1.12, pz, 0.14, 0.22, 0, 0, 0, true);
-  }
-}
-
 function buildStonePier(x, landZ, waterDir) {
   box(M.stoneLantern, x, 0.14, landZ, LANDING_W + 0.55, 0.62, LANDING_D + 0.28, 0, 0, 0, false);
   box(M.stonePaver, x, BRIDGE_Y, landZ, LANDING_W, 0.18, LANDING_D, 0, 0, 0, false);
@@ -2871,46 +2977,135 @@ function buildApproachSteps(x, step0Z, step1Z) {
   box(M.stonePaver, x, STEP1_TOP - 0.08, step1Z, SANDO_W + 0.14, 0.16, STEP_D, 0, 0, 0, false);
 }
 
-function buildTaikoBashi(x, y, z, span = 14, width = 3.6) {
-  // Flat approaches are one continuous slab each. Segmenting them into
-  // coplanar planks made the deck flicker (self-shadow / depth fight) at the
-  // exits onto the stone piers — exactly where you leave the bridge.
-  const deckY = BRIDGE_Y + DECK_LIFT;
-  const southFlatZ1 = Math.min(BRIDGE_Z0, PIER_NORTH_FACE);
-  if (southFlatZ1 > PIER_SOUTH_FACE) {
-    const d = southFlatZ1 - PIER_SOUTH_FACE;
-    box(M.bridgeRed, x, deckY, PIER_SOUTH_FACE + d / 2, width, DECK_PLANK_H, d, 0, 0, 0, false);
-  }
-  const northFlatZ0 = Math.max(BRIDGE_Z1, PIER_SOUTH_FACE);
-  if (PIER_NORTH_FACE > northFlatZ0) {
-    const d = PIER_NORTH_FACE - northFlatZ0;
-    box(M.bridgeRed, x, deckY, northFlatZ0 + d / 2, width, DECK_PLANK_H, d, 0, 0, 0, false);
+function makeBridgeDeck() {
+  const count = 74;
+  const length = (NORTH_WOOD_Z1 - SOUTH_WOOD_Z0) / count;
+  const half = BRIDGE_W / 2;
+  const positions = [], uvs = [], colors = [], indices = [];
+  const random = mulberry32(3217);
+  const corners = [
+    [-half, 0], [half, 0], [half, -BRIDGE_DECK_THICKNESS], [-half, -BRIDGE_DECK_THICKNESS],
+  ];
+  const rows = [0, 0.035, 0.5, 0.965, 1];
+
+  for (let plank = 0; plank < count; plank++) {
+    const grainX = random(), grainZ = random();
+    const tone = 0.72 + random() * 0.27;
+    for (let face = 0; face < corners.length; face++) {
+      const first = positions.length / 3;
+      const a = corners[face], b = corners[(face + 1) % corners.length];
+      for (let row = 0; row < rows.length; row++) {
+        const t = rows[row];
+        const z = SOUTH_WOOD_Z0 + (plank + t) * length;
+        // A shallow closed joint lets the boards read without creating holes
+        // or steps above the analytic walking surface.
+        const groove = (row === 0 && plank > 0) || (row === rows.length - 1 && plank < count - 1);
+        const y = crossingTop(z) - (groove ? 0.004 : 0);
+        const shade = tone * (groove ? 0.76 : 1);
+        for (const [px, py] of [a, b]) {
+          positions.push(BRIDGE_X + px, y + py, z);
+          uvs.push(grainX + (px + half + py) * 0.42, grainZ + t * length * 0.42);
+          colors.push(shade, shade * 0.91, shade * 0.76);
+        }
+        if (row === 0) continue;
+        const i = first + (row - 1) * 2;
+        indices.push(i, i + 2, i + 1, i + 1, i + 2, i + 3);
+      }
+    }
   }
 
-  // Cosine drum — pitched planks only where the surface actually curves.
-  const archLen = BRIDGE_Z1 - BRIDGE_Z0;
-  const n = BRIDGE_PLANK_N;
-  const plankD = archLen / n;
-  const railZ0 = PIER_SOUTH_FACE + 0.25;
-  const railZ1 = PIER_NORTH_FACE - 0.25;
-  for (let i = 0; i < n; i++) {
-    const pz = BRIDGE_Z0 + (i + 0.5) * plankD;
-    const py = crossingDeckY(pz) + DECK_LIFT;
-    const pitch = crossingPitch(pz);
-    box(M.bridgeRed, x, py, pz, width, DECK_PLANK_H, plankD, 0, pitch, 0, false);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function makeBridgeBeam(z0, z1, width, height, offset, bevel) {
+  const profile = new THREE.Shape();
+  const segments = 64;
+  for (const edge of [-1, 1]) {
+    for (let i = 0; i <= segments; i++) {
+      const t = i / segments;
+      const z = edge < 0 ? THREE.MathUtils.lerp(z0, z1, t) : THREE.MathUtils.lerp(z1, z0, t);
+      const y = crossingTop(z) + offset + edge * (height / 2 - bevel);
+      if (edge < 0 && i === 0) profile.moveTo(z - BRIDGE_Z, y);
+      else profile.lineTo(z - BRIDGE_Z, y);
+    }
   }
-  // Rails follow the full walkable timber, including the flat approaches.
-  const railN = Math.round((PIER_NORTH_FACE - PIER_SOUTH_FACE) / plankD);
-  const railD = (PIER_NORTH_FACE - PIER_SOUTH_FACE) / railN;
-  for (let i = 0; i < railN; i++) {
-    const pz = PIER_SOUTH_FACE + (i + 0.5) * railD;
-    if (pz <= railZ0 || pz >= railZ1) continue;
-    const py = crossingDeckY(pz) + DECK_LIFT;
-    const pitch = crossingPitch(pz);
-    bridgeRails(x, py, pz, width, railD, pitch, i % 4 === 0);
+  profile.closePath();
+  const beam = new THREE.ExtrudeGeometry(profile, {
+    depth: width - 2 * bevel, bevelThickness: bevel, bevelSize: bevel, bevelSegments: 2,
+  });
+  const uv = beam.attributes.uv;
+  for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 0.42, uv.getY(i) * 0.42);
+  beam.translate(0, 0, -width / 2 + bevel);
+  return beam.rotateY(-Math.PI / 2);
+}
+
+function buildTaikoBashi() {
+  const x = BRIDGE_X;
+  const deckWood = new THREE.MeshStandardMaterial({
+    name: 'Taiko-bashi · worn timber',
+    map: woodDiff, normalMap: woodN, roughnessMap: woodR,
+    roughness: 0.95, vertexColors: true,
+  });
+  const lacquer = M.bridgeRed.clone();
+  lacquer.color.set(0xba4736);
+  lacquer.roughness = 0.69;
+  lacquer.roughnessMap = woodR;
+  lacquer.clearcoat = 0.32;
+  lacquer.clearcoatRoughness = 0.52;
+  const structure = M.templeWoodLight.clone();
+  structure.color.set(0x9e6750);
+
+  const addTimber = (geometry, material, name, px = 0, pz = 0) => {
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.name = name;
+    mesh.position.set(px, 0, pz);
+    mesh.castShadow = mesh.receiveShadow = true;
+    scenery.add(mesh);
+  };
+
+  addTimber(makeBridgeDeck(), deckWood, 'Taiko-bashi deck');
+  const topRail = makeBridgeBeam(SOUTH_WOOD_Z0, NORTH_WOOD_Z1, BRIDGE_RAIL_WIDTH, 0.15, 0.94, 0.038);
+  const lowRail = makeBridgeBeam(SOUTH_WOOD_Z0, NORTH_WOOD_Z1, 0.12, 0.10, 0.32, 0.022);
+  const stringer = makeBridgeBeam(SOUTH_WOOD_Z0 - 0.15, NORTH_WOOD_Z1 + 0.15, 0.32, 0.54, -0.41, 0.032);
+  const giboshi = new THREE.LatheGeometry([
+    [0, 0], [0.105, 0], [0.105, 0.046], [0.073, 0.062], [0.11, 0.10],
+    [0.096, 0.16], [0.043, 0.205], [0, 0.25],
+  ].map(([radius, y]) => new THREE.Vector2(radius, y)), 20);
+
+  const postGaps = 36;
+  for (const side of [-1, 1]) {
+    const railX = x + side * BRIDGE_RAIL_X;
+    addTimber(topRail, lacquer, 'Taiko-bashi handrail', railX, BRIDGE_Z);
+    addTimber(lowRail, lacquer, 'Taiko-bashi lower rail', railX, BRIDGE_Z);
+    addTimber(stringer, structure, 'Taiko-bashi arch beam', x + side * 1.53, BRIDGE_Z);
+
+    for (let i = 0; i <= postGaps; i++) {
+      const z = THREE.MathUtils.lerp(SOUTH_WOOD_Z0, NORTH_WOOD_Z1, i / postGaps);
+      const y = crossingTop(z);
+      const mainPost = i % 6 === 0;
+      const width = mainPost ? 0.22 : 0.105;
+      const height = mainPost ? 1.095 : 0.93;
+      box(lacquer, railX, y + height / 2 - 0.025, z, width, height, width);
+      if (mainPost) {
+        box(M.templeWoodLight, railX, y + 0.05, z, 0.25, 0.15, 0.25);
+        emit(giboshi, M.brassBell, railX, y + height - 0.025, z);
+      }
+    }
   }
 
-  // Stone piers sit in the pond banks and receive the timber deck.
+  // Joist ends project slightly below the decking and tie both arches together.
+  for (let i = 1; i < 20; i++) {
+    const z = THREE.MathUtils.lerp(SOUTH_WOOD_Z0, NORTH_WOOD_Z1, i / 20);
+    const y = crossingTop(z) - BRIDGE_DECK_THICKNESS - 0.08;
+    box(M.templeWood, x, y, z, BRIDGE_W + 0.09, 0.18, 0.22);
+  }
+
   buildStonePier(x, SOUTH_LAND_Z, +1);
   buildStonePier(x, NORTH_LAND_Z, -1);
   buildApproachSteps(x, SOUTH_STEP0_Z, SOUTH_STEP1_Z);
@@ -2920,6 +3115,198 @@ function buildTaikoBashi(x, y, z, span = 14, width = 3.6) {
 // ---------------------------------------------------------------------------
 // 5. Main Shrine Hall (Haiden / Honden 拝殿・本殿)
 // ---------------------------------------------------------------------------
+function makeShrineTileMaterial() {
+  const size = 256;
+  const makeMap = () => {
+    const canvas = makeCanvas(size);
+    const context = canvas.getContext('2d');
+    return { canvas, context, pixels: context.createImageData(size, size) };
+  };
+  const color = makeMap(), height = makeMap(), roughness = makeMap();
+  const rnd = mulberry32(84629);
+  const tileTones = Array.from({ length: 16 }, () => (rnd() - 0.5) * 25);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const col = x / 64, row = y / 64;
+      const u = col % 1, v = row % 1;
+      const tile = tileTones[Math.floor(row) * 4 + Math.floor(col)];
+      const grain = (rnd() - 0.5) * 8;
+      const patina = 5 * Math.sin(x / size * Math.PI * 4) * Math.cos(y / size * Math.PI * 6);
+      const rib = Math.sin(Math.PI * u) ** 9;
+      const overlap = Math.exp(-((v * 8) ** 2));
+      const shade = 83 + tile + grain + patina + rib * 13 - overlap * 16;
+      const depth = 102 + rib * 74 + overlap * 29 + grain * 0.4;
+      const matte = 180 + tile * 1.4 + patina * 2 - rib * 18 + overlap * 18;
+      const i = (y * size + x) * 4;
+      color.pixels.data.set([shade * 0.96, shade * 1.04, shade * 1.11, 255], i);
+      height.pixels.data.set([depth, depth, depth, 255], i);
+      roughness.pixels.data.set([matte, matte, matte, 255], i);
+    }
+  }
+  for (const map of [color, height, roughness]) map.context.putImageData(map.pixels, 0, 0);
+  return new THREE.MeshStandardMaterial({
+    name: 'Haiden · unglazed roof tile',
+    map: canvasTexture(color.canvas),
+    normalMap: canvasTexture(normalFromCanvas(height.canvas, 1.75), { srgb: false }),
+    roughnessMap: canvasTexture(roughness.canvas, { srgb: false }),
+    roughness: 1,
+  });
+}
+
+function buildMainShrineRoof(x, eaveY, z, width, depth) {
+  const eaveW = width / 2 + 2.4, eaveD = depth / 2 + 2.4;
+  const shoulderW = width * 0.365, shoulderD = depth / 3;
+  const shoulderH = 1.72, ridgeH = 3.63, thickness = 0.20;
+  const corners = [[-1, 1], [1, 1], [1, -1], [-1, -1]];
+  const tileCounts = [64, 52, 64, 52];
+  const positions = [], uvs = [], indices = [];
+  const geometry = new THREE.BufferGeometry();
+
+  const addSurface = (columns, rows, textureU, textureV, point, reverse = false, vOffset = 0) => {
+    const start = positions.length / 3;
+    for (let row = 0; row <= rows; row++) {
+      const t = row / rows;
+      for (let col = 0; col <= columns; col++) {
+        const u = col / columns;
+        positions.push(...point(u, t));
+        uvs.push(u * textureU, vOffset + t * textureV);
+      }
+    }
+    for (let row = 0; row < rows; row++) {
+      for (let col = 0; col < columns; col++) {
+        const a = start + row * (columns + 1) + col;
+        const b = a + 1, c = a + columns + 1, d = c + 1;
+        if (reverse) indices.push(a, c, b, b, c, d);
+        else indices.push(a, b, c, b, d, c);
+      }
+    }
+  };
+
+  const hipHeight = (edge, t) =>
+    shoulderH * (0.13 * t + 0.87 * t ** 1.8) + 0.67 * Math.abs(edge) ** 6 * (1 - t) ** 2;
+  const lower = (side, u, t, lift = 0) => {
+    const [ax, az] = corners[side];
+    const [bx, bz] = corners[(side + 1) % 4];
+    const halfW = THREE.MathUtils.lerp(eaveW, shoulderW, t);
+    const halfD = THREE.MathUtils.lerp(eaveD, shoulderD, t);
+    return [
+      THREE.MathUtils.lerp(ax, bx, u) * halfW,
+      hipHeight(2 * u - 1, t) + lift,
+      THREE.MathUtils.lerp(az, bz, u) * halfD,
+    ];
+  };
+
+  const upper = (face, u, t, lift = 0) => [
+    face * (2 * u - 1) * shoulderW,
+    shoulderH + (ridgeH - shoulderH) * t * (0.77 + 0.23 * t) + 0.16 * Math.abs(2 * u - 1) ** 6 * t ** 2 + lift,
+    face * shoulderD * (1 - t),
+  ];
+  // Small raised rolls give the eave a tiled silhouette. The material adds
+  // the finer relief and course overlaps between the geometric rolls.
+  const roll = (u, columns) => 0.045 * Math.sin(Math.PI * columns * u) ** 2;
+  for (let side = 0; side < 4; side++) {
+    const columns = tileCounts[side];
+    addSurface(columns * 2, 12, columns / 4, 4,
+      (u, t) => lower(side, u, t, roll(u, columns) * (1 - t)));
+  }
+  for (const face of [-1, 1]) {
+    const columns = 40;
+    addSurface(columns * 2, 10, columns / 4, 3,
+      (u, t) => upper(face, u, t, roll(u, columns) * Math.sin(Math.PI * t)), false, 4);
+  }
+  geometry.addGroup(0, indices.length, 0);
+
+  const timberStart = indices.length;
+  for (let side = 0; side < 4; side++) {
+    addSurface(32, 6, 8, 2, (u, t) => lower(side, u, t, -thickness), true);
+    addSurface(tileCounts[side] * 2, 1, 8, 0.15,
+      (u, t) => lower(side, u, 0, THREE.MathUtils.lerp(-thickness, roll(u, tileCounts[side]), t)));
+
+    // Close the band above the posts against the soffit without covering
+    // the colonnade below. The wall line can cross a hip near the corners.
+    const [ax, az] = corners[side];
+    const [bx, bz] = corners[(side + 1) % 4];
+    const frieze = (u, v) => {
+      const px = THREE.MathUtils.lerp(ax, bx, u) * width / 2;
+      const pz = THREE.MathUtils.lerp(az, bz, u) * depth / 2;
+      const tx = (eaveW - Math.abs(px)) / (eaveW - shoulderW);
+      const tz = (eaveD - Math.abs(pz)) / (eaveD - shoulderD);
+      const t = Math.min(tx, tz);
+      const edge = tx < tz
+        ? pz / THREE.MathUtils.lerp(eaveD, shoulderD, t)
+        : px / THREE.MathUtils.lerp(eaveW, shoulderW, t);
+      return [px, THREE.MathUtils.lerp(-0.15, hipHeight(edge, t) - thickness + 0.025, v), pz];
+    };
+    addSurface(24, 1, 8, 0.4, frieze);
+    addSurface(24, 1, 8, 0.4, frieze, true);
+  }
+  for (const face of [-1, 1]) {
+    addSurface(24, 6, 6, 2, (u, t) => upper(face, u, t, -thickness), true);
+    for (const end of [-1, 1]) {
+      // Close the vertical gables along the exact edge of each curved slope.
+      addSurface(10, 1, 3, 1, (u, t) => {
+        const [px, py, pz] = upper(face, end === face ? 1 : 0, u);
+        return [px, THREE.MathUtils.lerp(shoulderH - thickness, py, t), pz];
+      }, end !== face);
+    }
+  }
+
+  geometry.addGroup(timberStart, indices.length - timberStart, 1);
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+
+  const tiles = makeShrineTileMaterial();
+  const timber = M.templeWoodLight.clone();
+  timber.color.set(0xa27551);
+  const roof = new THREE.Mesh(geometry, [tiles, timber]);
+  roof.name = 'Haiden irimoya roof';
+  roof.position.set(x, eaveY, z);
+  roof.castShadow = roof.receiveShadow = true;
+  scenery.add(roof);
+
+  const ridgeMaterial = new THREE.MeshStandardMaterial({ color: 0x526170, roughness: 0.76 });
+  const addRidge = (radius, profile) => {
+    const points = Array.from({ length: 13 }, (_, i) => new THREE.Vector3(...profile(i / 12)));
+    const curve = new THREE.CatmullRomCurve3(points);
+    const mesh = new THREE.Mesh(new THREE.TubeGeometry(curve, 24, radius, 8), ridgeMaterial);
+    mesh.castShadow = mesh.receiveShadow = true;
+    roof.add(mesh);
+  };
+  addRidge(0.18, u => upper(1, u, 1, 0.085));
+  for (let side = 0; side < 4; side++) {
+    addRidge(0.10, t => lower(side, 0, t * 0.99, 0.065));
+    const rafterCount = side % 2 === 0 ? 21 : 17;
+    for (let i = 0; i < rafterCount; i++) {
+      const u = (i + 1) / (rafterCount + 1);
+      const [ax, ay, az] = lower(side, u, 0.035, -thickness - 0.075);
+      const [bx, by, bz] = lower(side, u, 0.57, -thickness - 0.04);
+      const dx = bx - ax, dy = by - ay, dz = bz - az;
+      box(M.templeWoodLight, x + (ax + bx) / 2, eaveY + (ay + by) / 2, z + (az + bz) / 2,
+        0.115, 0.18, Math.hypot(dx, dy, dz), Math.atan2(dx, dz), -Math.atan2(dy, Math.hypot(dx, dz)));
+    }
+  }
+
+  // Chigi forked finials and katsuogi logs sit on the new ridge.
+  for (const side of [-1, 1]) {
+    const u = 0.5 + side * 0.44;
+    const [px, py] = upper(1, u, 1, 0.14);
+    for (const lean of [-0.46, 0.46]) {
+      box(M.templeWoodLight, x + px, eaveY + py + 0.50, z, 0.21, 1.50, 0.28, 0, lean);
+      box(M.brassBell, x + px, eaveY + py + 1.16, z + Math.sin(lean) * 0.72,
+        0.225, 0.14, 0.29, 0, lean);
+    }
+  }
+  for (let i = -3; i <= 3; i++) {
+    const [px, py] = upper(1, 0.5 + i * 0.113, 1, 0.24);
+    cylinder(M.templeWoodLight, x + px, eaveY + py, z, 0.19, 1.65, 0, Math.PI / 2);
+    for (const side of [-1, 1]) {
+      cylinder(M.brassBell, x + px, eaveY + py, z + side * 0.83, 0.20, 0.06, 0, Math.PI / 2);
+    }
+  }
+}
+
 function buildMainShrine(x, y, z) {
   const W = 18.0, D = 14.0, H = 5.8;
 
@@ -2957,22 +3344,26 @@ function buildMainShrine(x, y, z) {
   box(M.shojiPaper, x - W / 2 + 2.8, y + 1.4 + H / 2 - 0.2, z - D / 2 + 0.2, 4.4, H - 0.8, 0.08, 0, 0, 0, true);
   box(M.shojiPaper, x + W / 2 - 2.8, y + 1.4 + H / 2 - 0.2, z - D / 2 + 0.2, 4.4, H - 0.8, 0.08, 0, 0, 0, true);
 
-  // Traditional curved Irimoya-zukuri Roof
-  const roofBaseY = y + 1.4 + H + 0.4;
-  box(M.shingleDark, x, roofBaseY, z, W + 4.8, 0.6, D + 4.8, 0, 0, 0, true);
-  box(M.shingleDark, x, roofBaseY + 0.8, z, W + 2.6, 0.8, D + 2.6, 0, 0, 0, true);
-  box(M.shingleDark, x, roofBaseY + 1.8, z, W * 0.72, 1.2, D * 0.72, 0, 0, 0, true);
-
-  // Ridge decorations: Chigi & Katsuogi
-  const ridgeY = roofBaseY + 2.6;
-  box(M.goldGiboshi, x - W * 0.32, ridgeY + 0.6, z, 0.18, 1.6, 0.18, 0, 0, 0.45, true);
-  box(M.goldGiboshi, x - W * 0.32, ridgeY + 0.6, z, 0.18, 1.6, 0.18, 0, 0, -0.45, true);
-  box(M.goldGiboshi, x + W * 0.32, ridgeY + 0.6, z, 0.18, 1.6, 0.18, 0, 0, 0.45, true);
-  box(M.goldGiboshi, x + W * 0.32, ridgeY + 0.6, z, 0.18, 1.6, 0.18, 0, 0, -0.45, true);
-
-  for (let k = -3; k <= 3; k++) {
-    cylinder(M.goldGiboshi, x + k * (W * 0.08), ridgeY + 0.15, z, 0.22, 1.8, 0, Math.PI / 2, 0, true);
+  // Give the front screens real timber frames and visible kumiko.
+  for (const center of [x - W / 2 + 2.8, x + W / 2 - 2.8]) {
+    const screenZ = z - D / 2 + 0.12;
+    for (const offset of [-2.2, -1.32, -0.44, 0.44, 1.32, 2.2]) {
+      box(M.templeWoodLight, center + offset, y + 4.10, screenZ, 0.10, 5, 0.13);
+    }
+    for (const railY of [1.71, 2.78, 4.16, 5.52, 6.52]) {
+      box(M.templeWoodLight, center, y + railY, screenZ, 4.48, 0.11, 0.13);
+    }
   }
+  for (let i = 0; i <= colsX; i++) {
+    const cx = x - W / 2 + i * W / colsX;
+    for (const side of [-1, 1]) {
+      // The shallow and deep arms carry the extended front and rear rafters.
+      box(M.templeWoodLight, cx, y + 1.4 + H - 0.27, z + side * (D / 2 + 0.17), 0.61, 0.20, 0.70);
+      box(M.templeWoodLight, cx, y + 1.4 + H - 0.08, z + side * (D / 2 + 0.29), 0.76, 0.19, 0.97);
+    }
+  }
+
+  buildMainShrineRoof(x, y + 1.4 + H + 0.06, z, W, D);
 
   // Sacred Braided Straw Rope (Shimenawa 注連縄) above portal.
   // Hung 0.8 m below the eave chōchin so the rope no longer bores through them.
@@ -3059,47 +3450,184 @@ function buildMainShrine(x, y, z) {
 // ---------------------------------------------------------------------------
 // 6. Five-Story Pagoda (五重塔 Gojū-no-tō)
 // ---------------------------------------------------------------------------
+// Four hipped slopes meet at raised corners. Sampling the same profile for
+// the tiles, soffit and fascia keeps their seams closed from every viewpoint.
+function makePagodaRoof(halfSpan, rise, scale, crown) {
+  const columns = 32;
+  const inner = crown ? 0.14 : 0.42;
+  const thickness = 0.15 * scale;
+  const positions = [], uvs = [], indices = [];
+  const geometry = new THREE.BufferGeometry();
+
+  const addSurface = (angle, rows, sample, reverse = false) => {
+    const first = positions.length / 3;
+    const cos = Math.cos(angle), sin = Math.sin(angle);
+    for (let row = 0; row <= rows; row++) {
+      for (let col = 0; col <= columns; col++) {
+        const u = col / columns * 2 - 1;
+        const t = row / rows;
+        const [px, py, pz] = sample(u, t);
+        positions.push(px * cos + pz * sin, py, pz * cos - px * sin);
+        uvs.push((u + 1) * halfSpan * 0.3, t * (halfSpan * (1 - inner) + rise * 0.35) * 0.3);
+      }
+    }
+    for (let row = 0; row < rows; row++) {
+      for (let col = 0; col < columns; col++) {
+        const a = first + row * (columns + 1) + col;
+        const b = a + 1, c = a + columns + 1, d = c + 1;
+        if (reverse) indices.push(a, c, b, b, c, d);
+        else indices.push(a, b, c, b, d, c);
+      }
+    }
+  };
+
+  const profile = (u, t, tiled) => {
+    const corner = Math.abs(u) ** 6;
+    const radius = halfSpan * (1 - t * (1 - inner)) + 0.13 * scale * corner * (1 - t);
+    const sweep = 0.49 * scale * corner * (1 - t) ** 2;
+    const slope = rise * (0.16 * t + 0.84 * t ** 1.8);
+    const tile = tiled ? 0.063 * scale * Math.sin((u + 1) * 4 * Math.PI) ** 2 : 0;
+    return [u * radius, slope + sweep + tile, radius];
+  };
+
+  // Each material's indices are contiguous, so each roof needs two draws.
+  for (let material = 0; material < 2; material++) {
+    const start = indices.length;
+    for (let side = 0; side < 4; side++) {
+      const angle = side * Math.PI / 2;
+      if (material === 0) {
+        addSurface(angle, 8, (u, t) => profile(u, t, true));
+      } else {
+        addSurface(angle, 3, (u, t) => {
+          const [px, py, pz] = profile(u, t, false);
+          return [px, py - thickness, pz];
+        }, true);
+        addSurface(angle, 1, (u, t) => {
+          const [px, py, pz] = profile(u, 0, t === 1);
+          return [px, py - thickness * (1 - t), pz];
+        });
+      }
+    }
+    geometry.addGroup(start, indices.length - start, material);
+  }
+
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
 function buildPagoda(x, y, z) {
-  const tiers = 5;
-  let curY = y;
-  let baseW = 8.5;
+  const tile = M.shingleDark.clone();
+  tile.color.set(0x697b87);
+  const soffit = M.templeWoodLight.clone();
+  soffit.color.set(0x9a664a);
 
-  // Stone base
-  box(M.stoneLantern, x, curY + 0.6, z, baseW + 1.8, 1.2, baseW + 1.8, 0, 0, 0, true);
-  curY += 1.2;
+  // The original 10.3 m plinth still defines the obstacle at ground level.
+  box(M.stoneLantern, x, y + 0.46, z, 10.3, 0.92, 10.3, 0, 0, 0, true);
+  box(M.stonePaver, x, y + 0.98, z, 9.9, 0.14, 9.9);
+  box(M.stoneLantern, x, y + 1.11, z, 9.3, 0.18, 9.3);
 
-  for (let t = 0; t < tiers; t++) {
-    const tierScale = 1.0 - t * 0.1;
-    const tw = baseW * tierScale;
-    const th = 3.6;
+  let floor = y + 1.2;
+  let summit = floor;
+  for (let tier = 0; tier < 5; tier++) {
+    const scale = 1 - tier * 0.115;
+    const crown = tier === 4;
+    const roomH = 3.64 - tier * 0.27;
+    const wall = 3.18 * scale;
+    const eave = 5.55 * scale;
+    const rise = (crown ? 2.67 : 1.84) * scale;
+    const roofY = floor + roomH;
+    const gallery = wall + 0.58 * scale;
 
-    // Wooden tier chamber & pillars
-    box(M.templeWood, x, curY + th / 2, z, tw * 0.75, th, tw * 0.75, 0, 0, 0, true);
-    // Railing
-    box(M.bridgeRed, x, curY + 0.45, z, tw * 0.95, 0.7, tw * 0.95, 0, 0, 0, true);
+    box(M.templeWood, x, floor + roomH / 2, z, wall * 2, roomH, wall * 2, 0, 0, 0, true);
+    box(M.templeWoodLight, x, floor + 0.11, z, gallery * 2, 0.22, gallery * 2);
 
-    // Flared tiled roof eaves
-    box(M.shingleDark, x, curY + th + 0.25, z, tw * 1.32, 0.45, tw * 1.32, 0, 0, 0, true);
-    box(M.shingleDark, x, curY + th + 0.6, z, tw * 1.05, 0.35, tw * 1.05, 0, 0, 0, true);
+    for (let face = 0; face < 4; face++) {
+      const yaw = face * Math.PI / 2;
+      const cos = Math.cos(yaw), sin = Math.sin(yaw);
+      const frame = (mat, u, v, depth, width, height, thickness) =>
+        box(mat, x + u * cos + depth * sin, floor + v, z + depth * cos - u * sin,
+          width, height, thickness, yaw);
 
-    // Corner wind bells (Fūtaku)
-    const corner = (tw * 1.32) / 2;
-    for (const cx of [-corner, corner]) {
-      for (const cz of [-corner, corner]) {
-        cylinder(M.brassBell, x + cx, curY + th + 0.05, z + cz, 0.08, 0.18, 0, 0, 0, false);
+      // Three recessed bays, timber lintels and latticed shutters.
+      const bay = wall * 2 / 3;
+      for (const column of [-1.5, -0.5, 0.5, 1.5]) {
+        frame(M.templeWoodLight, column * bay, roomH / 2, wall, 0.23 * scale, roomH, 0.28 * scale);
+      }
+      for (const railY of [0.29, roomH * 0.72]) {
+        frame(M.toriiRed, 0, railY, wall + 0.035, wall * 2, 0.14 * scale, 0.20 * scale);
+      }
+      for (const bayIndex of [-1, 0, 1]) {
+        const u = bayIndex * bay;
+        const isDoor = tier === 0 && bayIndex === 0;
+        frame(isDoor ? M.templeWoodLight : M.shojiPaper, u, roomH * 0.49, wall + 0.025,
+          bay * 0.73, roomH * (isDoor ? 0.56 : 0.38), 0.09 * scale);
+        for (const slat of [-0.28, -0.14, 0, 0.14, 0.28]) {
+          frame(M.templeWood, u + slat * bay, roomH * 0.49, wall + 0.09,
+            0.095 * scale, roomH * (isDoor ? 0.56 : 0.38), 0.08 * scale);
+        }
+        frame(M.templeWoodLight, u, roomH * 0.50, wall + 0.11, bay * 0.75, 0.11 * scale, 0.12 * scale);
+      }
+
+      // Stepped bracket sets reach out from the columns into the soffit.
+      for (const u of [-wall, -wall / 3, wall / 3, wall]) {
+        for (let step = 0; step < 3; step++) {
+          const reach = (0.32 + step * 0.40) * scale;
+          frame(step === 1 ? M.templeWoodLight : M.toriiRed,
+            u, roomH - (0.74 - step * 0.23) * scale, wall + reach / 2,
+            (0.31 + step * 0.16) * scale, 0.24 * scale, reach + 0.2 * scale);
+        }
+      }
+      for (let rafter = -5; rafter <= 5; rafter++) {
+        frame(M.templeWoodLight, rafter * wall / 5.5, roomH - 0.16 * scale, (wall + eave) / 2,
+          0.11 * scale, 0.12 * scale, eave - wall - 0.14 * scale);
+      }
+
+      // Open balustrade above the plinth, with gaps between the uprights.
+      for (const railY of [0.34, 0.92]) {
+        frame(M.toriiRed, 0, railY * scale, gallery, gallery * 2, 0.11 * scale, 0.14 * scale);
+      }
+      for (let upright = -4; upright <= 4; upright++) {
+        frame(M.toriiRed, upright * gallery / 4, 0.52 * scale, gallery,
+          0.10 * scale, 0.79 * scale, 0.10 * scale);
       }
     }
 
-    curY += th + 0.8;
+    // Roofs have a curved underside. The structural core and plinth carry
+    // collision, so the ornamental eaves need no enclosing collision box.
+    const roof = new THREE.Mesh(makePagodaRoof(eave, rise, scale, crown), [tile, soffit]);
+    roof.name = 'Pagoda roof ' + (tier + 1);
+    roof.position.set(x, roofY, z);
+    roof.castShadow = roof.receiveShadow = true;
+    scenery.add(roof);
+
+    // Fūtaku hang underneath the tips.
+    const corner = eave + 0.13 * scale;
+    for (const dx of [-corner, corner]) {
+      for (const dz of [-corner, corner]) {
+        cylinder(M.brassBell, x + dx, roofY + 0.22 * scale, z + dz, 0.028 * scale, 0.24 * scale);
+        emit(G.taperCyl, M.brassBell, x + dx, roofY + 0.02 * scale, z + dz,
+          0.23 * scale, 0.23 * scale, 0.23 * scale);
+      }
+    }
+
+    summit = roofY + rise;
+    floor = roofY + rise * 0.71;
   }
 
-  // Bronze Spire Finial (Sōrin 相輪)
-  cylinder(M.brassBell, x, curY + 3.0, z, 0.16, 6.0, 0, 0, 0, true);
+  // Bronze sōrin with a base over the roof opening and nine open rings.
+  box(M.shingleDark, x, summit + 0.05, z, 1.0, 0.19, 1.0);
+  cylinder(M.brassBell, x, summit + 0.51, z, 0.40, 0.82);
+  cylinder(M.brassBell, x, summit + 2.50, z, 0.095, 4.65);
   for (let r = 0; r < 9; r++) {
-    cylinder(M.brassBell, x, curY + 1.2 + r * 0.45, z, 0.55 - r * 0.02, 0.12, 0, 0, 0, true);
+    const diameter = 1.24 - r * 0.065;
+    emit(G.ring, M.brassBell, x, summit + 1.05 + r * 0.37, z,
+      diameter, diameter, 0.70, Math.PI / 2);
   }
-  // Sacred Flaming Jewel (Hōju)
-  cylinder(M.goldGiboshi, x, curY + 5.8, z, 0.35, 0.55, 0, 0, 0, true);
+  emit(G.smoothSphere, M.brassBell, x, summit + 4.86, z, 0.48, 0.62, 0.48);
+  emit(G.cone, M.goldGiboshi, x, summit + 5.21, z, 0.27, 0.46, 0.27);
 }
 
 // ---------------------------------------------------------------------------
@@ -3171,6 +3699,38 @@ function buildEmaRack(x, y, z, ry = 0) {
 // ---------------------------------------------------------------------------
 // 9. Flora: Sakura, Japanese Pines, Maples & Bamboo
 // ---------------------------------------------------------------------------
+function growSakuraSprigs(mats, from, to, scale, seed, count) {
+  const rnd = mulberry32(seed);
+  const start = new THREE.Vector3(...from);
+  const end = new THREE.Vector3(...to);
+  const axis = end.clone().sub(start).normalize();
+  const up = new THREE.Vector3(0, 1, 0);
+  const across = new THREE.Vector3().crossVectors(axis,
+    Math.abs(axis.y) > 0.98 ? new THREE.Vector3(1, 0, 0) : up).normalize();
+  const around = new THREE.Vector3().crossVectors(axis, across);
+  const direction = new THREE.Vector3();
+  const center = new THREE.Vector3();
+  const twist = new THREE.Quaternion();
+
+  for (let i = 0; i < count; i++) {
+    const angle = i * 2.4 + (rnd() - 0.5) * 0.7;
+    direction.copy(axis).multiplyScalar(0.38 + rnd() * 0.65)
+      .addScaledVector(across, Math.cos(angle))
+      .addScaledVector(around, Math.sin(angle))
+      .addScaledVector(up, 0.25).normalize();
+    const length = scale * (0.78 + rnd() * 1.03);
+    const orientation = new THREE.Quaternion().setFromUnitVectors(up, direction)
+      .multiply(twist.setFromAxisAngle(up, rnd() * Math.PI * 2));
+    // The painted stem starts at y=240 in the 256px sheet. Align that
+    // point with the bough, then fan the sprigs towards the light.
+    center.lerpVectors(start, end, 0.2 + rnd() * 0.8).addScaledVector(direction, length * 112 / 256);
+    foliageCards.push({
+      mat: mats[Math.floor(rnd() * mats.length)], x: center.x, y: center.y, z: center.z,
+      sx: length * (0.69 + rnd() * 0.24), sy: length, orientation,
+    });
+  }
+}
+
 function buildSakuraTree(x, y, z, scale = 1, isWhite = false) {
   const S = scale;
   const mat = isWhite ? M.sakuraBlossomWhite : M.sakuraBlossom;
@@ -3234,31 +3794,16 @@ function buildSakuraTree(x, y, z, scale = 1, isWhite = false) {
   branch(bMat, b5_1[0], b5_1[1], b5_1[2], b5_2[0], b5_2[1], b5_2[2], 0.14 * S, 0.09 * S);
   branch(bMat, b5_2[0], b5_2[1], b5_2[2], b5_3[0], b5_3[1], b5_3[2], 0.09 * S, 0.05 * S);
 
-  // Blossom Cloud Clusters (Dense, lush, voluminous foliage puffs attached directly to branches)
-  const clusters = [
-    // Center & Apex
-    { dx: 0, dy: 5.0, dz: 0, sx: 4.8, sy: 3.2, sz: 4.8, count: 54, cardScale: 0.37 },
-    { dx: 0, dy: 6.3, dz: 0, sx: 4.0, sy: 2.8, sz: 4.0, count: 48, cardScale: 0.38 },
-    // East / NE branch clusters
-    { dx: 1.8, dy: 4.7, dz: -1.3, sx: 3.8, sy: 2.6, sz: 3.8, count: 45, cardScale: 0.38 },
-    { dx: 2.6, dy: 5.1, dz: -1.9, sx: 3.4, sy: 2.4, sz: 3.4, count: 41, cardScale: 0.39 },
-    { dx: 1.6, dy: 5.6, dz: -0.4, sx: 3.2, sy: 2.2, sz: 3.2, count: 39, cardScale: 0.39 },
-    // West / SW branch clusters
-    { dx: -1.8, dy: 4.4, dz: 1.2, sx: 3.8, sy: 2.6, sz: 3.8, count: 45, cardScale: 0.38 },
-    { dx: -2.7, dy: 4.7, dz: 1.7, sx: 3.4, sy: 2.4, sz: 3.4, count: 41, cardScale: 0.39 },
-    { dx: -1.8, dy: 5.3, dz: 0.2, sx: 3.2, sy: 2.2, sz: 3.2, count: 39, cardScale: 0.39 },
-    // South-East
-    { dx: 1.6, dy: 4.5, dz: 1.8, sx: 3.6, sy: 2.4, sz: 3.6, count: 44, cardScale: 0.38 },
-    { dx: 2.3, dy: 4.9, dz: 2.4, sx: 3.0, sy: 2.2, sz: 3.0, count: 38, cardScale: 0.40 },
-    // North-West
-    { dx: -1.3, dy: 4.9, dz: -1.4, sx: 3.6, sy: 2.5, sz: 3.6, count: 44, cardScale: 0.38 },
-    { dx: -1.9, dy: 5.6, dz: -2.0, sx: 3.0, sy: 2.2, sz: 3.0, count: 38, cardScale: 0.40 },
+  // The crown follows the boughs, leaving pockets of sky between them.
+  const sprigBoughs = [
+    [b1_1, b1_2, 34], [b1_1, b1_3, 37], [b1_2, b1_4, 37],
+    [b2_1, b2_2, 33], [b2_1, b2_3, 39], [b2_2, b2_4, 37],
+    [b3_1, b3_2, 27], [b3_2, b3_3, 39],
+    [b4_1, b4_2, 29], [b4_2, b4_3, 41],
+    [b5_1, b5_2, 47], [b5_2, b5_3, 38],
   ];
-
-  clusters.forEach((c, i) => {
-    puffFoliage(mat, x + c.dx * S, y + c.dy * S, z + c.dz * S,
-      c.sx * S * 0.5, c.sy * S * 0.5, c.sz * S * 0.5,
-      { seed: seedAt(x, z, i + 1), count: c.count, cardScale: c.cardScale, pair: false });
+  sprigBoughs.forEach(([from, to, count], i) => {
+    growSakuraSprigs(mat, from, to, S, seedAt(x, z, i + 1), count);
   });
 }
 
@@ -3580,14 +4125,11 @@ function buildCelestialPlanterSakura(px, py, pz, seed = 1) {
     branch(M.treeTrunk, p3[0], p3[1], p3[2], midX, midY, midZ, 0.14 * S, 0.09 * S);
     branch(M.treeTrunk, midX, midY, midZ, tipX, tipY, tipZ, 0.09 * S, 0.05 * S);
 
-    puffFoliage(M.sakuraBlossom, tipX, tipY + 0.1, tipZ,
-      1.1 * S, 0.8 * S, 1.1 * S,
-      { seed: seed + i * 13, count: 10, cardScale: 0.65 });
+    growSakuraSprigs(M.sakuraBlossom, [midX, midY, midZ], [tipX, tipY, tipZ],
+      S, seed + i * 13, 30);
   });
 
-  puffFoliage(M.sakuraBlossom, apex[0], apex[1] + 0.15, apex[2],
-    1.3 * S, 0.9 * S, 1.3 * S,
-    { seed: seed + 99, count: 12, cardScale: 0.70 });
+  growSakuraSprigs(M.sakuraBlossom, p3, apex, S, seed + 99, 34);
 }
 
 // ---------------------------------------------------------------------------
@@ -4938,13 +5480,13 @@ function parkBayX(k) {
 // 13. Assemble the Shinto Shrine Complex
 // ---------------------------------------------------------------------------
 // Grand Entrance Torii
-buildTorii(0, 0.1, -22, 1.15, 0);
+const grandToriiPerch = buildTorii(0, 0.1, -22, 1.15);
 
 // Chōzuya Purification Pavilion
 buildChozuya(-9.5, 0.15, 12);
 
 // Taiko-bashi Arched Red Bridge across pond
-buildTaikoBashi(BRIDGE_X, BRIDGE_Y, BRIDGE_Z, BRIDGE_SPAN, BRIDGE_W);
+buildTaikoBashi();
 
 // Main Haiden Shrine Hall
 buildMainShrine(0, 0.15, 95);
@@ -5977,6 +6519,9 @@ function setShintoTime(night, smooth = false) {
     hemi.groundColor.setHex(night ? NIGHT_LIGHT_STATE.hemi.ground : DAY_LIGHT_STATE.hemi.ground);
     hemi.intensity = night ? NIGHT_LIGHT_STATE.hemi.intensity : DAY_LIGHT_STATE.hemi.intensity;
     scene.environmentIntensity = night ? NIGHT_LIGHT_STATE.envIntensity : DAY_LIGHT_STATE.envIntensity;
+    for (const mat of [...M.sakuraBlossom, ...M.sakuraBlossomWhite]) {
+      mat.emissiveIntensity = night ? 0.016 : 0.2;
+    }
 
     // The palace chandelier stays lit around the clock — the hall is walled now
     // — but it stays dim so the marble table and its candles keep the sanctuary
@@ -6059,6 +6604,20 @@ const bw = buildCityBoxes(world);
   push(-80, 0, 150, 80, 6, 160);
   push(-90, 0, -110, -75, 6, 160);
   push(75, 0, -110, 90, 6, 160);
+  // Follow each balustrade in short sections. A single tall box would
+  // block jumps above the low approaches of the curved bridge.
+  const railHalfWidth = BRIDGE_RAIL_WIDTH / 2;
+  const sections = 48;
+  for (let i = 0; i < sections; i++) {
+    const z0 = THREE.MathUtils.lerp(SOUTH_WOOD_Z0, NORTH_WOOD_Z1, i / sections);
+    const z1 = THREE.MathUtils.lerp(SOUTH_WOOD_Z0, NORTH_WOOD_Z1, (i + 1) / sections);
+    const y0 = crossingTop(z0), y1 = crossingTop(z1);
+    for (const side of [-1, 1]) {
+      const x = BRIDGE_X + side * BRIDGE_RAIL_X;
+      push(x - railHalfWidth, Math.min(y0, y1) + 0.025, z0,
+        x + railHalfWidth, Math.max(y0, y1) + 1.035, z1);
+    }
+  }
   // West-wing globe: the spinning mesh lives in scenery (no AABB), so a
   // modest prop box keeps you from walking through the sphere.
   push(44.5 - 0.85, 180.2, 7 - 0.85, 44.5 + 0.85, 182.75, 7 + 0.85, true);
@@ -6074,9 +6633,9 @@ try {
       placeAnimal(faunaSpecies.fox, -4.2, 0.8, 88, 0.4, fauna, { clip: 'Survey' });
       placeAnimal(faunaSpecies.fox, 4.2, 0.8, 88, -0.4, fauna, { clip: 'Survey' });
     }
-    // Crows perched on the Grand Torii and Pagoda
+    // Crow perched on the Grand Torii
     if (faunaSpecies.crow) {
-      placeAnimal(faunaSpecies.crow, -2.8, 9.8, -22, 0.3, fauna, { clip: 'Idle' });
+      placeAnimal(faunaSpecies.crow, ...grandToriiPerch, 0.3, fauna, { clip: 'Idle' });
       placeAnimal(faunaSpecies.crow, 2.8, 9.8, -22, -0.3, fauna, { clip: 'Idle' });
     }
     // Temple cat resting on the Haiden Engawa deck
@@ -6159,11 +6718,7 @@ function girlMatFor(name) {
     if (rec.mode >= 3) { m.roughness = 0.06; m.metalness = 0; }
   }
   const n = name.toLowerCase();
-  // Tee and trousers are the nagajuban under the kimono, so they are the
-  // undyed silk white one shows at the collar — not a pink bib. The trousers
-  // are pitched at the silk's own ground and left matt: no skirt keeps a
-  // sprinting leg in for the whole stride, so what matters is that the moment
-  // it does show it reads as the under-layer rather than as a white flash.
+  // Keep the fallback outfit in natural linen tones for the shrine.
   if (n.includes('tshirt')) { m.map = null; m.color.set('#f7f2e8'); m.side = THREE.DoubleSide; }
   else if (n.includes('pants')) {
     m.map = null;
@@ -6640,13 +7195,15 @@ function updateHud() {
 function updateAvatar(dt) {
   if (!player?.mixer) return;
   player.setOutfit({ hat: false, backpack: false, kimono: true });
+  const interaction = activeFurnitureInteraction;
+  const floorY = interaction ? (ctrl.groundY() ?? interaction.approachY) : undefined;
   player.update({
     dt, mode: ctrl.mode, pos: ctrl.pos, vel: ctrl.vel,
     webOn: ctrl.webOn, webHand: ctrl.webHand, anchor: ctrl.anchor,
     ropeSlack: ctrl.webOn ? Math.max(0, ctrl.pos.distanceTo(ctrl.anchor) - ctrl.ropeLen) : 0,
-    posture: activeFurnitureInteraction?.type,
-    facingYaw: activeFurnitureInteraction?.yaw,
-    floorY: activeFurnitureInteraction?.approachY,
+    posture: interaction?.type,
+    facingYaw: interaction?.yaw,
+    floorY,
   });
 }
 
