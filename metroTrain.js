@@ -42,7 +42,7 @@ function windowPanels(width, height, radius) {
   return {outer:new THREE.ShapeGeometry(frame,8), inner:roundedPanel(width-.09,height-.09,radius)};
 }
 
-function seatGeometry() {
+function seatGeometry(express) {
   const seat = new THREE.Shape();
   seat.moveTo(-.17,.218);
   seat.bezierCurveTo(-.22,.216,-.231,.155,-.228,.066);
@@ -61,11 +61,12 @@ function seatGeometry() {
   back.bezierCurveTo(.155,.145,.216,.025,.145,0);
   back.closePath();
 
+  const bevelSegments = express ? 1 : 2;
   const base = new THREE.ExtrudeGeometry(seat,{
-    depth:.036,bevelEnabled:true,bevelThickness:.016,bevelSize:.017,bevelSegments:3,curveSegments:8,
+    depth:.036,bevelEnabled:true,bevelThickness:.016,bevelSize:.017,bevelSegments,curveSegments:express ? 3 : 4,
   }).rotateX(-Math.PI/2);
   const rest = new THREE.ExtrudeGeometry(back,{
-    depth:.041,bevelEnabled:true,bevelThickness:.017,bevelSize:.02,bevelSegments:3,curveSegments:9,
+    depth:.041,bevelEnabled:true,bevelThickness:.017,bevelSize:.02,bevelSegments,curveSegments:express ? 3 : 5,
   });
   const points = rest.getAttribute('position');
   // The wings curve around the passenger while the upper back leans out.
@@ -108,7 +109,7 @@ export function buildMetroTrain(root, express, {box,batch,solid,lamp,sign}) {
   const upholstery = solid(express ? 0x84666e : 0x497891,.43,.10);
   upholstery.roughness = .81;
   const seatShell = solid(express ? 0x48424b : 0x354752,.25,.12);
-  const transitSeat = seatGeometry();
+  const transitSeat = seatGeometry(express);
   transitSeat.base.computeBoundingBox();
   const cushionHeight = .507, cushionScaleY = .84;
   const seatTop = cushionHeight + transitSeat.base.boundingBox.max.y*cushionScaleY;
@@ -174,6 +175,11 @@ export function buildMetroTrain(root, express, {box,batch,solid,lamp,sign}) {
 
   for (const coach of [-1,0,1]) {
     const ox=coach*COACH_PITCH;
+    // Cull seats by coach independently of the full length of the body.
+    const seatBatch = new THREE.Group();
+    seatBatch.name = 'Sièges · Voiture ' + (coach+2);
+    seatBatch.position.x = ox;
+    car.add(seatBatch);
     const [left,right]=coachBounds(coach);
     const span=right-left, mid=ox+(left+right)/2;
     const roofMesh = new THREE.Mesh(roofGeometry,ivory);
@@ -224,10 +230,10 @@ export function buildMetroTrain(root, express, {box,batch,solid,lamp,sign}) {
         for (let j=0;j<capacity;j++) {
           const seatX=x+(j-(capacity-1)/2)*spacing;
           const cushionZ=z-side*.365;
-          panel(body,transitSeat.base,seatShell,seatX,.462,z-side*.36,seatYaw);
-          panel(body,transitSeat.base,upholstery,seatX,cushionHeight,cushionZ,seatYaw).scale.set(.957,cushionScaleY,.943);
-          panel(body,transitSeat.rest,seatShell,seatX,.528,z-side*.178,seatYaw);
-          panel(body,transitSeat.rest,upholstery,seatX,.541,z-side*.217,seatYaw).scale.set(.893,.929,.619);
+          panel(seatBatch,transitSeat.base,seatShell,seatX-ox,.462,z-side*.36,seatYaw);
+          panel(seatBatch,transitSeat.base,upholstery,seatX-ox,cushionHeight,cushionZ,seatYaw).scale.set(.957,cushionScaleY,.943);
+          panel(seatBatch,transitSeat.rest,seatShell,seatX-ox,.528,z-side*.178,seatYaw);
+          panel(seatBatch,transitSeat.rest,upholstery,seatX-ox,.541,z-side*.217,seatYaw).scale.set(.893,.929,.619);
           if (!express) seats[coach+1].push({x:seatX,y:seatTop,z:cushionZ,yaw:seatYaw,side});
         }
         const rail=new THREE.Mesh(new THREE.CylinderGeometry(.041,.041,.44+(capacity-1)*spacing,12),underframe);
@@ -306,8 +312,11 @@ export function buildMetroTrain(root, express, {box,batch,solid,lamp,sign}) {
         displays.push(sign(mount,0,0,0,2.03,.39,'M2','PROCHAIN ARRÊT','#ffcd83'));
       }
     }
+    batch(seatBatch);
   }
 
+  transitSeat.base.dispose();
+  transitSeat.rest.dispose();
   batch(body);
   for (const {group} of doorBanks) batch(group);
   return {

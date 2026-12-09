@@ -30,6 +30,21 @@ async function roundTrip() {
       return route.fulfill({ contentType: 'text/javascript', body: source + `
         import {DECK as metroDeck} from './metroStation.js';
         window.trip = {
+          preparedMetro() {
+            const metro = scene.getObjectByName('M2 · Néon-Centre — Avenue Ouest');
+            const materials = new Set();
+            metro?.traverse(object => {
+              for (const material of Array.isArray(object.material) ? object.material : [object.material]) {
+                if (material?.isMeshStandardMaterial) materials.add(material);
+              }
+            });
+            return {
+              built: Boolean(metro?.getObjectByName('M2 · Navette') && metro?.getObjectByName('M2 · Express')),
+              hidden: metro?.visible === false,
+              optimized: materials.size > 0 && [...materials].every(material =>
+                material.customProgramCacheKey().endsWith('|megapolis-local-lights')),
+            };
+          },
           start() {
             window.__startGame('girl');
           },
@@ -40,7 +55,12 @@ async function roundTrip() {
             ctrl.prevY=y; ctrl.mode='ground'; ctrl.vel.set(0,0,0);
           },
           resetEntrance() {
+            metroService.restoreStreet();
             metroService.startAtEntrance();
+          },
+          dropThroughStairOpening() {
+            ctrl.pos.set(-2.5,1.5,14.7);
+            ctrl.prevY=ctrl.pos.y; ctrl.vel.set(0,-3,0); ctrl.mode='air';
           },
           aim(yaw, pitch = -.1) {
             input.yaw = yaw;
@@ -50,6 +70,7 @@ async function roundTrip() {
           state() {
             const train = scene.getObjectByName('M2 · Navette');
             return {x: ctrl.pos.x, y: ctrl.pos.y, z: ctrl.pos.z, active: metroService.inside,
+              avatarY: chosen.group.position.y, cameraPosition: camera.position.toArray(),
               riding: metroService.riding, streetVisible: world.visible, label: metroService.action()?.label || '',
               mode: ctrl.mode, relativeX: train ? ctrl.pos.x-train.position.x : null, facing: chosen.yaw,
               arrival: document.getElementById('msg').textContent, yaw: input.yaw, vz: ctrl.vel.z,
@@ -68,8 +89,7 @@ async function roundTrip() {
             for (let i=0; i<limit; i++) {
               const dt = .05;
               updatePlayerControls(dt);
-              updatePlayerAvatar(dt);
-              rig.update(dt, input, ctrl);
+              updatePlayerPresentation(dt);
               input.endFrame();
               if (until(this.state())) return this.state();
             }
@@ -89,6 +109,41 @@ async function roundTrip() {
             });
             return {city: cityActors ? visible.has(cityActors) : null, passengers,
               apartment: visible.has(level7.interiorGroup), market: visible.has(neonMarket.group)};
+          },
+          checkPassengerContact() {
+            const place = (x,z) => {
+              ctrl.pos.set(x,metroDeck,z);
+              ctrl.prevY=ctrl.pos.y; ctrl.mode='ground'; ctrl.vel.set(0,0,0);
+            };
+            const tick = frames => {
+              for (let i=0; i<frames; i++) updatePlayerControls(.05);
+            };
+            place(-12,5);
+            const group = scene.getObjectByName('M2 · Passagers');
+            let passenger;
+            this.advance(() => {
+              passenger = group.children.find(model => model.visible &&
+                Math.abs(model.position.x+7.1)<.01 && model.position.z>2.35 && model.position.z<2.75);
+              return !!passenger;
+            },3000);
+            place(passenger.position.x,3.8);
+            const initialZ = passenger.position.z;
+            tick(28);
+            const waitingZ = passenger.position.z;
+            tick(16);
+            const stillWaitingZ = passenger.position.z;
+            const gap = ctrl.pos.z-stillWaitingZ;
+            this.aim(0);
+            function walk(key,frames) {
+              input.keys.add(key);
+              try { tick(frames); } finally { input.keys.delete(key); }
+            }
+            walk('KeyW',14);
+            const blockedZ = ctrl.pos.z;
+            walk('KeyD',12);
+            walk('KeyW',12);
+            return {initialZ, waitingZ, stillWaitingZ, gap, blockedZ, clearedZ:ctrl.pos.z,
+              resumedZ:passenger.position.z};
           },
           roofElevation(x) {
             const metro = scene.getObjectByName('M2 · Néon-Centre — Avenue Ouest');
@@ -131,6 +186,36 @@ async function roundTrip() {
             const [first] = covered.intersectObject(scene);
             return pitches && first?.object.parent?.name === 'Escalier de rue · Avenue Ouest' && first.point.y < -2.8;
           },
+          westExitSurfaces() {
+            const stairs = scene.getObjectByName('Escalier de rue · Avenue Ouest');
+            return [
+              [[-79.35,-1.85,8.2],[0,0,-1]],   // side of the lintel
+              [[-77.4,-1.85,7.32],[-1,0,0]],  // front of the lintel
+              [[-77.4,-2.25,6.24],[-1,0,0]],  // blue exit sign
+            ].map(([origin,direction]) => {
+              const ray = new THREE.Raycaster(new THREE.Vector3(...origin),new THREE.Vector3(...direction),0,2);
+              const hits = ray.intersectObject(stairs);
+              return {
+                layers: hits.filter(hit => hit.distance - hits[0].distance < .001).length,
+                sign: hits[0]?.object.material.isMeshBasicMaterial === true,
+              };
+            });
+          },
+          centerCorridorWallLayers() {
+            const metro = scene.getObjectByName('Métro M2');
+            const stairs = metro.getObjectByName('Escalier de rue · Néon-Centre');
+            // Look from the exit corridor through both returns at the heights
+            // of the two bands, then through the tiled wall behind them.
+            return [-1,1].flatMap(side => [[.34,11.90],[2.28,11.90],[1.4,12.05]].map(([y,z]) => {
+              const ray = new THREE.Raycaster(new THREE.Vector3(.235,metroDeck+y,z),
+                new THREE.Vector3(side,0,0),0,2);
+              const hits = ray.intersectObject(metro);
+              return {
+                layers: hits.filter(hit => hit.distance-hits[0].distance<.001).length,
+                corridorWall: hits[0]?.object.parent === stairs,
+              };
+            }));
+          },
           draw() {
             population?.update(.016, ctrl.pos, camera, metroService.inside);
             postProcessing.render(.016);
@@ -141,6 +226,14 @@ async function roundTrip() {
     url.searchParams.set('arrival','metro');
     await page.goto(url.href, { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => !!window.trip, null, { timeout: 200_000 });
+    assert.deepEqual(await page.evaluate(() => trip.preparedMetro()),
+      {built:true, hidden:true, optimized:true}, 'The metro is built and registered for local lighting before play');
+    assert.deepEqual(await page.evaluate(() => trip.westExitSurfaces()),
+      [{layers:1,sign:false},{layers:1,sign:false},{layers:1,sign:true}],
+      'The Avenue Ouest exit sign and its lintel have separate visible surfaces');
+    assert.deepEqual(await page.evaluate(() => trip.centerCorridorWallLayers()),
+      Array.from({length:6},() => ({layers:1,corridorWall:true})),
+      'The upper and lower platform bands end behind the Néon-Centre corridor walls');
     await page.evaluate(() => trip.start());
 
     async function step(run, key) {
@@ -212,6 +305,18 @@ async function roundTrip() {
     assert.ok(!alongCenter.active && alongCenter.streetVisible && alongCenter.y>-1.45,
       'Walking through the southern city must not activate Néon-Centre: '+JSON.stringify(alongCenter));
     await checkActors(true);
+    await page.evaluate(() => trip.placeOnStreet(-2.5,10.72));
+    await page.keyboard.press('Space');
+    const stairEntry = await walkTo('z',13.2,1,.85,true);
+    assert.ok(stairEntry.active && stairEntry.mode==='ground' && stairEntry.y < -1,
+      'Jump input at the stair lip keeps the player walking on the treads, even past the readers');
+    await page.evaluate(() => {
+      trip.resetEntrance();
+      trip.dropThroughStairOpening();
+    });
+    const stairLanding = await step(() => trip.advance(s => s.mode==='ground'));
+    assert.ok(stairLanding.active && stairLanding.y < -2 && stairLanding.y > -2.7,
+      'A player already in the air lands on the actual tread rather than the city below');
     await page.evaluate(() => trip.resetEntrance());
     await walkTo('z',8.48,1);
     await shot('entree-centre');
@@ -278,23 +383,30 @@ async function roundTrip() {
     await step(() => trip.advance(() => true));
     await shot('voute-avenue');
     assert.ok(await page.evaluate(() => trip.westMouthIsOpen()), 'Street paving stops at the actual stairwell');
-    async function walkTo(axis, target, toward, maxStep = .85) {
+    async function walkTo(axis, target, toward, maxStep = .85, checkStairPace = false) {
       await aim(axis === 'x' || axis === 'relativeX' ? toward * -Math.PI/2 : toward === 1 ? Math.PI : 0);
       const initial = await page.evaluate(() => trip.state());
       await page.keyboard.down('KeyW');
       try {
-        return await page.evaluate(({axis,target,toward,maxStep,initial})=>{
+        return await page.evaluate(({axis,target,toward,maxStep,initial,checkStairPace})=>{
           let last=initial;
           return trip.advance(current=>{
             const limit = last.riding !== current.riding ? .23 : maxStep;
-            if(Math.hypot(current.x-last.x,current.y-last.y,current.z-last.z)>limit)
-              throw new Error('Movement jumped between frames: '+JSON.stringify([last,current]));
+             if(Math.hypot(current.x-last.x,current.y-last.y,current.z-last.z)>limit)
+               throw new Error('Movement jumped between frames: '+JSON.stringify([last,current]));
+             if(checkStairPace && current.y > -4 && current.y < -1 &&
+                 (current.mode!=='ground' || Math.hypot(current.x-last.x,current.z-last.z) > .09))
+               throw new Error('The player left the walking pace on the stairs: '+JSON.stringify([last,current]));
+             if(checkStairPace && current.y > -4 && current.y < -1 && last.y > -4 && last.y < -1 &&
+                 (Math.abs(current.avatarY-last.avatarY) > .07 || Math.abs(current.avatarY-current.y) > .11 ||
+                  Math.hypot(...current.cameraPosition.map((value,i) => value-last.cameraPosition[i])) > .24))
+               throw new Error('The rendered avatar or camera snapped on the stairs: '+JSON.stringify([last,current]));
             if(current.active && current.mode!=='sit' && !trip.walkingCameraAligned())
               throw new Error('Camera or controls changed during a walk in the metro: '+JSON.stringify(current));
             last=current;
             return (current[axis]-target)*toward>=0;
           },350);
-        },{axis,target,toward,maxStep,initial});
+         },{axis,target,toward,maxStep,initial,checkStairPace});
       } finally {
         await page.keyboard.up('KeyW');
       }
@@ -312,7 +424,7 @@ async function roundTrip() {
     assert.ok(platform.y >= -5 && platform.y <= -4.6, 'Avenue Ouest is one storey below the street');
     await walkTo('x',-82,-1);
     await walkTo('z',3.65,-1);
-    await walkTo('x',-78,1);
+    await walkTo('x',-78,1,.85,true);
     await shot('escalier-avenue');
     const west=await walkTo('x',-70.6,1);
     assert.ok(!west.active && west.y > -.25 && Math.abs(west.z-3.4)<.86);
@@ -320,7 +432,13 @@ async function roundTrip() {
     await aim(Math.PI/2);
     await shot('avenue');
     await use('Composter le billet');
-    const firstFlight=await walkTo('x',-78,-1);
+    await page.keyboard.down('ShiftLeft');
+    let firstFlight;
+    try {
+      firstFlight=await walkTo('x',-78,-1,.85,true);
+    } finally {
+      await page.keyboard.up('ShiftLeft');
+    }
     assert.ok(firstFlight.active && firstFlight.y < -1);
     await checkActors(true);
     const landing=await walkTo('x',-82,-1);
@@ -413,8 +531,16 @@ async function roundTrip() {
     const centerTreads = await page.evaluate(() => trip.centerMouthHits());
     assert.ok(centerTreads.every(hit => hit.atTread && hit.y < -.17),
       'Néon-Centre paving leaves the staircase open: ' + JSON.stringify(centerTreads));
+    await walkTo('z',12.15,1);
+    const contact = await page.evaluate(() => trip.checkPassengerContact());
+    assert.ok(contact.waitingZ > contact.initialZ+.2 && contact.gap >= .70 && contact.gap < .8 &&
+      Math.abs(contact.stillWaitingZ-contact.waitingZ)<.01,
+      'A passenger approaching a stationary player stops before contact: '+JSON.stringify(contact));
+    assert.ok(contact.blockedZ >= contact.stillWaitingZ+.70 && contact.blockedZ < 3.8 &&
+      contact.clearedZ < contact.stillWaitingZ-.2 && contact.resumedZ > contact.stillWaitingZ+.4,
+      'The player cannot walk through a passenger, but both can continue after going around: '+JSON.stringify(contact));
     assert.deepEqual(errors, []);
-    console.log('M2 · Street isolation, both entrances, walking transitions, opposite departures and seating passed.');
+    console.log('M2 · Street isolation, both entrances, walking transitions, passenger contact, departures and seating passed.');
   } finally {
     await browser.close();
   }

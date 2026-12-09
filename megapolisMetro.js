@@ -17,6 +17,8 @@ const SEATED_POSE = {back:-.08,lean:0};
 const MOVEMENT_KEYS = ['KeyW','KeyA','KeyS','KeyD'];
 const LANDING_HEIGHT_MARGIN = .55;
 const LANE_MARGIN = .07;
+const STAIR_PACE = 1.65;
+const STAIR_APPROACH = 1.2;
 const boardingDoors = [-1,0,1].flatMap(coach =>
   DOORS.map(offset => ({coach,position:coach*COACH_PITCH+offset})),
 );
@@ -25,10 +27,10 @@ const smooth = t => THREE.MathUtils.smoothstep(t, 0, 1);
 const lerp = THREE.MathUtils.lerp;
 const clamp = THREE.MathUtils.clamp;
 
-function crossesStairLip(layout, from, to, descending) {
+function crossesStairLip(layout, from, to) {
   const start = layout.localX(from.x,from.z);
   const end = layout.localX(to.x,to.z);
-  if (descending ? start<layout.top || end>=layout.top : start>=layout.top || end<layout.top) return false;
+  if (start<layout.top || end>=layout.top) return false;
   const fraction = (layout.top-start)/(end-start);
   const lateral = lerp(layout.localZ(from.x,from.z),layout.localZ(to.x,to.z),fraction);
   return Math.abs(lateral-layout.center)<layout.half-LANE_MARGIN &&
@@ -83,21 +85,26 @@ export async function createMetroService({scene, world, bw, ctrl, rig, input, po
   const gates = buildMetroEntrances(world,bw,bakePrefab).map((model,index) => ({
     model, layout:METRO_ACCESSES[index], validated:false, comingUp:false, openness:0,
   }));
+  const root = new THREE.Group();
+  root.name = 'Métro M2';
+  scene.add(root);
   const underground = new THREE.Group();
   underground.name = 'M2 · Néon-Centre — Avenue Ouest';
   underground.position.y = DECK;
   underground.visible = false;
-  scene.add(underground);
+  root.add(underground);
   const stationBoxes = buildCityBoxes(underground, 10);
-  const stairs = buildMetroStairs(scene,stationBoxes,bw);
-  const passengers = await createMetroPassengers(scene,underground,stairs,population?.people ?? []);
+  const stairs = buildMetroStairs(root,stationBoxes,bw);
+  const scenery = buildMetroScenery(underground,stationBoxes);
+  const passengers = await createMetroPassengers(root,underground,stairs,population?.people ?? []);
+  root.updateMatrixWorld(true);
   const surfaceGround = ctrl.groundFn, surfaceCast = ctrl.castFn;
-  let scenery, time = LEG*2-4, station = null, coach = null, cabinBoxes = null;
+  let time = LEG*2-4, station = null, coach = null, cabinBoxes = null;
   let aboard = false;
   let seated = null;
   let announcedLeg = null;
   let cabinText, trainSpeed = 0;
-  const ridingInput = {
+  const walkingInput = {
     down: key => key !== 'Space' && input.down(key),
     pressed: key => key !== 'Space' && input.pressed(key),
     moveVector: out => input.moveVector(out),
@@ -109,7 +116,11 @@ export async function createMetroService({scene, world, bw, ctrl, rig, input, po
     if (coach !== null) return z < PLATFORM_EDGE ? CABIN_DECK : DECK;
     const support = stairs[station]?.heightAt(x,z);
     const reach = Math.min(yFrom,Math.max(feetY+.34,prevY+.31));
-    return support != null && support <= reach ? support : DECK;
+    if (support != null && support <= reach) return support;
+    const {layout} = gates[station];
+    if (layout.localX(x,z) >= layout.top && Math.max(feetY,prevY) >= -LANDING_HEIGHT_MARGIN)
+      return surfaceGround(x,z,yFrom,feetY,prevY);
+    return DECK;
   }
   function gatePosition({layout}) {
     const {x,y,z} = ctrl.pos;
@@ -118,6 +129,24 @@ export async function createMetroService({scene, world, bw, ctrl, rig, input, po
       along, depth:layout.gate-along, cross:Math.abs(layout.center-layout.localZ(x,z)),
       inbound:-layout.localX(ctrl.vel.x,ctrl.vel.z), nearLevel:Math.abs(y)<=LANDING_HEIGHT_MARGIN,
     };
+  }
+  function stairDistance(position) {
+    if (coach !== null) return Infinity;
+    if (station !== null) return stairs[station].distanceToFlight(position);
+    let distance = Infinity;
+    for (const access of stairs) distance = Math.min(distance,access.distanceToFlight(position));
+    return distance;
+  }
+  function stairSpeedCap(position, desiredSpeed) {
+    const distance = stairDistance(position);
+    if (distance < STAIR_APPROACH) return lerp(STAIR_PACE,desiredSpeed,smooth(distance/STAIR_APPROACH));
+  }
+  function stairVisualHeight() {
+    if (station !== null && coach === null && ctrl.mode === 'ground')
+      return stairs[station].visualHeight(ctrl.pos);
+  }
+  function stairFraming() {
+    return 1-smooth(stairDistance(ctrl.pos)/STAIR_APPROACH);
   }
   function place(x,y,z,yaw,pitch=-.08) {
     ctrl.pos.set(x,y,z);
@@ -133,10 +162,6 @@ export async function createMetroService({scene, world, bw, ctrl, rig, input, po
     rig.blendT=0; rig.resetFraming();
   }
   function activate(i) {
-    if (!scenery) {
-      scenery = buildMetroScenery(underground, stationBoxes);
-      underground.updateMatrixWorld(true);
-    }
     station=i;
     ctrl.groundFn=ground;
     // Subway fixtures have exact collision boxes. Street grapple rays would
@@ -184,18 +209,32 @@ export async function createMetroService({scene, world, bw, ctrl, rig, input, po
     }
   }
 
-  function finishWalk(from) {
-    if (station === null) {
-      for (const [i,gate] of gates.entries()) {
-        if (!gate.validated || gate.comingUp || !crossesStairLip(gate.layout,from,ctrl.pos,true)) continue;
-        activate(i);
-        showMsg(gate.layout.name+' · Descendre vers le quai',2);
-        break;
-      }
+  function resolvePlayerMotion(from) {
+    if (station !== null) {
+      passengers.resolvePlayerMotion(ctrl,from);
       return;
     }
+    const {x,y,z} = ctrl.pos;
+    for (const [i,gate] of gates.entries()) {
+      const tread = stairs[i].flightHeightAt(x,z);
+      const landingOnTread = tread !== null && ctrl.vel.y <= 0 && from.y >= tread && y <= tread;
+      if (!landingOnTread && !crossesStairLip(gate.layout,from,ctrl.pos)) continue;
+      // Swap collision worlds before the street ground probe can miss the
+      // tread, including when a jump from farther back lands in the opening.
+      activate(i);
+      gate.validated = true;
+      gate.comingUp = false;
+      gate.openness = 1;
+      gate.model.setOpen(1);
+      showMsg(gate.layout.name+' · Descendre vers le quai',2);
+      return;
+    }
+  }
+  function finishWalk() {
+    if (station === null) return;
     const gate = gates[station];
-    if (coach === null && crossesStairLip(gate.layout,from,ctrl.pos,false)) {
+    const {x,y,z} = ctrl.pos;
+    if (coach === null && Math.abs(y)<=LANDING_HEIGHT_MARGIN && gate.layout.localX(x,z)>=gate.layout.top) {
       restoreStreet();
       gate.comingUp=true;
       gate.openness=1;
@@ -204,7 +243,6 @@ export async function createMetroService({scene, world, bw, ctrl, rig, input, po
       return;
     }
     if (coach === null) return;
-    const {z} = ctrl.pos;
     ctrl.furnitureCamera = z < ON_PLATFORM ? cabinCamera : null;
     if (!aboard && z <= INSIDE_CABIN) {
       // Attach only after the runner has walked clear of the sill.
@@ -263,9 +301,10 @@ export async function createMetroService({scene, world, bw, ctrl, rig, input, po
 
   const boardText = ['',''];
   function update(dt,camera) {
-    const previous = coach !== null ? service() : null;
-    // Don't start closing a door on a runner who's already in the opening.
-    if (!(previous?.open && previous.t+dt>=CLOSE && inDoorway(previous))) time += dt;
+    const previous = service();
+    // Let players and passengers clear the sill before closing the doors.
+    if (!(previous.open && previous.t+dt>=CLOSE &&
+        ((coach !== null && inDoorway(previous)) || passengers.inDoorway(previous)))) time += dt;
     const s=service();
     if (station===null) {
       passengers.update(s,dt,camera,null,false,CLOSE);
@@ -324,7 +363,6 @@ export async function createMetroService({scene, world, bw, ctrl, rig, input, po
         boardText[i]=status;
       }
     }
-    passengers.update(s,dt,camera,station,streetSide,CLOSE);
     if (coach !== null) {
       const center=s.x+coach*COACH_PITCH, [left,right]=coachBounds(coach);
       cabinBoxes.setPose(center,s.open);
@@ -343,6 +381,7 @@ export async function createMetroService({scene, world, bw, ctrl, rig, input, po
         showMsg('Arrivée à '+STOPS[s.from].name+' · '+hint,4);
       }
     }
+    passengers.update(s,dt,camera,station,streetSide,CLOSE,ctrl.pos);
   }
 
   function action() {
@@ -362,9 +401,44 @@ export async function createMetroService({scene, world, bw, ctrl, rig, input, po
     }
     return null;
   }
+
+  function warmGeometry(renderer, camera, updateLightSlots) {
+    // Upload even the out-of-view batches while the loader is still up.
+    // A tiny target keeps this warm-up from drawing over the menu.
+    const target = new THREE.WebGLRenderTarget(1, 1, {type:THREE.HalfFloatType});
+    const previousTarget = renderer.getRenderTarget();
+    const {autoUpdate, needsUpdate} = renderer.shadowMap;
+    const streetVisible = world.visible;
+    const metroVisible = underground.visible;
+    const culled = [];
+    try {
+      world.visible = false;
+      underground.visible = true;
+      root.traverseVisible(object => {
+        if (!object.isMesh || !object.frustumCulled) return;
+        object.frustumCulled = false;
+        culled.push(object);
+      });
+      renderer.shadowMap.autoUpdate = renderer.shadowMap.needsUpdate = false;
+      updateLightSlots();
+      renderer.setRenderTarget(target);
+      renderer.render(scene,camera);
+    } finally {
+      for (const object of culled) object.frustumCulled = true;
+      world.visible = streetVisible;
+      underground.visible = metroVisible;
+      renderer.shadowMap.autoUpdate = autoUpdate;
+      renderer.shadowMap.needsUpdate = needsUpdate;
+      renderer.setRenderTarget(previousTarget);
+      target.dispose();
+      updateLightSlots();
+    }
+  }
+
   return {
-    update, action, restoreStreet, finishWalk,
-    get playerInput() { return coach !== null ? ridingInput : input; },
+    root, warmGeometry, update, action, restoreStreet, resolvePlayerMotion, finishWalk,
+    stairSpeedCap, stairVisualHeight, stairFraming,
+    get playerInput() { return coach !== null || stairDistance(ctrl.pos) < STAIR_APPROACH ? walkingInput : input; },
     get riding() { return aboard; },
     get seatedPose() { return seated; },
     get inside() { return station !== null; },
@@ -375,7 +449,8 @@ export async function createMetroService({scene, world, bw, ctrl, rig, input, po
       place(x, surfaceGround(x,z,2.8,0,0) ?? 0, z, Math.PI);
     },
     cameraFloor() {
-      return seated || ctrl.furnitureCamera === cabinCamera ? cabinCamera.minY : ground(ctrl.pos.x,ctrl.pos.z) + .28;
+      if (seated || ctrl.furnitureCamera === cabinCamera) return cabinCamera.minY;
+      return (stairVisualHeight() ?? ground(ctrl.pos.x,ctrl.pos.z)) + .28;
     },
     dispose: passengers.dispose,
   };

@@ -22,9 +22,9 @@ import * as BufferGeometryUtils from 'three/addons/utils/BufferGeometryUtils.js'
 import { Player } from './player.js?v=20260922-plush-hug6';
 import { buildCar, carBounds } from './cars.js?v=9-city-finishes';
 import { buildLevel7Interior } from './level7Apartment.js?v=704-door-clearance';
-import { buildNeonMarket } from './neonMarket.js?v=konbini-street';
+import { buildNeonMarket, MARKET_INTERIOR_VOID } from './neonMarket.js?v=konbini-warm';
 import { createMetroService } from './megapolisMetro.js';
-import { cutMetroAccesses, METRO_ACCESSES, METRO_ACCESS_VOIDS, EAST_ACCESS, WEST_ACCESS } from './metroAccess.js';
+import { cutMetroAccesses, makeGeometryHoleCutter, METRO_ACCESSES, METRO_ACCESS_VOIDS, EAST_ACCESS, WEST_ACCESS } from './metroAccess.js';
 import { buildTrafficDepot } from './megapolisDepot.js';
 import { stabilizeMegapolisLighting } from './megapolisLighting.js';
 import { indexMegapolisCollisions } from './megapolisCollisionIndex.js';
@@ -44,7 +44,7 @@ import {
 // build stamp: shown in the HUD + console so a stale-cache session is
 // recognizable at a glance (a mixed old/new module graph once reproduced the
 // "restart from the sky every few seconds" loop with zero errors)
-const BUILD = '2026-12-06-AVENUE-FRAME-PACING';
+const BUILD = '2026-12-09-METRO-FRAME-PACING';
 console.log(`[build] ${BUILD}`);
 
 // ---------- coordinate convention (verified: case A — Blender FBX->glTF export_yup) ----------
@@ -1158,6 +1158,7 @@ function cutHolesFromGeometry(srcGeo, instanceMatrix, holeBoxes) {
   return outGeo;
 }
 
+const cutCityInteriors = makeGeometryHoleCutter([...METRO_ACCESS_VOIDS,MARKET_INTERIOR_VOID]);
 for (const [prefabName, list] of byPrefab) {
   const baked = bakePrefab(prefabName);
   if (!baked) {                                // pure-FX prefab (smoke/dust/clouds/air lanes)
@@ -1274,20 +1275,20 @@ for (const [prefabName, list] of byPrefab) {
       for (const pl of group) {
         const translation = mat.name === 'CP_Deck' ? adjustGroundPlacement(pl, mat.name).t : pl.t;
         const matrix = new THREE.Matrix4().compose(convPos(translation),convQuat(pl.r),_s.fromArray(pl.s));
-        const cut = cutMetroAccesses(geo,matrix);
+        const cut = cutCityInteriors(geo,matrix);
         if (!cut) {
           instances.push(matrix);
           continue;
         }
         if (!cut.getAttribute('position').count) { cut.dispose(); continue; }
-        const pavement = new THREE.InstancedMesh(cut,material,1);
-        pavement.userData.prefab = prefabName;
-        pavement.userData.skipCollide = [true];
-        pavement.setMatrixAt(0,matrix);
-        pavement.instanceMatrix.needsUpdate = true;
-        pavement.computeBoundingSphere();
-        if (mat.transparent) pavement.renderOrder = 2;
-        world.add(pavement);
+        const cutInstance = new THREE.InstancedMesh(cut,material,1);
+        cutInstance.userData.prefab = prefabName;
+        cutInstance.userData.skipCollide = [true];
+        cutInstance.setMatrixAt(0,matrix);
+        cutInstance.instanceMatrix.needsUpdate = true;
+        cutInstance.computeBoundingSphere();
+        if (mat.transparent) cutInstance.renderOrder = 2;
+        world.add(cutInstance);
         drawMeshes++;
       }
       if (!instances.length) continue;
@@ -2151,8 +2152,13 @@ const ctrl = new Controller(bw, playerGroundAt, castRay, {
   onReset: () => doDive(true, 'KeyR'),
 }, {
   groundStepLimit: pos => metroService?.inside ? .24 : level7.groundStepLimit(pos),
+  groundSpeedCap: (pos, speed) => metroService?.stairSpeedCap(pos, speed),
   resolveSolidMotion: (player,origin) => {
-    if (!metroService?.inside && world.visible) population?.resolvePlayerMotion(player,origin);
+    metroService?.resolvePlayerMotion(origin);
+    if (!metroService?.inside && world.visible) {
+      neonMarket.resolvePlayerMotion(player,origin);
+      population?.resolvePlayerMotion(player,origin);
+    }
   },
 });
 const input = new Input(renderer.domElement);
@@ -2204,7 +2210,7 @@ mergeStaticAssembly(level7.interiorGroup, {
   excludePredicate: m => level7CollisionSet.has(m),
 });
 
-const neonMarket = await buildNeonMarket({ THREE, scene, world, bw, MAXANISO });
+const neonMarket = await buildNeonMarket({ scene, world, bw, renderer, MAXANISO });
 world.add(neonMarket.group);
 // Lay a matte sidewalk across the storefront on top of the existing asphalt.
 // Keep the paving in the ground raycast alongside the original street.
@@ -2258,13 +2264,10 @@ world.add(neonMarket.group);
   sidewalk.receiveShadow = true;
   world.add(sidewalk);
 }
-interiorCollisionMeshes.push(...neonMarket.collisionMeshes);
 neonMarket.group.updateMatrixWorld(true);
-const marketCollisionSet = new Set(neonMarket.collisionMeshes);
 mergeStaticAssembly(neonMarket.group, {
   replaceInPlace: true,
   excludePredicate: m => {
-    if (marketCollisionSet.has(m)) return true;
     let p = m.parent;
     while (p) {
       if (p.isBone || p.isSkinnedMesh) return true;
@@ -2317,13 +2320,16 @@ const streetLights = Array.from({ length: 4 }, () => {
   return light;
 });
 function updateStreetLights() {
+  if (!world.visible) {
+    for (const light of streetLights) light.visible = false;
+    return;
+  }
   for (const source of streetLampSources) source.distance = camera.position.distanceTo(source.position);
   streetLampSources.sort((a, b) => a.distance - b.distance);
   const intensity = presetName === 'day' ? 0 : presetName === 'night' ? 135 : 105;
-  const nearby = intensity > 0 && streetLampSources[0]?.distance < 42;
   for (const [i, light] of streetLights.entries()) {
     const source = streetLampSources[i];
-    light.visible = nearby && Boolean(source);
+    light.visible = intensity > 0 && source?.distance < 42;
     if (!light.visible) continue;
     light.position.copy(source.position);
     light.target.position.copy(source.target);
@@ -2337,7 +2343,7 @@ function setLightZone(z, on) {
 function updateLightZones() {
   for (const z of lightZones) {
     const d = camera.position.distanceTo(z.center);
-    const on = z.on ? d < z.radius + 10 : d < z.radius;   // 10 m hysteresis
+    const on = world.visible && (z.on ? d < z.radius + 10 : d < z.radius);   // 10 m hysteresis
     if (on !== z.on) setLightZone(z, on);
   }
 }
@@ -2786,6 +2792,7 @@ let population = PERF.get('population') === 'off' ? null : await createMegapolis
   markers: SCENE.placements.filter(pl => pl.p === 'CP_AirTrafficLane').map(pl => convPos(pl.t)),
 });
 await fountain.addParents(population?.people ?? [], renderer);
+await neonMarket.addCustomers(population?.people ?? []);
 metroService = await createMetroService({
   scene, world, bw, ctrl, rig, input, population, bakePrefab, showMsg,
   facePlayer: yaw => { chosen.yaw = yaw; },
@@ -2796,7 +2803,6 @@ if (memoryHUD && population) memoryHUD.populationLine = () => population.diagnos
 
 // ---------- loop ----------
 const camDir = new THREE.Vector3();
-const walkStart = new THREE.Vector3();
 let frames = 0, fpsT = performance.now();
 let menuT = 0;
 const clock = new THREE.Clock();
@@ -2827,20 +2833,27 @@ function updatePlayerControls(dt) {
   rig.forward(camDir, input);
   const interactionLocked = updateTravelInteraction(dt);
   if (!interactionLocked && phase === 'play') {
-    walkStart.copy(ctrl.pos);
     ctrl.update(dt, metroService.playerInput, input.yaw, camDir);
-    metroService.finishWalk(walkStart);
+    metroService.finishWalk();
   }
 }
 
-function updatePlayerAvatar(dt) {
+const stairAvatarPosition = new THREE.Vector3();
+function updatePlayerPresentation(dt) {
+  const stairY = metroService.stairVisualHeight();
+  updatePlayerAvatar(dt, stairY);
+  rig.update(dt, input, ctrl, stairY, metroService.stairFraming());
+}
+
+function updatePlayerAvatar(dt, stairY) {
   if (!chosen) return;
   const furniture = metroService.seatedPose ?? activeFurnitureInteraction;
   chosen.update({
     dt,
     mode: ctrl.mode,
-    pos: ctrl.pos,
+    pos: stairY === undefined ? ctrl.pos : stairAvatarPosition.set(ctrl.pos.x, stairY, ctrl.pos.z),
     vel: ctrl.vel,
+    matchWalkPace: stairY !== undefined,
     anchor: ctrl.webOn ? ctrl.anchor : null,
     webOn: ctrl.webOn,
     webHand: ctrl.webHand,
@@ -2855,68 +2868,14 @@ function updatePlayerAvatar(dt) {
   });
 }
 
-function animate() {
-  if (worldDisposed) return;
-  requestAnimationFrame(animate);
-  const dt = Math.min(clock.getDelta(), 0.05);
-  if (neonMarket) neonMarket.update(dt);
-
-  if (phase === 'menu') {
-    // aerial menu: slow orbit high above the dive drop point, night city
-    // below — startGame spawns the diver right here, so the camera-rig blend
-    // carries this exact shot straight into the plunge
-    menuT += dt * 0.045;
-    const cx = startPos.x + 25, cz = startPos.z - 2;    // == doDive drop point
-    camera.position.set(cx + Math.sin(menuT) * 26, 398 + Math.sin(menuT * 0.6) * 7,
-                        cz + Math.cos(menuT) * 26);
-    camera.lookAt(cx - 130, 322, cz + 8);               // down the street, horizon high in frame
-    for (const g in players) players[g].mixer?.update(dt);
-  } else {
-    updatePlayerControls(dt);
-    updateApartmentWardrobe();
-    updatePlayerAvatar(dt);
-    rig.update(dt, input, ctrl);
-    if (window.__freeCam && window.__fcPos) {   // debug screenshots: let __tp/__lookAt own the camera
-      camera.position.copy(window.__fcPos);
-      if (window.__fcLook) camera.lookAt(...window.__fcLook);
-    }
-    // void rescue: only deep free-fall counts — the metro level sits at y≈-20…-26
-    // and must stay walkable. Snap back to the last solid stand instead of a full
-    // sky re-dive (unpaved gaps exist at several levels; re-diving felt like a
-    // forced restart loop).
-    if (phase === 'play' && !metroService.inside && (ctrl.pos.y < -80 ||
-        (ctrl.pos.y < -32 && ctrl.mode === 'air' && ctrl.vel.y < -18))) {
-      if (ctrl.hasSafe) {
-        console.log(`[rescue] from=(${ctrl.pos.x.toFixed(0)},${ctrl.pos.y.toFixed(0)},${ctrl.pos.z.toFixed(0)}) ` +
-                    `to=(${ctrl.lastSafe.x.toFixed(0)},${ctrl.lastSafe.y.toFixed(1)},${ctrl.lastSafe.z.toFixed(0)})`);
-        ctrl.rescueTo(ctrl.lastSafe);
-        rig.initialized = false;
-        const f = $('fade');
-        f.style.opacity = '0.85';
-        setTimeout(() => { f.style.opacity = '0'; }, 380);
-        showMsg('已拉回附近的安全点', 1.6);
-      } else doDive(true, 'void-nosafe');
-    }
-    input.endFrame();
-
-    const speed = metroService.riding ? metroService.speed : ctrl.vel.length();
-    statsEl.speed.textContent = Math.round(speed * 3.6);
-    statsEl.height.textContent = Math.max(0, Math.round(ctrl.pos.y));
-    statsEl.state.textContent = metroService.riding ? 'Métro M2' : MODE_CN[ctrl.mode] || ctrl.mode;
-    if (msgTimer > 0) {
-      msgTimer -= dt;
-      if (msgTimer <= 0) $('msg').style.opacity = '0';
-    }
+function updateCityShadows() {
+  if (!world.visible) {
+    // Keep the directional lights for the metro, but leave the street
+    // cascades idle. Refresh them when the street comes back into view.
+    for (const { shadow } of cityShadows) shadow.needsUpdate = false;
+    previousShadowView.set(Infinity, Infinity, Infinity);
+    return;
   }
-
-  if (phase !== 'pause') population?.update(dt, ctrl.pos, camera, inApartment || metroService.inside || phase === 'menu');
-  skyDome.position.copy(camera.position);
-  for (const c of cloudMeshes) c.quaternion.copy(camera.quaternion);   // clouds = billboards
-  skyUniforms.uTime.value += dt;
-  updateLightZones();
-  updateStreetLights();
-  fountain.update(phase==='pause'?0:dt,camera,renderer.domElement.height);
-  updateBuildingDetailVisibility();
   // Stagger shadow draws. The overlapping cascades already cover small camera
   // movements, while turns and cuts refresh the near view without waiting.
   const shadowTime = performance.now();
@@ -2950,8 +2909,73 @@ function animate() {
   }
   previousShadowView.copy(camera.position);
   previousShadowRotation.copy(camera.quaternion);
-  camera.updateMatrixWorld();
   csm.update();
+}
+
+function animate() {
+  if (worldDisposed) return;
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  if (phase === 'menu') {
+    // aerial menu: slow orbit high above the dive drop point, night city
+    // below — startGame spawns the diver right here, so the camera-rig blend
+    // carries this exact shot straight into the plunge
+    menuT += dt * 0.045;
+    const cx = startPos.x + 25, cz = startPos.z - 2;    // == doDive drop point
+    camera.position.set(cx + Math.sin(menuT) * 26, 398 + Math.sin(menuT * 0.6) * 7,
+                        cz + Math.cos(menuT) * 26);
+    camera.lookAt(cx - 130, 322, cz + 8);               // down the street, horizon high in frame
+    for (const g in players) players[g].mixer?.update(dt);
+  } else {
+    updatePlayerControls(dt);
+    updateApartmentWardrobe();
+    updatePlayerPresentation(dt);
+    if (window.__freeCam && window.__fcPos) {   // debug screenshots: let __tp/__lookAt own the camera
+      camera.position.copy(window.__fcPos);
+      if (window.__fcLook) camera.lookAt(...window.__fcLook);
+    }
+    // void rescue: only deep free-fall counts — the metro level sits at y≈-20…-26
+    // and must stay walkable. Snap back to the last solid stand instead of a full
+    // sky re-dive (unpaved gaps exist at several levels; re-diving felt like a
+    // forced restart loop).
+    if (phase === 'play' && !metroService.inside && (ctrl.pos.y < -80 ||
+        (ctrl.pos.y < -32 && ctrl.mode === 'air' && ctrl.vel.y < -18))) {
+      if (ctrl.hasSafe) {
+        console.log(`[rescue] from=(${ctrl.pos.x.toFixed(0)},${ctrl.pos.y.toFixed(0)},${ctrl.pos.z.toFixed(0)}) ` +
+                    `to=(${ctrl.lastSafe.x.toFixed(0)},${ctrl.lastSafe.y.toFixed(1)},${ctrl.lastSafe.z.toFixed(0)})`);
+        ctrl.rescueTo(ctrl.lastSafe);
+        rig.initialized = false;
+        const f = $('fade');
+        f.style.opacity = '0.85';
+        setTimeout(() => { f.style.opacity = '0'; }, 380);
+        showMsg('已拉回附近的安全点', 1.6);
+      } else doDive(true, 'void-nosafe');
+    }
+    input.endFrame();
+
+    const speed = metroService.riding ? metroService.speed : ctrl.vel.length();
+    statsEl.speed.textContent = Math.round(speed * 3.6);
+    statsEl.height.textContent = Math.max(0, Math.round(ctrl.pos.y));
+    statsEl.state.textContent = metroService.riding ? 'Métro M2' : MODE_CN[ctrl.mode] || ctrl.mode;
+    if (msgTimer > 0) {
+      msgTimer -= dt;
+      if (msgTimer <= 0) $('msg').style.opacity = '0';
+    }
+  }
+
+  if (world.visible) {
+    neonMarket.update(phase==='pause' ? 0 : dt,camera,ctrl.pos);
+    if (phase !== 'pause') population?.update(dt, ctrl.pos, camera, inApartment || metroService.inside || phase === 'menu');
+    updateBuildingDetailVisibility();
+  }
+  skyDome.position.copy(camera.position);
+  for (const c of cloudMeshes) c.quaternion.copy(camera.quaternion);   // clouds = billboards
+  skyUniforms.uTime.value += dt;
+  updateLightZones();
+  updateStreetLights();
+  fountain.update(phase==='pause'?0:dt,camera,renderer.domElement.height);
+  camera.updateMatrixWorld();
+  updateCityShadows();
   if (world.visible) level7.bathroom.updateMirror(camera);
   const mirrorVisible = world.visible && level7.bathroom.mirror.visible;
   const restoreLocalLights = updateLightSlots(mirrorVisible ? null : camera);
@@ -2995,8 +3019,8 @@ async function showMenu() {
     ...Object.values(ormCache), ...Object.values(charOrmCache), ...clonedTextures,
   ]);
   const streetModels = population?.people.map(person => person.model) ?? [];
-  for (const model of streetModels) {
-    model.traverse(object => {
+  for (const root of [...streetModels, neonMarket.group, metroService.root]) {
+    root.traverse(object => {
       if (object.isSkinnedMesh) {
         const skeleton = object.skeleton;
         if (!skeleton.boneTexture) skeleton.computeBoneTexture();
@@ -3034,6 +3058,8 @@ async function showMenu() {
       // Linking can finish before the first synchronous uniform/attribute query.
       // Resolve those locations while the loading screen is still visible.
       for (const program of renderer.info.programs) program.getUniforms();
+      warmModels.visible = false;
+      metroService.warmGeometry(renderer, camera, updateLightSlots);
     } catch (error) {
       console.warn('City shader warm-up', error);
     } finally {
@@ -3089,6 +3115,7 @@ registerWorldLifecycle('city', {
   onDispose: () => {
     worldDisposed = true;
     metroService?.dispose();
+    neonMarket.dispose();
     population?.dispose();
     population = null;
     fountain?.dispose();

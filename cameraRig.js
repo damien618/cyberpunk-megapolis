@@ -72,7 +72,7 @@ export class CameraRig {
     return out.set(-sy * cp, sp, -cy * cp);
   }
 
-  update(dt, input, ctrl) {
+  update(dt, input, ctrl, visualY = ctrl.pos.y, stairFraming = 0) {
     const cam = this.camera;
     const speed = ctrl.vel.length();
     const speedN = Math.min(1, speed / 52);
@@ -95,6 +95,7 @@ export class CameraRig {
     }
 
     _look.copy(ctrl.pos);
+    _look.y = visualY;
     if (ctrl.furnitureCamera?.target) _look.copy(ctrl.furnitureCamera.target);
     _look.y += ctrl.mode === 'lie' ? (ctrl.furnitureCamera?.lookHeight ?? 0.35)
       : ctrl.mode === 'sit' ? (ctrl.furnitureCamera?.lookHeight ?? 1.05)
@@ -138,6 +139,11 @@ export class CameraRig {
     else if (ctrl.mode === 'ride') targetDist = 5.2;
     else if (ctrl.mode === 'kneel') targetDist = 2.4;
     else if (ctrl.mode === 'lie') targetDist = ctrl.furnitureCamera?.distance ?? 2.35;
+    else if (stairFraming > 0) {
+      // Shorten the boom before entering the flight, so it doesn't snap from
+      // across the landing to the middle of the stairs when the slope catches it.
+      targetDist = THREE.MathUtils.lerp(targetDist, 1.8, stairFraming);
+    }
     this.dist += (targetDist - this.dist) * (1 - Math.exp(-4 * dt));
     const floor = this.cameraFloor?.(ctrl, sideView);
     if (Number.isFinite(floor)) {

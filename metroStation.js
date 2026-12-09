@@ -2,7 +2,7 @@
 // tracks at Z=0 and the stairs rising behind the shops at positive Z.
 import * as THREE from 'three';
 import { mergeStaticAssembly } from './src/batching/StaticAssemblyMerger.js';
-import { ceramicTiles, mineralSurface, stationPoster, tactilePaving } from './metroFinishes.js';
+import { benchTimber, ceramicTiles, mineralSurface, stationPoster, tactilePaving } from './metroFinishes.js';
 import { buildMetroTrain } from './metroTrain.js';
 import { createKioskStock } from './metroKiosk.js';
 import { createBolMinuteDisplay } from './metroBolMinute.js';
@@ -238,6 +238,84 @@ export function buildMetroStairs(scene, stationBoxes, streetBoxes) {
   return METRO_ACCESSES.map(layout => buildMetroAccess(scene,stationBoxes,streetBoxes,layout,{box,batch,solid,lamp,sign}));
 }
 
+const BENCH_WIDTH = 3.55;
+const BENCH_SUPPORT_X = 1.47;
+
+function benchParts() {
+  const slatDepth = .113, slatHeight = .046, bevel = .008;
+  const halfWidth = BENCH_WIDTH/2-bevel, halfDepth = slatDepth/2-bevel;
+  const profile = new THREE.Shape();
+  profile.moveTo(-halfWidth,-halfDepth);
+  profile.lineTo(halfWidth,-halfDepth);
+  profile.lineTo(halfWidth,halfDepth);
+  profile.lineTo(-halfWidth,halfDepth);
+  profile.closePath();
+  const slat = new THREE.ExtrudeGeometry(profile,{
+    depth:slatHeight-2*bevel, bevelSize:bevel, bevelThickness:bevel, bevelSegments:2,
+  }).translate(0,0,bevel-slatHeight/2).rotateX(-Math.PI/2);
+  const {position,uv} = slat.attributes;
+  for (let i=0; i<position.count; i++) {
+    const cross = position.getZ(i)+position.getY(i)*.6;
+    uv.setXY(i,.5+position.getX(i)/BENCH_WIDTH,.5+cross/(slatDepth+slatHeight*.6));
+  }
+
+  // Two cast end frames: wide at the seat, tapering to a bolted plinth.
+  const frame = new THREE.Shape();
+  frame.moveTo(-.30,.375);
+  frame.lineTo(.28,.375);
+  frame.quadraticCurveTo(.34,.375,.31,.31);
+  frame.lineTo(.163,.058);
+  frame.quadraticCurveTo(.151,.037,.12,.037);
+  frame.lineTo(-.15,.037);
+  frame.quadraticCurveTo(-.18,.037,-.19,.068);
+  frame.lineTo(-.32,.32);
+  frame.quadraticCurveTo(-.347,.375,-.30,.375);
+  const opening = new THREE.Path();
+  opening.moveTo(-.22,.306);
+  opening.lineTo(-.129,.109);
+  opening.quadraticCurveTo(-.122,.091,-.106,.091);
+  opening.lineTo(.089,.091);
+  opening.quadraticCurveTo(.106,.091,.116,.11);
+  opening.lineTo(.227,.306);
+  opening.closePath();
+  frame.holes.push(opening);
+  const foot = new THREE.ExtrudeGeometry(frame,{
+    depth:.056, bevelSize:.006, bevelThickness:.006, bevelSegments:1, curveSegments:4,
+  }).translate(0,0,-.028).rotateY(-Math.PI/2);
+  return {slat,foot,wood:benchTimber()};
+}
+
+function platformBench(parent,x,z,parts,{steel,dark,accent}) {
+  const bench = new THREE.Group();
+  bench.position.set(x,0,z);
+  // The two platforms face their respective tracks.
+  if (z>0) bench.rotation.y = Math.PI;
+  parent.add(bench);
+  const b = (...args) => box(bench,...args);
+  const piece = (geometry,material,x,y,z,tilt=0) => {
+    const mesh = new THREE.Mesh(geometry,material);
+    mesh.position.set(x,y,z);
+    mesh.rotation.x = tilt;
+    bench.add(mesh);
+  };
+  b(0,.375,0,3.31,.062,.43,dark);
+  b(0,.385,.220,3.18,.023,.012,accent);
+  for (let i=0; i<4; i++) piece(parts.slat,parts.wood,0,.433,(i-1.5)*.127);
+  for (let i=0; i<3; i++) piece(parts.slat,parts.wood,0,.625+i*.126,-.228-i*.022,Math.PI/2-.16);
+
+  for (const side of [-1,1]) {
+    const end = side*BENCH_SUPPORT_X;
+    piece(parts.foot,dark,end,0,0);
+    b(end,.019,-.02,.19,.038,.46,steel);
+    for (const bolt of [-.195,.153]) b(end,.042,bolt,.04,.012,.036,dark);
+    b(end,.663,-.274,.068,.59,.068,dark).rotation.x = -.16;
+    b(end,.543,-.196,.066,.20,.052,steel).rotation.x = .10;
+    b(end,.588,-.085,.086,.045,.28,dark);
+    b(end,.613,-.085,.092,.019,.26,accent);
+    b(end,.513,.042,.068,.135,.048,dark);
+  }
+}
+
 export function buildMetroScenery(root, bw) {
   const tile = ceramicTiles();
   const wall = tile.clone();
@@ -256,6 +334,7 @@ export function buildMetroScenery(root, bw) {
   const posters = [stationPoster(true), stationPoster(false)];
   const stockKiosk = createKioskStock();
   const stockBolMinute = createBolMinuteDisplay();
+  const bench = benchParts();
   function barrier(x,y,z,w,h,d, extra = {}) {
     bw.add({ x0:x-w/2, x1:x+w/2, z0:z-d/2, z1:z+d/2, y0:DECK+y-h/2, y1:DECK+y+h/2,
       collide:true, prop:true, ...extra });
@@ -360,7 +439,12 @@ export function buildMetroScenery(root, bw) {
       b(end-side*.33,1.39,1.98,.075,.09,.08,signal);
       b(end-side*.34,1.21,1.98,.075,.075,.075,steel);
     }
-    const rearSpans = layout.rotated ? [[-half,layout.turn-s.x],[layout.exitSide-s.x,half]] : [[-half,half]];
+    // End the wall and its bands inside the return walls of the corridor.
+    // A flush edge would overlay their end faces on the visible tiles.
+    const joinInset = .05;
+    const rearSpans = layout.rotated
+      ? [[-half,layout.turn-s.x-joinInset],[layout.exitSide-s.x+joinInset,half]]
+      : [[-half,half]];
     for (const [left,right] of rearSpans) {
       const x = (left+right)/2, width = right-left;
       block(x,1.28,12.06,width,2.56,.23,wall);
@@ -393,11 +477,13 @@ export function buildMetroScenery(root, bw) {
       const chartX=x-Math.sign(x)*3.95;
       mountedSign(hall,chartX,1.77,11.86,1.82,1.11,.132,silver,
         'M2    ━●━●━','PLAN DE LIGNE','#acd8db',true);
-      block(x,.49,9.85,3.66,.15,.63,wood);
-      b(x,.88,10.12,3.66,.51,.10,frieze);
-      for (const dx of [-1.40,1.40]) b(x+dx,.23,9.85,.13,.46,.48,steel);
-      b(x,.48,-10.55,3.66,.16,.63,wood);
-      b(x,.88,-10.82,3.66,.53,.10,frieze);
+      for (const z of [9.94,-10.66]) {
+        platformBench(hall,x,z,bench,{steel,dark,accent:frieze});
+        const back = z+Math.sign(z)*.26;
+        barrier(s.x+x,.393,z,BENCH_WIDTH,.132,.54);
+        barrier(s.x+x,.715,back,BENCH_WIDTH,.46,.14);
+        for (const side of [-1,1]) barrier(s.x+x+side*BENCH_SUPPORT_X,.18,z,.19,.36,.56);
+      }
     }
     boards.push(mountedSign(hall,0,3.34,4.36,4.45,.78,.128,dark,
       'M2   '+STOPS[1-idx].name,'PROCHAINE RAME','#ffc581'));
@@ -431,6 +517,8 @@ export function buildMetroScenery(root, bw) {
     }
     batch(hall);
   }
+  bench.slat.dispose();
+  bench.foot.dispose();
 
   const subwayTools = {box,batch,solid,lamp,sign};
   const shuttle=buildMetroTrain(root,false,subwayTools);

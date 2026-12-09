@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { segmentAABB } from './cityBoxes.js?v=3';
 import { ceramicTiles, mineralSurface } from './metroFinishes.js';
 
 export const METRO_PLATFORM_Y = -4.8;
@@ -38,26 +39,29 @@ const eastGatePassage = {
 };
 const eastMouthCut = {...EAST_ACCESS.mouth,x0:EAST_ACCESS.mouth.x0-.175,x1:EAST_ACCESS.mouth.x1+.175};
 export const METRO_ACCESS_VOIDS = [eastGatePassage,eastMouthCut,eastBelowStreet,WEST_ACCESS.mouth];
-const accessBoxes = METRO_ACCESS_VOIDS.map(({x0,x1,y0,y1,z0,z1}) =>
-  new THREE.Box3(new THREE.Vector3(x0,y0,z0),new THREE.Vector3(x1,y1,z1)));
-
-export function cutMetroAccesses(geometry,matrix) {
-  if (!geometry.boundingBox) geometry.computeBoundingBox();
-  const bounds = geometry.boundingBox.clone().applyMatrix4(matrix);
-  let current = geometry;
-  for (const [i,hole] of accessBoxes.entries()) {
-    if (!bounds.intersectsBox(hole)) continue;
-    const cut = cutVolume(current,matrix,METRO_ACCESS_VOIDS[i],hole);
-    if (!cut) continue;
-    if (current !== geometry) current.dispose();
-    current = cut;
-    if (!cut.getAttribute('position').count) break;
-  }
-  return current === geometry ? null : current;
+export function makeGeometryHoleCutter(volumes) {
+  const boxes = volumes.map(({x0,x1,y0,y1,z0,z1}) =>
+    new THREE.Box3(new THREE.Vector3(x0,y0,z0),new THREE.Vector3(x1,y1,z1)));
+  return (geometry,matrix) => {
+    if (!geometry.boundingBox) geometry.computeBoundingBox();
+    const bounds = geometry.boundingBox.clone().applyMatrix4(matrix);
+    let current = geometry;
+    for (const [i,hole] of boxes.entries()) {
+      if (!bounds.intersectsBox(hole)) continue;
+      const cut = cutVolume(current,matrix,volumes[i],hole);
+      if (!cut) continue;
+      if (current !== geometry) current.dispose();
+      current = cut;
+      if (!cut.getAttribute('position').count) break;
+    }
+    return current === geometry ? null : current;
+  };
 }
 
-// Split triangles at the actual edges of the stairwell. This preserves the
-// pavement and its UVs on both sides, including paving modules that span it.
+export const cutMetroAccesses = makeGeometryHoleCutter(METRO_ACCESS_VOIDS);
+
+// Split triangles at the opening edges to preserve all geometry and UVs
+// outside the cut, even when a single paving module spans the whole opening.
 function cutVolume(geometry, matrix, h, hole) {
   const planes = [[0,h.x0,1],[0,h.x1,-1],[1,h.y0,1],[1,h.y1,-1],[2,h.z0,1],[2,h.z1,-1]];
   const position=geometry.getAttribute('position'), index=geometry.index;
@@ -137,6 +141,22 @@ export function buildMetroAccess(scene, stationBoxes, streetBoxes, layout, {box,
   const roofTop = ceiling + .24;
   const underpass = top - 12*tread;
   const vestibuleCeiling = landingY + 2.8;
+  const slope = landingY/(top-bottom);
+  const slopeHeight = along => slope*(top-along);
+
+  // Test the camera against a smooth slab in slope-relative coordinates.
+  // Testing against each riser made the boom repeatedly snap in and ease out.
+  const cameraRamp = {x0:bottom,x1:top,y0:-.28-rise-.12,y1:.16,z0,z1};
+  const cameraFrom = new THREE.Vector3(), cameraTo = new THREE.Vector3();
+  function toRampSpace(point,out) {
+    const along = layout.localX(point.x,point.z);
+    return out.set(along,point.y-slopeHeight(along),layout.localZ(point.x,point.z));
+  }
+  stationBoxes.add({
+    ...layout.bounds(bottom,top,z0,z1),
+    y0:landingY+cameraRamp.y0,y1:cameraRamp.y1,collide:true,groundOnly:true,
+    cameraSurface: (from,to) => segmentAABB(toRampSpace(from,cameraFrom),toRampSpace(to,cameraTo),cameraRamp,0),
+  });
 
   function block(x0,x1,y0,y1,z0,z1,material,collision=false,street=false) {
     box(stairs,(x0+x1)/2,(y0+y1)/2,(z0+z1)/2,x1-x0,y1-y0,z1-z0,material);
@@ -149,7 +169,7 @@ export function buildMetroAccess(scene, stationBoxes, streetBoxes, layout, {box,
     const x0 = top - (i+1)*tread, x1 = top - i*tread;
     const y = -(i+1)*rise;
     block(x0,x1,y-.28,y,z0,z1,stone);
-    stationBoxes.add({...layout.bounds(x0,x1,z0,z1),y0:y-.28,y1:y,collide:true,groundOnly:true,prop:true});
+    stationBoxes.add({...layout.bounds(x0,x1,z0,z1),y0:y-.28,y1:y,collide:true,groundOnly:true,camBlock:false,prop:true});
     box(stairs,x0+.02,y+.008,center,.04,.014,2*half-.07,i===0 || i===STEPS-1 ? yellow : trim);
     for (const side of [-1,1]) {
       const edge = center + side*half;
@@ -175,8 +195,10 @@ export function buildMetroAccess(scene, stationBoxes, streetBoxes, layout, {box,
   block(landingBack,bottom,landingY-.24,landingY,z0,exitSide,stone);
   block(bottom,exit,landingY-.24,landingY,turn,exitSide,stone);
   block(landingBack-.18,landingBack,METRO_PLATFORM_Y,ceiling+.24,z0-.18,exitSide+.18,tile,true);
-  block(landingBack,bottom,METRO_PLATFORM_Y,ceiling+.24,z0-.18,z0,tile,true);
-  block(landingBack,exit,METRO_PLATFORM_Y,vestibuleCeiling+.24,exitSide,exitSide+.18,tile,true);
+  // Cap the tiled walls with the graphite lintels rather than overlapping them.
+  // Their front and side faces otherwise compete for the same depth.
+  block(landingBack,bottom,METRO_PLATFORM_Y,ceiling,z0-.18,z0,tile,true);
+  block(landingBack,exit,METRO_PLATFORM_Y,vestibuleCeiling,exitSide,exitSide+.18,tile,true);
   block(landingBack,bottom,ceiling,ceiling+.24,z0-.18,turn,graphite,true);
   block(bottom,bottom+.18,METRO_PLATFORM_Y,ceiling+.24,z1,turn,tile,true);
   block(bottom,exit,METRO_PLATFORM_Y,vestibuleCeiling+.24,turn-.18,turn,tile,true);
@@ -193,18 +215,44 @@ export function buildMetroAccess(scene, stationBoxes, streetBoxes, layout, {box,
   sign(stairs,exit+.015,landingY+2.49,(turn+exitSide)/2,1.78,.40,'↑  Sortie',layout.name.toUpperCase(),'#b4d7f0');
   stairs.children.at(-1).rotation.y = Math.PI/2;
   batch(stairs);
+  function flightHeightAt(x,z) {
+    if (x < bottom || x >= top || z < z0 || z > z1) return null;
+    return -rise*Math.min(STEPS,Math.floor((top-x)/tread)+1);
+  }
   function heightAt(worldX,worldZ) {
     const x = layout.localX(worldX,worldZ), z = layout.localZ(worldX,worldZ);
-    if (z >= z0 && z <= z1) {
-      if (x >= top && x <= streetLanding) return 0;
-      if (x >= bottom && x < top) return -rise*Math.min(STEPS,Math.floor((top-x)/tread)+1);
-    }
+    if (z >= z0 && z <= z1 && x >= top && x <= streetLanding) return 0;
+    const treadY = flightHeightAt(x,z);
+    if (treadY !== null) return treadY;
     if (x >= landingBack && x < bottom && z >= z0 && z <= exitSide) return landingY;
     if (x >= bottom && x <= exit && z >= turn && z <= exitSide) return landingY;
     return null;
   }
   return {
     heightAt,
+    flightHeightAt(x,z) {
+      return flightHeightAt(layout.localX(x,z),layout.localZ(x,z));
+    },
+    visualHeight({x,y,z}) {
+      const along = layout.localX(x,z);
+      const treadY = flightHeightAt(along,layout.localZ(x,z));
+      if (treadY === null || Math.abs(y-treadY) > .02) return;
+      // Pass through the centre of each tread and join the landings at their
+      // exact heights. Only the rendered avatar and camera use this profile.
+      const step = (top-along)/tread;
+      const centre = .5 * THREE.MathUtils.smoothstep(step,0,1) *
+        THREE.MathUtils.smoothstep(STEPS-step,0,1);
+      return -rise*(step+centre);
+    },
+    distanceToFlight({x,y,z}) {
+      const across = layout.localZ(x,z);
+      if (across < z0 || across > z1) return Infinity;
+      const along = layout.localX(x,z);
+      const onFlight = THREE.MathUtils.clamp(along,bottom,top);
+      // The corridor also crosses underneath part of the stairs.
+      if (Math.abs(y-slopeHeight(onFlight)) > .48) return Infinity;
+      return Math.abs(along-onFlight);
+    },
     isStreetSide(x,y,z) {
       const treadY = heightAt(x,z);
       return layout.localZ(x,z) < turn && treadY !== null && y >= treadY-.34;

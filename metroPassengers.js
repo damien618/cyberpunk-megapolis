@@ -1,23 +1,26 @@
 import * as THREE from 'three';
 import {cloneSkinned} from './crowd.js?v=68';
+import {createPedestrianContacts} from './megapolisPedestrianCollision.js';
 import {createDistantWalkers} from './megapolisDistantWalkers.js';
 import {makeTrack} from './megapolisRoutes.js';
 import {METRO_ACCESSES} from './metroAccess.js';
 import {DECK, STOPS} from './metroStation.js';
-import {CABIN_FLOOR, DOORS} from './metroTrain.js';
+import {CABIN_FLOOR, CABIN_WALL_Z, DOORS} from './metroTrain.js';
 
 const DOOR = DOORS[0];
 const AISLE_Z = .48;
 const PACE = 1.58;
 const STAIR_PACE = 1.08;
 const BOARDING_START = 5.2;
+const PASSENGER_RADIUS = .29, PASSENGER_HEIGHT = 1.75;
+const DOOR_CLEARANCE = PASSENGER_RADIUS+.01;
 
 function buildRoutes(stop, access) {
   const {x} = STOPS[stop];
   const local = (along, across) => access.rotated ? [across,-along] : [along,across];
   const across = (access.turn + access.exitSide)/2;
   const corridor = side => {
-    const lane = access.center+side*.33;
+    const lane = access.center+side*.45;
     const turn = access.bottom-.78+side*.24;
     return [
       ...(access.rotated ? [[x+DOOR,4.6+side*.52],[across+side*.38,6.12]] :
@@ -54,6 +57,7 @@ export async function createMetroPassengers(scene, underground, stairs, sources)
   stairRoot.name = 'M2 · Passagers dans les escaliers';
   stairRoot.position.y = DECK;
   scene.add(stairRoot);
+  const shadowReceivers = [];
   const people = [0,1,0].map((stop,i) => {
     const p = {
       index:i, stop, state:i===2?'riding':'arriving', distance:i===0?2.2:i===1?7.8:0, leaveDelay:0,
@@ -64,6 +68,11 @@ export async function createMetroPassengers(scene, underground, stairs, sources)
       const source = sources[(i*2)%sources.length];
       p.model = cloneSkinned(source.group);
       p.model.position.set(0,0,0);
+      p.model.traverse(object => {
+        if (!object.receiveShadow) return;
+        shadowReceivers.push(object);
+        object.receiveShadow = false;
+      });
       p.mixer = new THREE.AnimationMixer(p.model);
       p.walk = p.mixer.clipAction(source.walk.getClip()).play();
       p.idle = p.mixer.clipAction(source.idle.getClip()).play();
@@ -76,30 +85,50 @@ export async function createMetroPassengers(scene, underground, stairs, sources)
   });
   const fallback = sources.length ? null : await createDistantWalkers(people.length);
   if (fallback) group.add(fallback.mesh);
-  const direction = new THREE.Vector3();
+  const direction = new THREE.Vector3(), next = new THREE.Vector3();
+  const playerPosition = new THREE.Vector3();
+  const contacts = createPedestrianContacts(PASSENGER_RADIUS,PASSENGER_HEIGHT,DECK);
+  let playerNearby = false, streetView = false, activeStation = null;
 
-  function walk(p, path, dt, stairsAtStart, stairsAtEnd) {
+  function walk(p, path, dt, stairsAtStart, stairsAtEnd, trainOffset=0, forward=1) {
     const stairLength = routes[p.stop].stairLength;
     const atStairs = distance => (stairsAtStart && distance < stairLength) ||
       (stairsAtEnd && path.length-distance < stairLength);
-    const previous = p.distance;
-    p.distance = Math.min(path.length,previous+dt*(atStairs(previous)?STAIR_PACE:PACE));
-    path.sample(p.distance,p.position,direction);
-    p.onStairs = atStairs(p.distance);
-    if (p.onStairs) {
-      p.position.y = (stairs[p.stop].heightAt(p.position.x,p.position.z) ?? 0)-DECK;
-    } else {
-      p.position.y = CABIN_FLOOR*THREE.MathUtils.clamp((2.02-p.position.z)/.37,0,1);
+    function sample(distance,position) {
+      path.sample(distance,position,direction);
+      position.x += trainOffset;
+      position.y = atStairs(distance)
+        ? (stairs[p.stop].heightAt(position.x,position.z) ?? 0)-DECK
+        : CABIN_FLOOR*THREE.MathUtils.clamp((2.02-position.z)/.37,0,1);
     }
-    const step = p.distance-previous;
+    const previous = p.distance;
+    p.distance = THREE.MathUtils.clamp(previous+forward*dt*(atStairs(previous)?STAIR_PACE:PACE),0,path.length);
+    const watchPlayer = playerNearby && (!streetView || (p.stop===activeStation && atStairs(p.distance)));
+    if (watchPlayer) sample(previous,p.position);
+    sample(p.distance,next);
+    if (watchPlayer) {
+      const fraction = contacts.limitStep(p.position,next,playerPosition);
+      // Stop on the route and resume from this distance when the way clears.
+      if (fraction<1) {
+        p.distance = THREE.MathUtils.lerp(previous,p.distance,fraction);
+        sample(p.distance,next);
+      }
+    }
+    p.position.copy(next);
+    p.onStairs = atStairs(p.distance);
+    const step = Math.abs(p.distance-previous);
     p.gaitSpeed = dt>0 ? step/dt : 0;
     p.stridePhase = (p.stridePhase+step/(p.walk ? p.walk.getClip().duration*p.strideSpeed : 1.35))%1;
-    const yaw = Math.atan2(direction.x,direction.z);
-    const delta = THREE.MathUtils.euclideanModulo(yaw-p.heading+Math.PI,2*Math.PI)-Math.PI;
-    p.heading += delta*(1-Math.exp(-9*dt));
-    return p.distance >= path.length;
+    if (step>0) {
+      const yaw = Math.atan2(forward*direction.x,forward*direction.z);
+      const delta = THREE.MathUtils.euclideanModulo(yaw-p.heading+Math.PI,2*Math.PI)-Math.PI;
+      p.heading += delta*(1-Math.exp(-9*dt));
+    }
+    return forward>0 ? p.distance>=path.length : p.distance<=0;
   }
 
+  const clearOfCabin = CABIN_WALL_Z+DOOR_CLEARANCE;
+  const insideCabin = CABIN_WALL_Z-DOOR_CLEARANCE;
   function advance(p, service, dt, close) {
     const {open, from, leg, t, x} = service;
     p.gaitSpeed = 0;
@@ -108,6 +137,15 @@ export async function createMetroPassengers(scene, underground, stairs, sources)
       p.state = 'leaving';
       p.stop = from;
       p.distance = 0;
+    }
+    if (p.state === 'leaving' && p.position.z <= insideCabin) {
+      // If someone blocks the aisle until departure, stay aboard and try
+      // again at the next stop, keeping the same place relative to the car.
+      if (!open) {
+        p.position.x = x+DOOR;
+        return;
+      }
+      p.stop = from;
     }
     const route = routes[p.stop];
     const lane = route.boarding[p.index];
@@ -119,9 +157,11 @@ export async function createMetroPassengers(scene, underground, stairs, sources)
     }
     if (p.state === 'waiting' && from===p.stop && open && t>=BOARDING_START &&
         t+lane.board.length/PACE+.35<close &&
-        !people.some(other => other.state==='boarding' || other.state==='riding')) {
+        !people.some(other => other.state==='boarding' || other.state==='riding' ||
+          (other.state==='leaving' && other.position.z<=insideCabin))) {
       p.state = 'boarding';
       p.distance = 0;
+      p.boardedLeg = leg;
     }
     switch (p.state) {
       case 'riding':
@@ -141,29 +181,51 @@ export async function createMetroPassengers(scene, underground, stairs, sources)
         p.heading = Math.PI;
         break;
       case 'boarding':
-        if (walk(p,lane.board,dt,false,false)) {
-          p.state = 'riding';
-          p.boardedLeg = leg;
+        if (!open && p.position.z >= clearOfCabin) {
+          p.state = 'returning';
+          break;
         }
+        if (walk(p,lane.board,dt,false,false,x-STOPS[p.stop].x)) p.state = 'riding';
+        break;
+      case 'returning':
+        if (walk(p,lane.board,dt,false,false,0,-1)) p.state = 'waiting';
         break;
     }
   }
 
   return {
-    update(service, dt, camera, station, streetSide, close) {
+    inDoorway(service) {
+      return people.some(p => p.stop===service.from && (p.state==='boarding' || p.state==='leaving') &&
+        p.position.z>insideCabin && p.position.z<clearOfCabin);
+    },
+    resolvePlayerMotion(ctrl, origin) {
+      if (playerNearby) contacts.resolvePlayerMotion(ctrl,origin,people);
+    },
+    update(service, dt, camera, station, streetSide, close, player) {
       // Stairs and platform share the same world coordinates. Keep the
       // climbers visible when the player's stair view switches to the street.
       const parent = streetSide ? stairRoot : underground;
-      if (group.parent !== parent) parent.add(group);
+      if (group.parent !== parent) {
+        parent.add(group);
+        // Only the street view has an up-to-date city shadow map.
+        for (const object of shadowReceivers) object.receiveShadow = streetSide;
+      }
       group.visible = station !== null;
+      playerNearby = group.visible;
+      streetView = streetSide;
+      activeStation = station;
+      if (playerNearby) {
+        playerPosition.copy(player);
+        playerPosition.y -= DECK;
+      }
       if (group.visible) fallback?.begin();
       for (const p of people) {
         advance(p,service,dt,close);
-        const visible = group.visible && p.state !== 'outside' &&
+        p.visible = group.visible && p.state !== 'outside' &&
           (!streetSide || (p.stop===station && p.onStairs));
         if (p.model) {
-          p.model.visible = visible;
-          if (!visible) continue;
+          p.model.visible = p.visible;
+          if (!p.visible) continue;
           p.model.position.copy(p.position);
           p.model.rotation.y = p.heading;
           const weight = Math.min(1,p.gaitSpeed/.65);
@@ -171,7 +233,7 @@ export async function createMetroPassengers(scene, underground, stairs, sources)
           p.idle.setEffectiveWeight(1-weight);
           p.walk.time = p.stridePhase*p.walk.getClip().duration;
           p.mixer.update(dt);
-        } else if (visible) fallback.add(p,camera);
+        } else if (p.visible) fallback.add(p,camera);
       }
       if (group.visible) fallback?.end();
     },

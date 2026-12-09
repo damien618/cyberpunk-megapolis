@@ -152,9 +152,16 @@ export class Controller {
       }
       const wading = water ? THREE.MathUtils.smoothstep(water.surfaceY - this.pos.y, .12, .80) : 0;
       const mult = (this.speedMult || 1) * (1 - .50 * wading);
-      const maxSp = (shift ? SPRINT : WALK) * mult;
+      const desiredSpeed = (shift ? SPRINT : WALK) * mult;
+      const speedCap = this.options.groundSpeedCap?.(this.pos, desiredSpeed) ?? Infinity;
+      const maxSp = Math.min(desiredSpeed, speedCap);
       const hsp = Math.hypot(this.vel.x, this.vel.z);
-      const rate = hsp > SPRINT * mult + 1 ? 2.2 : 10;      // preserve landing momentum
+      if (hsp > speedCap) {
+        // Don't carry street or platform running speed onto the first tread.
+        this.vel.x *= speedCap / hsp;
+        this.vel.z *= speedCap / hsp;
+      }
+      const rate = Math.min(hsp, speedCap) > SPRINT * mult + 1 ? 2.2 : 10; // preserve landing momentum
       const k = 1 - Math.exp(-rate * dt);
       this.vel.x += (_move.x * maxSp - this.vel.x) * k;
       this.vel.z += (_move.z * maxSp - this.vel.z) * k;

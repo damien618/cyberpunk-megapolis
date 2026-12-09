@@ -2955,6 +2955,9 @@ export class Player {
     } else {
       this.play('fall', 0.3);   // wallrun / zip
     }
+    if (this.actions.walk) {
+      this.actions.walk.timeScale = ctx.matchWalkPace ? THREE.MathUtils.clamp(hsp/1.5,.45,1.2) : 1;
+    }
     this.mixer.update(dt);
     if (this.outfit?.pyjama && mode === 'ground' && !posture) {
       this.groundFeet(pos.y, this.wardrobe.pyjamaLegs);

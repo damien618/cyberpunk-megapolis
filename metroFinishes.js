@@ -95,6 +95,26 @@ export function mineralSurface(base, grain, joints, size) {
   });
 }
 
+export function benchTimber() {
+  const map = texture(512, 64, c => {
+    c.fillStyle = '#b78351';
+    c.fillRect(0, 0, 512, 64);
+    c.lineWidth = .7;
+    for (let i = 0; i < 42; i++) {
+      const y = i * 1.55;
+      const drift = Math.sin(i * 1.73) * 3;
+      c.strokeStyle = i % 3 === 0 ? '#e7bc834f' : '#623b2740';
+      c.beginPath();
+      c.moveTo(0, y);
+      c.bezierCurveTo(148, y + drift, 351, y - drift * .6, 512, y + drift * .3);
+      c.stroke();
+    }
+  });
+  return new THREE.MeshStandardMaterial({
+    map, roughness: .58, emissiveMap: map, emissive: 0xc18e62, emissiveIntensity: .30,
+  });
+}
+
 export function stationPoster(garden) {
   const map = texture(384, 512, c => {
     const sky = c.createLinearGradient(0, 0, 0, 512);
