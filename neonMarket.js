@@ -5,9 +5,75 @@ import * as BufferGeometryUtils from 'three/addons/utils/BufferGeometryUtils.js'
 import { loadGuestRig } from './crowd.js?v=68';
 import { fillMarketStock } from './marketStock.js?v=20260923-market';
 import { createMarketCustomers, createMarketSteam } from './marketActivity.js';
+import { addHotDrinkMachines } from './marketHotDrinks.js';
 
 // Clear the old raised deck and utility poles from the authored shop interior.
 export const MARKET_INTERIOR_VOID = {x0:-32.15,x1:-18.85,y0:-.045,y1:3.74,z0:-44.78,z1:-32.16};
+
+function makeServiceWorktop(width, depth, thickness, anisotropy) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 1024;
+  canvas.height = Math.round(canvas.width * depth / width);
+  const c = canvas.getContext('2d');
+  c.fillStyle = '#bdb3a3';
+  c.fillRect(0, 0, canvas.width, canvas.height);
+
+  // Use two scales of aggregate, with the larger chips cut flat in the stone.
+  let seed = 7293;
+  const random = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 0x100000000;
+  };
+  for (let i = 0; i < 3400; i++) {
+    const x = random() * canvas.width;
+    const y = random() * canvas.height;
+    c.fillStyle = i % 2 ? '#f5ead960' : '#65584d34';
+    const size = .5 + random() * 1.7;
+    c.fillRect(x, y, size, size);
+  }
+  const chips = ['#e8decc', '#d2c4b1', '#928476', '#70645c', '#a88572', '#d9cdbf'];
+  for (let i = 0; i < 630; i++) {
+    const x = random() * canvas.width;
+    const y = random() * canvas.height;
+    const radius = 1.2 + random() ** 2 * 4.1;
+    const rotation = random() * Math.PI * 2;
+    c.fillStyle = chips[i % chips.length];
+    c.beginPath();
+    for (let corner = 0; corner < 5; corner++) {
+      const angle = rotation + corner * Math.PI * 2 / 5;
+      const r = radius * (.5 + random() * .5);
+      c.lineTo(x + Math.cos(angle) * r, y + Math.sin(angle) * r);
+    }
+    c.closePath();
+    c.fill();
+  }
+  const map = new THREE.CanvasTexture(canvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = anisotropy;
+
+  const bevel = .012;
+  const x = width / 2 - bevel;
+  const z = depth / 2 - bevel;
+  const outline = new THREE.Shape();
+  outline.moveTo(-x, -z);
+  outline.lineTo(x, -z);
+  outline.lineTo(x, z);
+  outline.lineTo(-x, z);
+  outline.closePath();
+  const geometry = new THREE.ExtrudeGeometry(outline, {
+    depth: thickness - bevel * 2, bevelSize: bevel, bevelThickness: bevel, bevelSegments: 2,
+  });
+  geometry.rotateX(-Math.PI / 2);
+  geometry.translate(0, bevel, 0);
+  const { position, uv } = geometry.attributes;
+  for (let i = 0; i < position.count; i++) {
+    uv.setXY(i, .5 + position.getX(i) / width, .5 - position.getZ(i) / depth);
+  }
+  const material = new THREE.MeshStandardMaterial({ map, roughness: .48 });
+  const slab = new THREE.Mesh(geometry, material);
+  slab.name = 'Hikari Konbini · plan de travail';
+  return slab;
+}
 
 export async function buildNeonMarket({ scene, world, bw, renderer, MAXANISO = 8 }) {
   // Authored in a compact local plan; translate it onto the broad shopfront.
@@ -205,36 +271,33 @@ export async function buildNeonMarket({ scene, world, bw, renderer, MAXANISO = 8
 
   // Coffee and hot-water service on the window side, facing into the shop.
   const counterZ = -29.31;
+  const worktopY = 1.035;
   box(-46.93,-44.02,.04,.96,counterZ,-28.48,walnut,{collide:true});
-  box(-47.0,-43.96,.96,1.035,counterZ-.045,-28.43,oak);
+  const worktop = makeServiceWorktop(3.04, .925, worktopY - .972, MAXANISO);
+  worktop.position.set(-45.48 + DX, .972, -28.8925 + DZ);
+  group.add(worktop);
+  box(-46.99,-43.97,.96,.976,counterZ-.037,-28.438,bronze);
   box(-46.87,-44.08,.12,.18,counterZ-.028,counterZ,bronze);
   for (let x=-46.82; x<-44.11; x+=.15)
     box(x,x+.038,.18,.91,counterZ-.025,counterZ,oak);
-  const enamel = mat(0x802f29,.12,.38);
-  box(-46.65,-45.58,1.035,1.61,-29.14,-28.60,enamel);
-  box(-46.60,-45.63,1.53,1.66,-29.16,-28.58,steel);
-  box(-46.53,-45.72,1.15,1.50,-29.18,-29.135,charcoal);
-  box(-46.48,-45.78,1.075,1.15,-29.28,-29.14,steel);
-  box(-46.28,-46.04,1.39,1.46,-29.235,-29.18,bronze);
-  box(-45.88,-45.80,1.42,1.46,-29.185,-29.178,warmDiffuser);
-  label('珈琲 · CAFÉ', .77,.14,-46.11,1.544,-29.166,'#673525',64,true).rotation.y = Math.PI;
-  box(-45.26,-44.71,1.035,1.48,-29.13,-28.66,steel);
-  box(-45.28,-44.69,1.45,1.52,-29.15,-28.64,charcoal);
-  box(-45.10,-44.87,1.33,1.42,-29.22,-29.13,charcoal);
-  box(-45.04,-44.93,1.285,1.35,-29.24,-29.16,bronze);
-  box(-45.07,-44.92,1.385,1.403,-29.224,-29.22,warmDiffuser);
-  const cups = new THREE.InstancedMesh(new THREE.CylinderGeometry(.048,.034,.092,14,1,true), plaster,5);
+  // A low drip grate sits directly below the hot-water spout.
+  const grate = mat(0xa6a7a4,.57,.45);
+  box(-45.18,-44.79,worktopY,worktopY+.009,-29.326,-29.122,grate);
+  box(-45.16,-44.81,worktopY+.008,worktopY+.011,-29.308,-29.147,charcoal);
+  for (let i=0; i<10; i++) {
+    const x = -45.15 + i*.035;
+    box(x,x+.02,worktopY+.011,worktopY+.014,-29.301,-29.154,grate);
+  }
+  const vents = addHotDrinkMachines(group, DX, worktopY, DZ, MAXANISO);
+  const cups = new THREE.InstancedMesh(new THREE.CylinderGeometry(.048,.034,.092,14,1,true), plaster,4);
   const cupPose = new THREE.Matrix4();
-  for (let i=0; i<5; i++) {
-    cupPose.makeTranslation((i===0 ? -46.16 : -44.37)+DX,i===0 ? 1.195 : 1.082+i*.028,-29.17+DZ);
+  for (let i=0; i<4; i++) {
+    cupPose.makeTranslation(-44.37+DX,worktopY+.075+i*.028,-29.17+DZ);
     cups.setMatrixAt(i,cupPose);
   }
   group.add(cups);
   aisleSign('温かい飲み物 · BOISSONS CHAUDES', 2.45,.37,-45.52,2.21,-29.01,'#683728');
-  const steam = createMarketSteam(group,[
-    [-46.16+DX,1.245,-29.22+DZ],
-    [-44.99+DX,1.54,-28.84+DZ],
-  ]);
+  const steam = createMarketSteam(group, vents);
 
   // Photoscanned Mixamo character already bundled with the game. Retargeted
   // idle keeps his arms down and gives the shopkeeper a natural living pose.
