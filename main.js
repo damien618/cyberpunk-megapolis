@@ -30,6 +30,7 @@ import { stabilizeMegapolisLighting } from './megapolisLighting.js';
 import { indexMegapolisCollisions } from './megapolisCollisionIndex.js';
 import { createMegapolisPopulation } from './megapolisPopulation.js';
 import { buildForecourt, forecourtPlacements } from './megapolisForecourt.js';
+import { buildStadium } from './megapolisStadium.js';
 import { buildMegapolisFountain, FOUNTAIN_APPROACH } from './megapolisFountain.js';
 import { adjustGroundPlacement, buildStreetShoulders } from './megapolisGround.js';
 import { createMemoryHUD } from './src/debug/MemoryHUD.js';
@@ -363,6 +364,7 @@ function refreshCityShadows() {
 
 function applyPreset(name) {
   presetName = name;
+  stadium.setTime(name);
   const p = SKY_PRESETS[name];
   skyUniforms.uZenith.value.set(p.zenith);
   skyUniforms.uHorizon.value.set(p.horizon);
@@ -1069,6 +1071,12 @@ for (const placement of SCENE.placements) {
   }
 }
 for (let pl of SCENE.placements) {
+  // Clear the stadium footprint before batching, so tower anchors, podiums
+  // and collision geometry move with the two displaced skyline models.
+  if (pl.p === 'CP_Skyscraper_03' && Math.hypot(pl.t[0]-59.1,pl.t[2]-157.2)<.1)
+    pl = { ...pl, t: [pl.t[0], pl.t[1], 303] };
+  if (pl.p === 'CP_Slums_03' && Math.hypot(pl.t[0]-199.2,pl.t[2]-6.6)<.1)
+    pl = { ...pl, t: [pl.t[0]+50, pl.t[1], pl.t[2]-4] };
   // The working ticket gates replace the decorative row in the old concourse.
   const [x,y,z] = pl.t;
   if ((pl.p === 'CP_Metro_Turnstile' || pl.p === 'CP_Metro_Signage_01') &&
@@ -2073,6 +2081,8 @@ function groundAt(x, z, yFrom, feetY = yFrom - 3, prevY = feetY) {
   // re-land). Mirrors the landing rule: step-ups (<=0.55) and surfaces
   // actually crossed this frame (<=prevY+0.3) still count.
   const cap = Math.max(feetY + 0.55, prevY + 0.3);
+  const stadiumFloor = stadium.floorAt(x, z, Math.min(cap, yFrom));
+  if (stadiumFloor !== null && stadiumFloor >= yFrom - far) return stadiumFloor;
   const center = groundRayHit(x, z, yFrom, far, cap);
   // Compare every real hit to the visible fill, including fast-path hits.
   // Players underneath it in the metro still use the authored lower floors.
@@ -2096,6 +2106,9 @@ const _castRC = new THREE.Raycaster();
 const _instMat = new THREE.Matrix4();
 const _normMat = new THREE.Matrix3();
 const interiorCollisionMeshes = [];
+loadMsg('preparing the arena…');
+const stadium = await buildStadium(world, SAFETY_FLOOR_Y, MAXANISO, bw, camera, renderer);
+interiorCollisionMeshes.push(...stadium.walls);
 function outsideMetroDoorway(point) {
   return !(point.x > -49.6 && point.x < -46.4 && point.y >= 0.0 && point.y <= 2.85 &&
     point.z > 6.5 && point.z < 7.6);
@@ -2152,7 +2165,7 @@ const ctrl = new Controller(bw, playerGroundAt, castRay, {
   onReset: () => doDive(true, 'KeyR'),
 }, {
   groundStepLimit: pos => metroService?.inside ? .24 : level7.groundStepLimit(pos),
-  groundSpeedCap: (pos, speed) => metroService?.stairSpeedCap(pos, speed),
+  groundSpeedCap: (pos, speed) => metroService?.stairSpeedCap(pos, speed) ?? stadium.stairSpeedCap(pos, speed),
   resolveSolidMotion: (player,origin) => {
     metroService?.resolvePlayerMotion(origin);
     if (!metroService?.inside && world.visible) {
@@ -2180,6 +2193,7 @@ const arrivedAtApartment = travelParams.get('arrival') === 'apartment';
 const arrivedAtMarket = travelParams.get('arrival') === 'market';
 const arrivedAtAvenue = travelParams.get('arrival') === 'avenue';
 const arrivedAtMetro = travelParams.get('arrival') === 'metro';
+const arrivedAtStadium = travelParams.get('arrival') === 'stadium';
 const arrivedAtFountain = travelParams.get('arrival') === 'fountain';
 const apartmentArrivalPoint = new THREE.Vector3(-54.5, 4.25, 11.2);
 const marketArrivalPoint = new THREE.Vector3(-25.7, 0.12, -29.5);
@@ -2284,7 +2298,7 @@ csm.setupSceneMaterials(scene);
 // fixtures active only near the camera.
 const lightZones = [];
 {
-  const separateLights = new Set([...neonMarket.lights,...fountain.lights]);
+  const separateLights = new Set([...neonMarket.lights,...fountain.lights,...stadium.lights]);
   const level7Lights = [];
   scene.traverse(o => {
     if ((o.isPointLight || o.isSpotLight) && !separateLights.has(o)) level7Lights.push(o);
@@ -2639,6 +2653,12 @@ function startGame() {
   window.__player = chosen;
   if (arrivedAtMetro) {
     metroService.startAtEntrance();
+  } else if (arrivedAtStadium) {
+    input.yaw = stadium.arrivalYaw;
+    input.pitch = -.32;
+    ctrl.rescueTo(stadium.arrival);
+    chosen.yaw = input.yaw + Math.PI;
+    rig.initialized = false;
   } else if (arrivedAtFountain) {
     const {x,z}=FOUNTAIN_APPROACH;
     input.yaw=0;
@@ -2669,7 +2689,7 @@ function startGame() {
   } else {
     doDive(false);
   }
-  if (!arrivedAtMetro && !arrivedAtFountain && !arrivedAtAvenue) rig.blendFrom(camera, 1.5);
+  if (!arrivedAtStadium && !arrivedAtMetro && !arrivedAtFountain && !arrivedAtAvenue) rig.blendFrom(camera, 1.5);
   menuEl.classList.add('gone');
   $('stats').classList.add('on');
   phase = 'play';   // game logic must not depend on pointer lock (headless can't lock)
@@ -2840,9 +2860,11 @@ function updatePlayerControls(dt) {
 
 const stairAvatarPosition = new THREE.Vector3();
 function updatePlayerPresentation(dt) {
-  const stairY = metroService.stairVisualHeight();
+  const stairY = metroService.stairVisualHeight() ??
+    (ctrl.mode === 'ground' ? stadium.stairVisualHeight(ctrl.pos) : undefined);
   updatePlayerAvatar(dt, stairY);
-  rig.update(dt, input, ctrl, stairY, metroService.stairFraming());
+  const framing = Math.max(metroService.stairFraming(),stadium.stairFraming(ctrl.pos));
+  rig.update(dt, input, ctrl, stairY, framing);
 }
 
 function updatePlayerAvatar(dt, stairY) {
@@ -2973,6 +2995,7 @@ function animate() {
   skyUniforms.uTime.value += dt;
   updateLightZones();
   updateStreetLights();
+  stadium.update(dt,phase==='play',ctrl.pos);
   fountain.update(phase==='pause'?0:dt,camera,renderer.domElement.height);
   camera.updateMatrixWorld();
   updateCityShadows();
@@ -3088,7 +3111,7 @@ async function showMenu() {
     setTimeout(() => { if (!worldDisposed && loaderEl) loaderEl.style.display = 'none'; }, 600);
   }
   menuEl?.classList.add('show');
-  if (arrivedFromVilla || arrivedAtMarket || arrivedAtAvenue || arrivedAtMetro) {
+  if (arrivedFromVilla || arrivedAtMarket || arrivedAtAvenue || arrivedAtMetro || arrivedAtStadium) {
     selectGender('girl');
     startGame();
   }
@@ -3118,6 +3141,7 @@ registerWorldLifecycle('city', {
     neonMarket.dispose();
     population?.dispose();
     population = null;
+    stadium.dispose();
     fountain?.dispose();
     fountain = null;
     trafficDepot = null;
