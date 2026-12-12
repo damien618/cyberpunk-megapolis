@@ -691,10 +691,9 @@ export async function buildStadium(world, streetY, anisotropy, bw, camera, rende
     }
   }
   let lit = false;
-  function setTime(name) {
-    lit = name!=='day';
+  function setTime(name, level = name==='night' ? 1 : name==='dusk' ? .67 : 0) {
+    lit = level > .01;
     for (const receiver of shadowReceivers) receiver.receiveShadow = name!=='night';
-    const level = name==='night' ? 1 : name==='dusk' ? .67 : 0;
     for (const material of fieldMaterials) material.emissiveIntensity = level*.44;
     suites.emissiveIntensity = level*.67;
     lamp.emissiveIntensity = level*6;
@@ -703,15 +702,38 @@ export async function buildStadium(world, streetY, anisotropy, bw, camera, rende
     for (const light of lights) light.intensity = level*1550;
   }
   const localEye = new THREE.Vector3(), localPlayer = new THREE.Vector3();
+  // The stadium bowl hides players, spectators and chairs from a street camera.
+  // Keep the game clock running, with no skeleton work behind the walls.
+  const bounds = new THREE.Box3(
+    new THREE.Vector3(STADIUM.x-SHELL,base,STADIUM.z-STRAIGHT-SHELL),
+    new THREE.Vector3(STADIUM.x+SHELL,base+ROOF,STADIUM.z+STRAIGHT+SHELL));
+  const frustum = new THREE.Frustum(), vp = new THREE.Matrix4();
+  // Controller casts can precede the first rendered frame. Initialize
+  // collision meshes in stadium coordinates, including the hidden goal frames.
+  root.updateWorldMatrix(true,true);
+  const updateMatrices = details.updateMatrixWorld;
+  details.updateMatrixWorld = function(force) {
+    if (this.visible) updateMatrices.call(this,force);
+  };
+  let deferredTime=0;
   function update(dt, playing, player) {
-    const distance = root.position.distanceToSquared(camera.position);
-    details.visible = distance<260**2;
-    for (const light of lights) light.visible = lit && distance<210**2;
-    if (!details.visible || !world.visible) {
-      audio.update(match,false);
+    const eye=camera.position;
+    const distance = root.position.distanceToSquared(eye);
+    const high = eye.y>base+ROOF;
+    const dx=Math.abs(eye.x-STADIUM.x), dz=Math.abs(eye.z-STADIUM.z);
+    const alongGate=dx<9 || dz<9;
+    const near=Math.hypot(dx,Math.max(0,dz-STRAIGHT))<SHELL+6;
+    frustum.setFromProjectionMatrix(vp.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse));
+    details.visible = world.visible && distance<260**2 && (high||near||alongGate) && frustum.intersectsBox(bounds);
+    for (const light of lights) light.visible = lit && details.visible && distance<210**2;
+    if (playing) deferredTime += dt;
+    if (!details.visible) {
+      if (deferredTime>.22) { match.update(deferredTime); deferredTime=0; }
+      audio.update(match,playing && world.visible);
       return;
     }
-    football.update(playing ? dt : 0);
+    football.update(deferredTime);
+    deferredTime=0;
     audio.update(match,playing);
     details.worldToLocal(localEye.copy(camera.position));
     for (const seats of seatBlocks) {
@@ -814,5 +836,5 @@ export async function buildStadium(world, streetY, anisotropy, bw, camera, rende
     spectators.dispose();
   }
   return { arrival, arrivalYaw, floorAt, stairFraming, stairSpeedCap, stairVisualHeight,
-    setTime, update, walls, lights, dispose };
+    setTime, update, walls, lights, dispose, silence:audio.silence, setVolume:audio.setVolume };
 }

@@ -67,14 +67,14 @@ function getCityMaterials() {
   const {paint, tyre, tail} = makeCityCarTextures();
   const glass = MAT.glass.clone();
   glass.setValues({
-    color: 0x4c5961, opacity: .94, roughness: .16, metalness: .04,
+    color: 0x4c5961, opacity: .94, roughness: .12, metalness: .04,
     clearcoat: .8, clearcoatRoughness: .08, envMapIntensity: 1.24,
   });
   cityMaterials = {
     paint,
     glass,
     tyre: new THREE.MeshStandardMaterial({
-      map: tyre, bumpMap: tyre, bumpScale: .004, roughness: .93, envMapIntensity: .65,
+      map: tyre, bumpMap: tyre, bumpScale: .008, roughness: .89, envMapIntensity: .65,
     }),
     taillight: new THREE.MeshPhysicalMaterial({
       map: tail, emissiveMap: tail, emissive: 0xff433a, emissiveIntensity: 1.45,
@@ -186,7 +186,7 @@ export function buildCar(type = 'coupe', color = 0x1d222a, {
   if (city) {
     paint.setValues({
       map: city.paint, metalness: metallic ? .28 : .08,
-      roughness: pearl ? .30 : .34, clearcoat: .82, clearcoatRoughness: .12,
+      roughness: pearl ? .25 : .31, clearcoat: .91, clearcoatRoughness: .12,
     });
   }
   const wheels = [];
@@ -209,6 +209,7 @@ export function buildCar(type = 'coupe', color = 0x1d222a, {
         cityTaillightGeometry.set(source, o.geometry);
       }
       o.material = city.taillight;
+      o.userData.rearLens = true;
     }
     if (o.userData.wheel) wheels.push(o);
   });

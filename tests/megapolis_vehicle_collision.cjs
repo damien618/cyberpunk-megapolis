@@ -22,7 +22,7 @@ async function checkStreet() {
     });
     await page.route('**/main.js?*', route => {
       const source = fs.readFileSync(path.join(__dirname,'../main.js'),'utf8').replace('  animate();','  /* Manual clock. */');
-      return route.fulfill({contentType:'text/javascript',body:source+`
+      return route.fulfill({contentType:'text/javascript',body:source.replace('} // end createWorld', `
         const testCar = population.cars[0];
         const side = new THREE.Vector3(-testCar.direction.z,0,testCar.direction.x);
         window.streetTest = {
@@ -124,12 +124,13 @@ async function checkStreet() {
             const crossed=[...new Set(population.people.filter(p=>p.crossings>0).map(p=>p.route))];
             return {closest,crossed,contact};
           },
-        };`});
+        };
+      }`)});
     });
     const url = process.env.MEGAPOLIS_URL || 'http://127.0.0.1:8000/index.html?pr=.8&nofps';
     await page.goto(url,{waitUntil:'domcontentloaded'});
     await page.waitForFunction(() => window.streetTest, null, {timeout:180_000});
-    assert.equal(await page.evaluate(()=>window.__population.cars.length),5);
+    assert.equal(await page.evaluate(()=>window.__population.cars.length),8);
     await page.evaluate(() => { streetTest.start(); streetTest.approach(1.05); });
     await page.keyboard.down('KeyW');
     const stoppedAtSide=await page.evaluate(() => streetTest.stepPlayer(18));
@@ -157,6 +158,8 @@ async function checkStreet() {
         await page.keyboard.up('KeyW');
       }
     }
+    // Keep the original frame budgets and clearance checks at full speed.
+    if (await page.locator('#cityStroll').isChecked()) await page.keyboard.press('v');
     const corner=await walkOnRoad(-93,-2.8,-Math.PI/2,36);
     assert.ok(corner.x>-80 && Math.abs(corner.z+2.8)<.2 && corner.alignment>.999 && corner.boom>1.3,
       'The camera and movement keep their direction past the facade corner: '+JSON.stringify(corner));

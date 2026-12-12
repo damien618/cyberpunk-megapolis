@@ -24,6 +24,33 @@ const ROOT_BASE_URL = new URL('../../', import.meta.url);
 const KTX2_MANIFEST_URL = new URL('data/textures_ktx2.json', ROOT_BASE_URL).href;
 
 const textureCache = new Map();
+// Pin during a visit. Evict oldest decoded assets only after scene disposal.
+const usedTextures = new Set();
+const decodedBytes = new Map();
+
+export function releaseWorldTextures() {
+  let remaining = 48 * 1024 * 1024;
+  for (const [key, promise] of Array.from(textureCache).reverse()) {
+    const bytes = decodedBytes.get(key);
+    if (bytes != null && bytes <= remaining) {
+      remaining -= bytes;
+      continue;
+    }
+    textureCache.delete(key);
+    decodedBytes.delete(key);
+    promise.then(texture => {
+      if (!texture) return;
+      texture.userData.persistent = false;
+      texture.dispose();
+    }, () => {});
+  }
+  usedTextures.clear();
+}
+
+export function textureStats() {
+  return { entries: textureCache.size, active: usedTextures.size,
+    bytes: Array.from(decodedBytes.values()).reduce((a,b) => a+b, 0) };
+}
 let gltfLoaderCache = new WeakMap();
 let sharedGLTFLoader = null;
 let defaultRenderer = null;
@@ -263,7 +290,13 @@ export async function loadCompressedTexture(rendererOrUrl, pathOrRenderer, optio
   const cacheKey = `${normalizedKeyPath || url}::${opts.colorSpace || 'default'}::${wrapKey}`;
 
   if (!opts.forceReload && textureCache.has(cacheKey)) {
-    return textureCache.get(cacheKey);
+    const hit = textureCache.get(cacheKey);
+    if (!usedTextures.has(cacheKey)) {
+      textureCache.delete(cacheKey);
+      textureCache.set(cacheKey, hit);
+      usedTextures.add(cacheKey);
+    }
+    return hit;
   }
 
   const loadPromise = (async () => {
@@ -374,6 +407,12 @@ export async function loadCompressedTexture(rendererOrUrl, pathOrRenderer, optio
 
   if (!opts.forceReload) {
     textureCache.set(cacheKey, loadPromise);
+    usedTextures.add(cacheKey);
+    loadPromise.then(t => {
+      if (!t || textureCache.get(cacheKey) !== loadPromise) return;
+      const mips = t.mipmaps?.reduce((sum,m) => sum + (m.data?.byteLength || 0), 0);
+      decodedBytes.set(cacheKey, mips || (t.image?.width || 1) * (t.image?.height || 1) * 4 * (t.generateMipmaps ? 4/3 : 1));
+    }, () => {});
   }
   return loadPromise;
 }
@@ -430,6 +469,8 @@ export function clearCache(disposeTextures = false) {
     }
   }
   textureCache.clear();
+  usedTextures.clear();
+  decodedBytes.clear();
 }
 
 /**

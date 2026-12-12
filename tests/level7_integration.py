@@ -43,11 +43,11 @@ with sync_playwright() as p:
         source = source.replace('mergeStaticAssembly(level7.interiorGroup, {',
             'const furnitureGeometry = level7.interiorGroup.clone(true);\n'
             'furnitureGeometry.updateMatrixWorld(true);\nmergeStaticAssembly(level7.interiorGroup, {')
-        source += '''\nwindow.__level7Test = {THREE, scene, world, bw, level7, furnitureGeometry, ctrl, rig, input, camera, renderer,
+        source = source.replace('} // end createWorld', '') + '''\nwindow.__level7Test = {THREE, scene, world, bw, level7, furnitureGeometry, ctrl, rig, input, camera, renderer,
           groundAt, castRay, collisionWorld, players, updateTravelInteraction, leaveApartmentFurniture,
           get chosen(){return chosen}, get phase(){return phase},
           get activeFurnitureInteraction(){return activeFurnitureInteraction}};'''
-        route.fulfill(content_type='text/javascript', body=source)
+        route.fulfill(content_type='text/javascript', body=source+'\n}')
 
     page.route('**/main.js?*', instrument)
     page.goto(f'http://127.0.0.1:{PORT}/index.html?arrival=apartment', wait_until='domcontentloaded')

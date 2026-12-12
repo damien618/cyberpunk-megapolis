@@ -14,8 +14,8 @@ with sync_playwright() as pw:
     page.add_init_script('Element.prototype.requestPointerLock=()=>Promise.resolve()')
     def instrument(route):
         main = (root/'main.js').read_text().replace('  animate();','  /* Manual simulation for deterministic traffic tests. */')
-        route.fulfill(content_type='application/javascript', body=main+
-        '\nwindow.qa={THREE,scene,camera,population,groundAt,heroSkyscrapers,postProcessing,csm,skyDome,updateLightZones,updateStreetLights,updateBuildingDetailVisibility};')
+        route.fulfill(content_type='application/javascript', body=main.replace('} // end createWorld',
+        '\nwindow.qa={THREE,scene,camera,population,groundAt,heroSkyscrapers,postProcessing,csm,skyDome,updateLightZones,updateStreetLights,updateBuildingDetailVisibility};}'))
     page.route('**/main.js?*',instrument)
     page.goto('http://127.0.0.1:8001/index.html?arrival=avenue&pr=1&debug=mem',wait_until='domcontentloaded')
     page.wait_for_function('window.qa',timeout=180000)

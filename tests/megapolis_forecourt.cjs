@@ -13,7 +13,7 @@ async function checkForecourt() {
     await page.addInitScript(() => { Element.prototype.requestPointerLock = () => Promise.resolve(); });
     await page.route('**/main.js?*', route => {
       const source=fs.readFileSync(path.join(__dirname,'../main.js'),'utf8').replace('  animate();','  /* Manual clock. */');
-      return route.fulfill({contentType:'text/javascript',body:source+`
+      return route.fulfill({contentType:'text/javascript',body:source.replace('} // end createWorld', `
         window.forecourtTest={
           inspect(){
             const photo=[];
@@ -37,7 +37,8 @@ async function checkForecourt() {
             input.yaw=yaw;
             const start=ctrl.pos.clone();
             let verticalStep=0;
-            for(let i=0;i<180;i++) {
+            // Allow the entire ramp at walking pace.
+            for(let i=0;i<360;i++) {
               const height=ctrl.pos.y;
               updatePlayerControls(.05); updatePlayerAvatar(.05); input.endFrame();
               verticalStep=Math.max(verticalStep,Math.abs(ctrl.pos.y-height));
@@ -52,7 +53,8 @@ async function checkForecourt() {
             updateLightZones(); updateStreetLights(); updateBuildingDetailVisibility();
             csm.update(); postProcessing.render(.016);
           },
-        };`});
+        };
+      }`)});
     });
     const url = process.env.MEGAPOLIS_URL || 'http://127.0.0.1:8000/index.html?pr=.8&nofps';
     await page.goto(url,{waitUntil:'domcontentloaded'});

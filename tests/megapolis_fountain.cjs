@@ -14,8 +14,8 @@ async function checkFountain() {
     await page.addInitScript(()=>{Element.prototype.requestPointerLock=()=>Promise.resolve();});
     await page.route('**/main.js?*',route=>{
       const source=fs.readFileSync(path.join(__dirname,'../main.js'),'utf8').replace('  animate();','  /* Manual clock. */');
-      return route.fulfill({contentType:'text/javascript',body:source+`
-        import {boneNamed,rigOf,rootBoneOf} from './crowd.js?v=68';
+      return route.fulfill({contentType:'text/javascript',body:source.replace('} // end createWorld', `
+        const {boneNamed,rigOf,rootBoneOf} = await import('./crowd.js?v=68');
         window.fountainTest={
           start(){window.__startGame('girl');},
           inspect(){
@@ -58,7 +58,8 @@ async function checkFountain() {
             updateLightZones();updateStreetLights();fountain.update(.016,camera,renderer.domElement.height);
             updateBuildingDetailVisibility();csm.update();postProcessing.render(.016);
           },
-        };`});
+        };
+      }`)});
     });
     const url=new URL(process.env.MEGAPOLIS_URL||'http://127.0.0.1:8000/index.html?pr=.8&nofps');
     url.searchParams.set('arrival','fountain');

@@ -20,11 +20,11 @@ with sync_playwright() as pw:
 
     def instrument(route):
         source = (root / 'main.js').read_text().replace('  animate();', '  /* Manual controller steps for roof QA. */')
-        source += """
+        source = source.replace('} // end createWorld', '') + """
 window.__roofTest = { THREE, heroSkyscrapers, ctrl, camera, collisionWorld,
   castRay, groundRayHit, updateBuildingDetailVisibility, buildingDetails };
 """
-        route.fulfill(content_type='application/javascript', body=source)
+        route.fulfill(content_type='application/javascript', body=source+'\n}')
 
     page.route('**/main.js?*', instrument)
     page.goto(f'{url}?pr=1&nofps', wait_until='domcontentloaded')

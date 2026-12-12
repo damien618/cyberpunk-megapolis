@@ -11,7 +11,7 @@
 import * as THREE from 'three';
 import { getSharedSceneManager } from './SceneManager.js';
 import { SceneDisposer } from './SceneDisposer.js';
-import { initAssetLoaders } from '../loaders/AssetManager.js';
+import { initAssetLoaders, releaseWorldTextures } from '../loaders/AssetManager.js';
 
 const ROOT_BASE_URL = new URL('../../', import.meta.url);
 
@@ -136,7 +136,6 @@ let interceptorsInstalled = false;
 let popstateInstalled = false;
 let scopeSuspended = false;
 let activeScope = null;
-let importSequence = 0;
 let navigationQueue = Promise.resolve();
 
 let rawWindowAdd = null;
@@ -806,6 +805,8 @@ export function teardownActiveWorld() {
     }
   }
 
+  releaseWorldTextures();
+
   // (g) Flush persistent renderer renderLists, increment hopCount, and reset DOM/globals
   if (manager?.renderer) {
     manager.renderer.setRenderTarget(null);
@@ -1044,7 +1045,7 @@ export function navigateToWorld(targetUrl, options = {}) {
       syncShellForRoute(effectiveMode, parsedUrl.searchParams);
     });
 
-    // Ensure shared SceneManager exists so hopCount is readable for cache-busting query
+    // Keep one renderer and one module namespace per world
     const appContainer =
       (typeof document !== 'undefined' && (document.getElementById('app') || document.body)) || null;
     const manager = withUntrackedScope(() =>
@@ -1058,17 +1059,17 @@ export function navigateToWorld(targetUrl, options = {}) {
     }
 
     // 4. Open fresh active-world tracking scope prior to module evaluation
-    importSequence += 1;
-    const spaHopToken = `${manager.hopCount}_${importSequence}`;
     activeScope = createWorldScope(effectiveMode, true);
 
     const entryUrl = new URL(route.entry, ROOT_BASE_URL);
-    entryUrl.searchParams.set('spa_hop', spaHopToken);
+    entryUrl.searchParams.set('world', '1');
 
     try {
       const mod = await import(entryUrl.href);
+      await mod.createWorld();
       return mod;
     } catch (error) {
+      teardownActiveWorld();
       console.error('[Map loading failed]', error);
       if (
         typeof document !== 'undefined' &&

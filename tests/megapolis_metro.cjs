@@ -27,8 +27,8 @@ async function roundTrip() {
     await page.route('**/main.js?*', route => {
       const source = fs.readFileSync(path.join(__dirname, '../main.js'), 'utf8')
         .replace('  animate();', '  /* Test advances the clock. */');
-      return route.fulfill({ contentType: 'text/javascript', body: source + `
-        import {DECK as metroDeck} from './metroStation.js';
+      return route.fulfill({ contentType: 'text/javascript', body:source.replace('} // end createWorld', `
+        const {DECK: metroDeck} = await import('./metroStation.js');
         window.trip = {
           preparedMetro() {
             const metro = scene.getObjectByName('M2 · Néon-Centre — Avenue Ouest');
@@ -220,7 +220,8 @@ async function roundTrip() {
             population?.update(.016, ctrl.pos, camera, metroService.inside);
             postProcessing.render(.016);
           },
-        };` });
+        };
+      }`) });
     });
     const url = new URL(process.env.MEGAPOLIS_URL || 'http://127.0.0.1:8001/index.html?pr=.8&nofps');
     url.searchParams.set('arrival','metro');

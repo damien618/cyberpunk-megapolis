@@ -1,3 +1,4 @@
+import { worldResolution } from './src/rendering/Quality.js';
 import * as THREE from 'three';
 import { Player } from './player.js?v=20260911-cafe-arms';
 import { harmoniseHair } from './hair.js?v=8';
@@ -20,6 +21,8 @@ import { CSMLightingManager } from './src/rendering/CSMLightingManager.js';
 import { PostProcessingPipeline } from './src/rendering/PostProcessingPipeline.js';
 import { upgradeToPhysicalGlass, calibrateHDRNeon } from './src/rendering/PBRMaterialCalibrator.js';
 
+// Per-visit state must be collectible when the world is released.
+export async function createWorld() {
 // ---------------------------------------------------------------------------
 // Heading to the airport — a linear terminal, laid out the way real ones are
 // (curb → processors → airside), each zone fully walled with one way through:
@@ -54,7 +57,7 @@ let envRenderTarget = null;
 let isNightMode = false;
 
 const renderer = acquireWorldRenderer({ antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.7));
+renderer.setPixelRatio(worldResolution(1.7));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -5713,6 +5716,7 @@ const heldInput = {
 function animate() {
   if (worldDisposed) return;
   requestAnimationFrame(animate);
+  if (document.hidden || paused) return;
   const dt = Math.min(0.25, clock.getDelta());
   const t = clock.elapsedTime;
   if (flightTakeoffActive) {
@@ -5843,3 +5847,4 @@ registerWorldLifecycle('airport', {
     if (window.__villa?.scene === scene) window.__villa = null;
   },
 });
+} // end createWorld

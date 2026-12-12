@@ -36,7 +36,7 @@ export function forecourtPlacements() {
   return props;
 }
 
-export function buildForecourt(world, matFor, baseY) {
+export function buildForecourt(world, matFor, baseY, animateGrass) {
   const paving = matFor('CP_Deck').clone();
   paving.name='Forecourt paving';
   paving.color.setHex(0xc4c8c8);
@@ -94,6 +94,7 @@ export function buildForecourt(world, matFor, baseY) {
       .88+(i%3)*.21,.70+((i+bed+variant)%5)*.15,.85+(i%4)*.14,
     ]));
     const mat=new THREE.MeshStandardMaterial({color,roughness:.94,side:THREE.DoubleSide});
+    animateGrass?.(mat);
     batch('South forecourt grasses',tufts,mat,instances,false,true);
   });
 }

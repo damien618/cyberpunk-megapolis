@@ -191,6 +191,7 @@ export class CSMLightingManager {
     const initialColor = options.lightColor ?? 0xffffff;
 
     this.registeredMaterials = new WeakSet();
+    this.originalHooks = new Map();
     this._helper = null;
     this.disposed = false;
 
@@ -279,6 +280,7 @@ export class CSMLightingManager {
         ? material.customProgramCacheKey.bind(material)
         : null;
 
+    this.originalHooks.set(material, [material.onBeforeCompile, material.customProgramCacheKey]);
     this.csm.setupMaterial(material);
     const csmOnBeforeCompile = material.onBeforeCompile;
 
@@ -428,6 +430,15 @@ export class CSMLightingManager {
     if (this.csm) {
       const lights = [...this.csm.lights];
       this.csm.dispose();
+      // Car and furniture templates can survive a trip. Do not retain our
+      // CSM, scene or chained shader callbacks on the shared materials.
+      for (const [mat, [compile, key]] of this.originalHooks) {
+        mat.onBeforeCompile = compile;
+        mat.customProgramCacheKey = key;
+        delete mat.userData.csmRegistered;
+        mat.needsUpdate = true;
+      }
+      this.originalHooks.clear();
 
       for (const light of lights) {
         if (light.shadow) {

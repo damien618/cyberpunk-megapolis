@@ -1,3 +1,9 @@
+## Exploration libre
+
+[Commandes, captures et mesures de performance](docs/exploration/README.md)
+
+Lancer `python3 serve.py 8001`, ouvrir [le jeu](http://127.0.0.1:8001/index.html) puis choisir **Explorer à pied**. Appuyer sur **O** pour les réglages et le circuit, **V** pour l’allure et **P** pour la photo.
+
 Jeu proposé par Kimi corrigé par Kimi K3 puis GPT5.6 SOL puis par Opus 5. En effet, le joueur tombait parfois dans le béton. 
 
 Nouveau paysage : LA par Opus 5.

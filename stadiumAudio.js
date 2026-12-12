@@ -8,6 +8,7 @@ const sources = {
 };
 
 export function createStadiumAudio(camera, stadium) {
+  let volume = .65;
   let context, master, chantBus, crowdReady;
   let buffers = {}, available = false, disposed = false, muted = false;
   let nextChant = 0, chantSide = 1, previousScore = 0, restarting = false;
@@ -80,7 +81,7 @@ export function createStadiumAudio(camera, stadium) {
   }
 
   function handleKey(event) {
-    if (event.code==='KeyM' && !event.repeat && available) muted = !muted;
+    if (event.code==='KeyM' && !event.repeat) muted = !muted;
     unlock();
   }
   window.addEventListener('keydown',handleKey);
@@ -99,7 +100,7 @@ export function createStadiumAudio(camera, stadium) {
     if (!context || context.state!=='running') return;
     const now = context.currentTime;
     const audible = available && !muted;
-    master.gain.setTargetAtTime(audible ? .64*(1-THREE.MathUtils.smoothstep(distance,0,68)) : 0,now,.28);
+    master.gain.setTargetAtTime(audible ? volume*(1-THREE.MathUtils.smoothstep(distance,0,68)) : 0,now,.28);
     if (!audible) return;
     camera.getWorldDirection(forward);
     const rightX = -forward.z, rightZ = forward.x;
@@ -125,5 +126,8 @@ export function createStadiumAudio(camera, stadium) {
     active.clear();
     context?.close().catch(()=>{});
   }
-  return {update,dispose};
+  return {update,dispose,
+    setVolume(value){volume=value;muted=false},
+    silence(){if(master) master.gain.setTargetAtTime(0,context.currentTime,.04)}
+  };
 }

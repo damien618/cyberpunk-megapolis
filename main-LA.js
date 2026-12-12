@@ -1,3 +1,4 @@
+import { worldResolution } from './src/rendering/Quality.js';
 import * as THREE from 'three';
 import {
   acquireWorldRenderer,
@@ -23,6 +24,8 @@ import { createSeatingFurniture } from './laFurnitureSeating.js';
 import { createOutdoorFurniture } from './laFurnitureOutdoor.js';
 import { createCasegoodsFurniture } from './laFurnitureCasegoods.js';
 
+// Per-visit state must be collectible when the world is released.
+export async function createWorld() {
 // ---------------------------------------------------------------------------
 // Villa LA — single-storey modern California estate, laid out like the hillside
 // rentals it is modelled on (Bel-Air / Hollywood Hills listings):
@@ -55,7 +58,7 @@ const travelAirportPrompt = document.getElementById('travelAirportPrompt');
 const travelBeachPrompt = document.getElementById('travelBeachPrompt');
 
 const renderer = acquireWorldRenderer({ antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.7));
+renderer.setPixelRatio(worldResolution(1.7));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -120,14 +123,16 @@ const postProcessing = new PostProcessingPipeline(renderer, scene, camera, {
 const loader = new THREE.TextureLoader();
 AssetManager.initAssetLoaders(renderer);
 const maxAniso = renderer.capabilities.getMaxAnisotropy();
-const pmrem = new THREE.PMREMGenerator(renderer);
-pmrem.compileEquirectangularShader();
+let environmentClosed = false;
 
 loader.load('./data/env_equirect.png', tex => {
+  if (environmentClosed) { tex.dispose(); return; }
+  const pmrem = new THREE.PMREMGenerator(renderer);
   tex.mapping = THREE.EquirectangularReflectionMapping;
   tex.colorSpace = THREE.SRGBColorSpace;
-  const env = pmrem.fromEquirectangular(tex).texture;
-  scene.environment = env;
+  scene.userData.environmentTarget = pmrem.fromEquirectangular(tex);
+  scene.environment = scene.userData.environmentTarget.texture;
+  pmrem.dispose();
   scene.environmentIntensity = 0.45;
   tex.dispose();
 });
@@ -3983,6 +3988,7 @@ function drawTv(t) {
 
 function animate() {
   requestAnimationFrame(animate);
+  if (document.hidden || paused) return;
   const dt = Math.min(0.033, clock.getDelta());
 
   if (started && !paused) {
@@ -4108,8 +4114,7 @@ registerWorldLifecycle('la', {
   mixers: [],
   extraDisposables: [],
   onDispose: () => {
-    csm?.dispose();
-    postProcessing?.dispose();
+    environmentClosed = true;
   },
 });
 
@@ -4127,3 +4132,4 @@ window.__laDebug = {
   updateFurnitureInteraction, setFurniturePrompt,
   get activeFurnitureInteraction() { return activeFurnitureInteraction; },
 };
+} // end createWorld

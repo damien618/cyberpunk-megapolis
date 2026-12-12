@@ -1,3 +1,4 @@
+import { worldResolution } from './src/rendering/Quality.js';
 import * as THREE from 'three';
 import {
   acquireWorldRenderer,
@@ -38,33 +39,10 @@ import { createIslandSign } from './islandTravel.js';
 import { islandTime } from './islandGeography.js';
 import * as galleryInteractionModule from './resortGalleryInteraction.js?v=20261202-actions';
 
-// Reconcile Matisse gallery works manifest with multiple-of-4 asset dimensions
-const _origFetch = window.fetch;
-window.fetch = async function(...args) {
-  const res = await _origFetch.apply(this, args);
-  const url = typeof args[0] === 'string' ? args[0] : (args[0] && (args[0].url || args[0].href) ? (args[0].url || args[0].href) : '');
-  if (url && url.includes('works.json')) {
-    try {
-      const data = await res.clone().json();
-      for (const w of data) {
-        if (w.file === 'pommes.jpg') { w.width = 844; w.height = 1104; }
-        else if (w.file === 'femme-aquarium.jpg') { w.width = 844; w.height = 672; }
-        else if (w.file === 'femme-divan-rose.jpg') { w.width = 844; w.height = 696; }
-        else if (w.file === 'poissons-palette.jpg') { w.width = 1552; w.height = 2000; }
-        else if (w.file === 'danse.jpg') { w.width = 2000; w.height = 1376; }
-      }
-      return new Response(JSON.stringify(data), {
-        status: res.status,
-        statusText: res.statusText,
-        headers: res.headers,
-      });
-    } catch (_) {}
-  }
-  return res;
-};
-
+// Per-visit state must be collectible when the world is released.
+export async function createWorld() {
 const renderer = acquireWorldRenderer({ antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 1.5));
+renderer.setPixelRatio(worldResolution(1.5));
 renderer.setSize(innerWidth, innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -214,7 +192,9 @@ document.addEventListener('keydown',e=>{
 const forward=new THREE.Vector3();
 const swimHand=new THREE.Vector3();
 let wasSwimming=false;
-function animate(){if(disposed)return;frameId=requestAnimationFrame(animate);const dt=Math.min(.033,clock.getDelta()),t=clock.elapsedTime;
+function animate(){if(disposed)return;frameId=requestAnimationFrame(animate);
+  if (document.hidden || paused) return;
+  const dt=Math.min(.033,clock.getDelta()),t=clock.elapsedTime;
   const inArtModal=galleryInteraction?.update(camera)??false;
   if(started&&!paused&&!leaving&&!inArtModal){input.updateLook(dt);rig.forward(forward,input);if(!interactions.update())ctrl.update(dt,input,input.yaw,forward);if(ctrl.pos.y < -30)ctrl.rescueTo(spawnPoint);}
   ocean.update(t);terrain.update(t);corals.update(t);pools.update(t);props.update(t,ocean);guests.update(dt,t,camera.position);
@@ -285,3 +265,4 @@ window.__resort={THREE,scene,camera,renderer,ctrl,input,rig,collision,batch,bw:c
 window.__villa=window.__resort;
 if(params.get('arrival')==='jungle'||window.__startRequested)start();
 animate();
+} // end createWorld

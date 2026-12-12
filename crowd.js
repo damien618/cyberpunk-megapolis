@@ -841,7 +841,12 @@ export async function loadGuestRig({
   // A shared clip file is only read (and posed then restored when
   // retargeting), so every guest that names it can use one parse.
   const clipFile = url => {
-    if (!clipCache.has(url)) clipCache.set(url, loader.loadAsync(url));
+    if (!clipCache.has(url)) {
+      // The GLTFParser retains the originating world's LoadingManager.
+      const request = loader.loadAsync(url).then(({scene, animations}) => ({scene, animations}));
+      clipCache.set(url, request);
+      request.catch(() => clipCache.delete(url));
+    }
     return clipCache.get(url);
   };
   const walkGltf = walk && walk !== model ? await clipFile(walk) : gltf;

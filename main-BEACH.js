@@ -1,3 +1,4 @@
+import { worldResolution } from './src/rendering/Quality.js';
 import * as THREE from 'three';
 import { Player } from './player.js?v=20260906-seam-fix';
 import { harmoniseHair } from './hair.js?v=8';
@@ -25,6 +26,8 @@ import { CSMLightingManager } from './src/rendering/CSMLightingManager.js';
 import { PostProcessingPipeline } from './src/rendering/PostProcessingPipeline.js';
 import { upgradeToPhysicalGlass, calibrateHDRNeon } from './src/rendering/PBRMaterialCalibrator.js';
 
+// Per-visit state must be collectible when the world is released.
+export async function createWorld() {
 // ---------------------------------------------------------------------------
 // Aller à la plage de L.A. — Phase 1: the ground you walk on.
 //
@@ -78,7 +81,7 @@ const beachExtraDisposables = [];
 let worldDisposed = false;
 
 const renderer = acquireWorldRenderer({ antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.7));
+renderer.setPixelRatio(worldResolution(1.7));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -6178,6 +6181,7 @@ csm.setupSceneMaterials(scene);
 function animate() {
   if (worldDisposed) return;
   requestAnimationFrame(animate);
+  if (document.hidden || paused) return;
   updateBeachLights();
   const dt = Math.min(0.033, clock.getDelta());
   const t = clock.elapsedTime;
@@ -6334,3 +6338,4 @@ const hook = {
 };
 window.__beach = hook;
 window.__villa = hook;
+} // end createWorld

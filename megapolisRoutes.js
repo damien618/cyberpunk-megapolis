@@ -27,6 +27,11 @@ export const footRoutes = [
     [-12, -7], [4.5, -7], [7.5, -6], [13.5, -6.5], [15, -7], [22, -7], [23, -5.5], [22, -4.5], [22, 7],
     [24.5, 13], [24, 21], [25, 22], [25, 23.5], [24, 26.5], [24, 31]
   ],
+  // Parallel promenades on the stadium approach, shopfronts and station plaza.
+  [[-58.6,42],[-58.6,61]],
+  [[-57.4,42],[-57.4,61]],
+  [[-32,-28],[-26,-28],[-21,-28]],
+  [[-71,3.8],[-59,3.8]],
 ];
 
 // Detectors span the painted crossing and both curb ramps. A separate gate

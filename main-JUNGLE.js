@@ -1,3 +1,4 @@
+import { worldResolution } from './src/rendering/Quality.js';
 import { JUNGLE_RESORT_GATE, JUNGLE_RESORT_ARRIVAL, islandTime } from './islandGeography.js';
 import { createIslandTravel, createIslandSign, createIslandPath, pathDistanceTo } from './islandTravel.js';
 import * as THREE from 'three';
@@ -33,6 +34,8 @@ import { createJungleFireflies } from './jungleFireflies.js?v=20261001-night1';
 import { createJungleCampfire } from './jungleCampfire.js?v=20261001-cloth1';
 import { createBlanket } from './jungleBlanket.js?v=20261001-cloth1';
 
+// Per-visit state must be collectible when the world is released.
+export async function createWorld() {
 // ---------------------------------------------------------------------------
 // Promenade tropicale — la cascade. SKELETON.
 //
@@ -76,7 +79,7 @@ const tenderNoPrompt = document.getElementById('tenderNoPrompt');
 const renderer = acquireWorldRenderer({ antialias: true, powerPreference: 'high-performance' });
 // 1.5 rather than the beach's 1.7: this map pushes far more alpha-tested
 // leaves, and on a Retina MacBook Air fill rate is what runs out first.
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+renderer.setPixelRatio(worldResolution(1.5));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -278,12 +281,16 @@ function placeCampfire(colliders) {
 
 const loader = new THREE.TextureLoader();
 AssetManager.initAssetLoaders(renderer);
-const pmrem = new THREE.PMREMGenerator(renderer);
+let environmentClosed = false;
 let envIntensity = 0.45;          // the hour's, kept for when the map lands
 loader.load('./data/env_equirect.png', t => {
+  if (environmentClosed) { t.dispose(); return; }
+  const pmrem = new THREE.PMREMGenerator(renderer);
   t.mapping = THREE.EquirectangularReflectionMapping;
   t.colorSpace = THREE.SRGBColorSpace;
-  scene.environment = pmrem.fromEquirectangular(t).texture;
+  scene.userData.environmentTarget = pmrem.fromEquirectangular(t);
+  scene.environment = scene.userData.environmentTarget.texture;
+  pmrem.dispose();
   scene.environmentIntensity = envIntensity;
   t.dispose();
 });
@@ -383,17 +390,7 @@ const deckTex = (url, srgb) => {
     wrapS: THREE.RepeatWrapping,
     wrapT: THREE.RepeatWrapping,
   }).then(loaded => {
-    t.image = loaded.image;
-    if (loaded.isCompressedTexture) {
-      t.isCompressedTexture = true;
-      t.mipmaps = loaded.mipmaps;
-      t.format = loaded.format;
-      t.type = loaded.type;
-      t.minFilter = loaded.minFilter;
-      t.magFilter = loaded.magFilter;
-      t.generateMipmaps = loaded.generateMipmaps;
-    }
-    t.needsUpdate = true;
+    copyCompressedTextureProps(t, loaded);
   }).catch(err => {
     console.warn(`[deckTex] Failed to load ${url}:`, err);
     loader.load(url, fallbackTex => {
@@ -992,6 +989,7 @@ const clock = new THREE.Clock();
 const forward = new THREE.Vector3();
 function animate() {
   requestAnimationFrame(animate);
+  if (document.hidden || paused) return;
   const dt = Math.min(0.033, clock.getDelta());
   const t = clock.elapsedTime;
 
@@ -1081,8 +1079,7 @@ registerWorldLifecycle('jungle', {
   mixers: wildlife?.mixers || [],
   extraDisposables: [],
   onDispose: () => {
-    csm?.dispose();
-    postProcessing?.dispose();
+    environmentClosed = true;
   },
 });
 
@@ -1101,3 +1098,4 @@ const hook = {
 };
 window.__jungle = hook;
 window.__villa = hook;
+} // end createWorld

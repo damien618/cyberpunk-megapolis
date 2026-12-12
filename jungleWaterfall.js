@@ -1,3 +1,4 @@
+import { copyCompressedTextureProps } from './src/scene/WorldLifecycleAdapter.js';
 // jungleWaterfall.js — the falls, the plunge pool, the foam and spray at its
 // foot, the mist that rises off the pool, and the stream that drains the pool
 // to the sea.
@@ -271,18 +272,21 @@ function buildCrestRivulet(spec, P) {
 // drives colour, transparency and a soft rim where the bed crosses the
 // waterline — and concentric rings from the impact tilted into the normal
 // so the sun glint rides them.
+// A Texture.clone() of the blank placeholder loses the KTX2 flags,
+// and copying just its image later gives WebGL a size without pixel data.
+function flowingNormal(sea) {
+  const tile = new THREE.Texture();
+  tile.wrapS = sea.wrapS;
+  tile.wrapT = sea.wrapT;
+  tile.anisotropy = sea.anisotropy;
+  tile.repeat.copy(sea.repeat);
+  if (sea.image) copyCompressedTextureProps(tile, sea);
+  return tile;
+}
+
 function buildPool(waterNormal, P, spec) {
-  // The pool keeps the sea's normal map but at its own tile scale: the disc
-  // spans its own 0..1 UV, so the sea's repeat would tile ~22x across 18 m.
-  // But the sea's map streams in asynchronously (TextureLoader), and a clone
-  // taken before it lands copies image = null forever — no chop, and a
-  // console warning on every bind. So the clone only claims to be ready when
-  // the image exists; createJungleWaterfall's update() adopts it otherwise,
-  // one `===` per frame until it does.
-  const normal = waterNormal.clone();
+  const normal = flowingNormal(waterNormal);
   normal.repeat.set(2.2, 2.2);
-  // clone() → copy() flags needsUpdate itself; unflag it while the image is null.
-  if (waterNormal.image) normal.needsUpdate = true; else normal.version = 0;
   const uniforms = {
     uTime: { value: 0 },
     uPoolY: { value: spec.waterY },
@@ -598,9 +602,7 @@ function buildStream(waterNormal, P) {
   g.computeVertexNormals();
 
   // Its own clone of the sea's normal map, scrolled downstream in update().
-  const normal = waterNormal.clone();
-  // clone() → copy() flags needsUpdate itself; unflag it while the image is null.
-  if (waterNormal.image) normal.needsUpdate = true; else normal.version = 0;
+  const normal = flowingNormal(waterNormal);
   const uniforms = {
     uTime: { value: 0 },
     uFlow: { value: P.flow },
@@ -709,13 +711,8 @@ export function createJungleWaterfall({ scene, waterNormal, preset }) {
       // The stream's chop runs downstream (its v grows with the current).
       streamParts.normal.offset.set(0, -t * 0.55 * P.flow);
       if (!pool.normal.image && waterNormal.image) {
-        // The sea's map just landed: adopt it and let this upload through.
-        pool.normal.image = waterNormal.image;
-        pool.normal.needsUpdate = true;
-      }
-      if (!streamParts.normal.image && waterNormal.image) {
-        streamParts.normal.image = waterNormal.image;
-        streamParts.normal.needsUpdate = true;
+        copyCompressedTextureProps(pool.normal, waterNormal);
+        copyCompressedTextureProps(streamParts.normal, waterNormal);
       }
       pool.normal.offset.set(Math.sin(t * 0.3) * 0.02, -t * 0.03);
     },

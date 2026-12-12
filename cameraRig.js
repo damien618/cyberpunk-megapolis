@@ -111,7 +111,9 @@ export class CameraRig {
       this.smoothLook.copy(_look);
       this.initialized = true;
     }
-    this.smoothLook.lerp(_look, 1 - Math.exp(-11 * dt));
+    const walking = streetFollow && speed < 6 && !stairFraming;
+    if (walking && this.smoothLook.distanceToSquared(_look)>36) this.smoothLook.copy(_look);
+    this.smoothLook.lerp(_look, 1 - Math.exp(-(walking ? 8.5 : 11) * dt));
 
     // Keep indoor rest framing inside the room, including its first frame.
     // Other maps and outdoor furniture keep their existing boom behavior.
@@ -159,7 +161,19 @@ export class CameraRig {
     // occlusion: snap in, ease back out. The Ferris ride looks at the bay
     // through the wheel; pulling in against the terrace would bury the
     // camera in the cabin.
-    const nearby = ctrl.mode === 'ride' ? [] : this.bw.queryNearby(this.smoothLook.x, this.smoothLook.z, this.dist + 12);
+    // The street grid is static. Include a safety border equal to the
+    // maximum movement before the next query, even while the boom extends.
+    const cache = this.nearbyCache;
+    let nearby;
+    if (streetFollow && cache && cache.world===this.bw && cache.count===this.bw.aabbs.length &&
+        cache.radius>=this.dist+12 && cache.center.distanceToSquared(this.smoothLook)<4) {
+      nearby = cache.indices;
+    } else {
+      const radius = this.dist + (streetFollow ? 15 : 12);
+      nearby = ctrl.mode==='ride' ? [] : this.bw.queryNearby(this.smoothLook.x,this.smoothLook.z,radius);
+      if (streetFollow) this.nearbyCache = {world:this.bw,count:this.bw.aabbs.length,
+        radius:radius-2,center:this.smoothLook.clone(),indices:nearby};
+    }
     let blockedBySurface = false;
     const collisionT = direction => {
       blockedBySurface = false;
@@ -299,7 +313,7 @@ export class CameraRig {
     // onto a newly clear side angle would keep the lens trapped in the avatar.
     else if (leveledUnderSurface || Math.abs(this.occlusionAngle - previousAngle) > 0.001) this.collT = t;
     else if (t < this.collT) this.collT = t;
-    else this.collT += (t - this.collT) * (1 - Math.exp(-3.5 * dt));
+    else this.collT += (t - this.collT) * (1 - Math.exp(-(walking ? 2.75 : 3.5) * dt));
 
     // Respect the exact space available. The angle search above normally keeps
     // enough distance to see the full player instead of entering their mesh.

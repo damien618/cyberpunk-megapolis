@@ -233,6 +233,9 @@ function bakeAtlas(renderer, templates) {
         }
       }
       scene.remove(model);
+      // The atlas rigs never join the world. Meshes share materials with
+      // close spectators, but each skeleton owns its own GPU bone texture.
+      model.traverse(o => o.skeleton?.dispose());
     }
     // Generate the mip chain once after baking all views. At a distance the
     // minification filter picks a stable averaged silhouette.
@@ -370,15 +373,31 @@ export async function createSpectators(parent,seatMatrices,seatCount,renderer) {
 
   // A small pool takes over the nearest occupied seats in real 3D, so their
   // pose and parallax hold up while the player walks through the row.
-  const pool = sources.map((model,kind)=>Array.from({length:kind<2 ? 10 : 8},()=>{
-    const body = cloneSkinned(model);
-    const pose=poseFan(body,kind);
-    const anchor=new THREE.Group();
-    anchor.add(body);
-    anchor.visible=false;
-    group.add(anchor);
-    return {anchor,pose};
-  }));
+  const pool = sources.map(()=>[]);
+  const capacity = kind => kind < 2 ? 10 : 8;
+  function acquire(kind) {
+    const spare = pool[kind].find(rig=>!rig.anchor.parent);
+    if (spare) return spare;
+    const body = cloneSkinned(sources[kind]);
+    const rig = {anchor:new THREE.Group(),pose:poseFan(body,kind)};
+    rig.anchor.add(body);
+    pool[kind].push(rig);
+    return rig;
+  }
+  // Restrict the search for nearby seats to adjacent blocks.
+  const blocks = new Map(), blockSize = closeRange*2;
+  for (const person of filled) {
+    const key = Math.floor(person.position.x/blockSize)*1000+Math.floor(person.position.z/blockSize);
+    if (!blocks.has(key)) blocks.set(key,[]);
+    blocks.get(key).push(person);
+  }
+  const activeBlocks = new Set();
+  function includeBlocks(point) {
+    for(let i=-1;i<=1;i++) for(let j=-1;j<=1;j++){
+      const block=blocks.get((Math.floor(point.x/blockSize)+i)*1000+Math.floor(point.z/blockSize)+j);
+      if(block)activeBlocks.add(block);
+    }
+  }
   function markSprite(person,width) {
     // The fourth entry of the first column carries billboard width in the
     // vertex shader. Setting it to zero collapses the sprite behind its rig.
@@ -400,7 +419,10 @@ export async function createSpectators(parent,seatMatrices,seatCount,renderer) {
     if (lastEye.distanceToSquared(eye)>.13 || lastPlayer.distanceToSquared(player)>.13 ||
         match.time-lastTime>.5) {
       const candidates = [];
-      for (const person of filled) {
+      activeBlocks.clear();
+      includeBlocks(eye);
+      includeBlocks(player);
+      for (const block of activeBlocks) for (const person of block) {
         const distance = Math.min(person.position.distanceToSquared(eye),
           person.position.distanceToSquared(player)+2);
         if (distance<closeRange**2) candidates.push({person,distance:distance-(person.rig ? .8 : 0)});
@@ -410,23 +432,23 @@ export async function createSpectators(parent,seatMatrices,seatCount,renderer) {
       const counts = pool.map(()=>0);
       for (const {person} of candidates) {
         if (desired.size>=closeBudget) break;
-        if (counts[person.kind]>=pool[person.kind].length) continue;
+        if (counts[person.kind]>=capacity(person.kind)) continue;
         counts[person.kind]++;
         desired.add(person);
       }
       for (const person of nearby) {
         if (desired.has(person)) continue;
         markSprite(person,person.size);
-        person.rig.anchor.visible=false;
+        person.rig.anchor.removeFromParent();
         person.rig=null;
       }
       for (const person of desired) {
         if (person.rig) continue;
-        const rig = pool[person.kind].find(rig=>!rig.anchor.visible);
+        const rig = acquire(person.kind);
         rig.anchor.position.copy(person.position);
         rig.anchor.rotation.y=person.heading;
         rig.anchor.scale.setScalar(person.size);
-        rig.anchor.visible=true;
+        group.add(rig.anchor);
         person.rig=rig;
         markSprite(person,0);
       }
@@ -441,5 +463,10 @@ export async function createSpectators(parent,seatMatrices,seatCount,renderer) {
       person.rig.pose(match.time,person.style,cheerAge,scored);
     }
   }
-  return {update,dispose:()=>atlas.dispose()};
+  return {update,dispose(){
+    atlas.dispose();
+    // Return detached models and unused templates to the common disposer.
+    for(const source of sources) group.add(source);
+    for(const family of pool) for(const rig of family) if(!rig.anchor.parent)group.add(rig.anchor);
+  }};
 }

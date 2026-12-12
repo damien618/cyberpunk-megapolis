@@ -1,3 +1,4 @@
+import { worldResolution } from './src/rendering/Quality.js';
 import * as THREE from 'three';
 import { AssetManager } from './src/loaders/AssetManager.js';
 import {
@@ -25,6 +26,8 @@ import { loadGuestRig, makeVisitor, rootBoneOf, customRig, armReach } from './cr
 import { buildDesertedIsland, createMarineFauna, updateMarineLife } from './marineLife.js?v=4-cetacean-heading';
 import { createBandInstruments, PIANO_HANDS, DRUM_HITS } from './cruiseBand.js?v=6';
 
+// Per-visit state must be collectible when the world is released.
+export async function createWorld() {
 console.log('[cruise] starting module evaluation');
 
 // ---------------------------------------------------------------------------
@@ -105,7 +108,7 @@ const renderer = acquireWorldRenderer({
   powerPreference: 'high-performance',
   logarithmicDepthBuffer: PERF.has('logdepth'),
 });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.7));
+renderer.setPixelRatio(worldResolution(1.7));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -10092,6 +10095,7 @@ let moveDt = 1 / 60;
 function animate() {
   if (worldDisposed) return;
   requestAnimationFrame(animate);
+  if (document.hidden || paused) return;
   const rawDt = Math.min(0.05, clock.getDelta());
   // Absorb one-frame hitches so the capsule does not lurch, without letting
   // a stall freeze the walk (the 50 ms cap is ~20 fps).
@@ -10439,3 +10443,4 @@ registerWorldLifecycle('cruise', {
     loadedCruiseTemplates.length = 0;
   },
 });
+} // end createWorld

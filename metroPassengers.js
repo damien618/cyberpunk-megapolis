@@ -35,6 +35,10 @@ function buildRoutes(stop, access) {
   const track = points => makeTrack(points,{radius:.36,ground:() => 0});
   const approach = corridor(-1).reverse();
   return {
+    // Connect the two stair lanes via the pavement, in deck-local coordinates.
+    promenade: track([corridor(1).at(-1),local(access.gate+.4,access.center+.45),
+      local(access.gate+4,access.center+.45),local(access.gate+5.4,access.center),
+      local(access.gate+4,access.center-.45),local(access.gate+.4,access.center-.45),approach[0]]),
     exit: track([cabin,[x+DOOR,2.77],...corridor(1)]),
     stairLength: access.top+.14-access.bottom,
     boarding: Array.from({length:3},(_,index) => {
@@ -60,7 +64,7 @@ export async function createMetroPassengers(scene, underground, stairs, sources)
   const shadowReceivers = [];
   const people = [0,1,0].map((stop,i) => {
     const p = {
-      index:i, stop, state:i===2?'riding':'arriving', distance:i===0?2.2:i===1?7.8:0, leaveDelay:0,
+      index:i, stop, state:i===2?'riding':'arriving', distance:i===0?2.2:i===1?7.8:0,
       boardedLeg:-1, cast:i, stridePhase:i*.23, heading:i===2?0:Math.PI,
       position:new THREE.Vector3(), buildScale:new THREE.Vector3(1,1,1), gaitSpeed:0, onStairs:false,
     };
@@ -92,18 +96,19 @@ export async function createMetroPassengers(scene, underground, stairs, sources)
 
   function walk(p, path, dt, stairsAtStart, stairsAtEnd, trainOffset=0, forward=1) {
     const stairLength = routes[p.stop].stairLength;
+    const outdoors = p.state === 'outside';
     const atStairs = distance => (stairsAtStart && distance < stairLength) ||
       (stairsAtEnd && path.length-distance < stairLength);
     function sample(distance,position) {
       path.sample(distance,position,direction);
       position.x += trainOffset;
-      position.y = atStairs(distance)
+      position.y = outdoors ? -DECK : atStairs(distance)
         ? (stairs[p.stop].heightAt(position.x,position.z) ?? 0)-DECK
         : CABIN_FLOOR*THREE.MathUtils.clamp((2.02-position.z)/.37,0,1);
     }
     const previous = p.distance;
     p.distance = THREE.MathUtils.clamp(previous+forward*dt*(atStairs(previous)?STAIR_PACE:PACE),0,path.length);
-    const watchPlayer = playerNearby && (!streetView || (p.stop===activeStation && atStairs(p.distance)));
+    const watchPlayer = playerNearby && (!streetView || (outdoors || ((activeStation===null || p.stop===activeStation) && atStairs(p.distance))));
     if (watchPlayer) sample(previous,p.position);
     sample(p.distance,next);
     if (watchPlayer) {
@@ -150,8 +155,7 @@ export async function createMetroPassengers(scene, underground, stairs, sources)
     const route = routes[p.stop];
     const lane = route.boarding[p.index];
     if (p.state === 'outside') {
-      p.leaveDelay -= dt;
-      if (p.leaveDelay > 0) return;
+      if (!walk(p,route.promenade,dt,false,false)) return;
       p.state = 'arriving';
       p.distance = 0;
     }
@@ -170,7 +174,7 @@ export async function createMetroPassengers(scene, underground, stairs, sources)
       case 'leaving':
         if (walk(p,route.exit,dt,false,true)) {
           p.state = 'outside';
-          p.leaveDelay = 1.5+p.stop*2;
+          p.distance = 0;
         }
         break;
       case 'arriving':
@@ -210,7 +214,9 @@ export async function createMetroPassengers(scene, underground, stairs, sources)
         // Only the street view has an up-to-date city shadow map.
         for (const object of shadowReceivers) object.receiveShadow = streetSide;
       }
-      group.visible = station !== null;
+      group.visible = station !== null || (streetSide && camera.position.y<23 &&
+        METRO_ACCESSES.some(a => Math.hypot(a.localX(camera.position.x,camera.position.z)-a.top,
+          a.localZ(camera.position.x,camera.position.z)-a.center)<42));
       playerNearby = group.visible;
       streetView = streetSide;
       activeStation = station;
@@ -221,8 +227,10 @@ export async function createMetroPassengers(scene, underground, stairs, sources)
       if (group.visible) fallback?.begin();
       for (const p of people) {
         advance(p,service,dt,close);
-        p.visible = group.visible && p.state !== 'outside' &&
-          (!streetSide || (p.stop===station && p.onStairs));
+        p.visible = group.visible && (streetSide
+          ? (p.state==='outside' || (p.onStairs && p.position.y+DECK>-2.6)) &&
+            Math.hypot(camera.position.x-p.position.x,camera.position.z-p.position.z)<42
+          : p.state!=='outside');
         if (p.model) {
           p.model.visible = p.visible;
           if (!p.visible) continue;

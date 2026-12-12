@@ -98,6 +98,10 @@ export async function createMetroService({scene, world, bw, ctrl, rig, input, po
   const scenery = buildMetroScenery(underground,stationBoxes);
   const passengers = await createMetroPassengers(root,underground,stairs,population?.people ?? []);
   root.updateMatrixWorld(true);
+  const updateMatrices = underground.updateMatrixWorld;
+  underground.updateMatrixWorld = function(force) {
+    if (this.visible) updateMatrices.call(this,force);
+  };
   const surfaceGround = ctrl.groundFn, surfaceCast = ctrl.castFn;
   let time = LEG*2-4, station = null, coach = null, cabinBoxes = null;
   let aboard = false;
@@ -307,7 +311,7 @@ export async function createMetroService({scene, world, bw, ctrl, rig, input, po
         ((coach !== null && inDoorway(previous)) || passengers.inDoorway(previous)))) time += dt;
     const s=service();
     if (station===null) {
-      passengers.update(s,dt,camera,null,false,CLOSE);
+      passengers.update(s,dt,camera,null,true,CLOSE,ctrl.pos);
       for (const gate of gates) {
         const {layout} = gate;
         const {along,depth,cross,nearLevel} = gatePosition(gate);
@@ -437,12 +441,13 @@ export async function createMetroService({scene, world, bw, ctrl, rig, input, po
 
   return {
     root, warmGeometry, update, action, restoreStreet, resolvePlayerMotion, finishWalk,
-    stairSpeedCap, stairVisualHeight, stairFraming,
+    stairSpeedCap, stairVisualHeight, stairFraming, footing:ground,
     get playerInput() { return coach !== null || stairDistance(ctrl.pos) < STAIR_APPROACH ? walkingInput : input; },
     get riding() { return aboard; },
     get seatedPose() { return seated; },
     get inside() { return station !== null; },
     get speed() { return trainSpeed; },
+    get trainX() { return scenery.shuttle.car.position.x; },
     startAtEntrance() {
       const {x, gateZ} = STOPS[0];
       const z = gateZ - 4.1;

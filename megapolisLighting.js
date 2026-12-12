@@ -73,7 +73,9 @@ export function stabilizeMegapolisLighting(scene, detachedMeshes = []) {
   const activePoints = { value: 0 };
   const activeSpots = { value: 0 };
   const lightChunk = skipUnlitShadowSamples(useActiveLocalLights(THREE.ShaderChunk.lights_fragment_begin));
+  const originalHooks = new Map();
   for (const material of materials) {
+    originalHooks.set(material, [material.onBeforeCompile, material.customProgramCacheKey]);
     const compile = material.onBeforeCompile;
     const cacheKey = material.customProgramCacheKey();
     material.customProgramCacheKey = () => `${cacheKey}|megapolis-local-lights`;
@@ -115,7 +117,7 @@ export function stabilizeMegapolisLighting(scene, detachedMeshes = []) {
     outOfView.length = 0;
   }
 
-  return function updateLightSlots(camera) {
+  function updateLightSlots(camera) {
     if (camera) {
       viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
       frustum.setFromProjectionMatrix(viewProjection, camera.coordinateSystem);
@@ -141,5 +143,14 @@ export function stabilizeMegapolisLighting(scene, detachedMeshes = []) {
       for (let i = 0; i < padding.length; i++) padding[i].visible = i < inactive;
     }
     return restoreLocalLights;
+  }
+  updateLightSlots.dispose = () => {
+    for (const [material,[compile,key]] of originalHooks) {
+      material.onBeforeCompile = compile;
+      material.customProgramCacheKey = key;
+    }
+    originalHooks.clear();
+    materials.clear();
   };
+  return updateLightSlots;
 }

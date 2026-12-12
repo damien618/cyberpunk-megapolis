@@ -1,5 +1,12 @@
+import {cityContacts} from './cityContacts.js';
+import { prepareStaticVisibility } from './src/batching/StaticCityVisibility.js';
+import { cityAudio } from './cityAudio.js';
+import { createExploration } from './cityExploration.js';
 // Cyberpunk Megapolis — three.js web explorer
 // Data + assets produced by the unitypackage-to-web pipeline (see SKILL.md).
+import { cityAtmosphere } from './cityAtmosphere.js';
+import { citySurfaces } from './citySurfaces.js';
+import { cityQuality } from './src/rendering/Quality.js';
 import * as THREE from 'three';
 import { AssetManager } from './src/loaders/AssetManager.js';
 import {
@@ -42,10 +49,17 @@ import {
   buildEnhancedPodiums,
 } from './megapolisBuildings.js?v=2';
 
+import { buildCityBoxes } from './cityBoxes.js?v=3';
+import { Controller } from './controller.js?v=5';
+import { CameraRig } from './cameraRig.js?v=megapolis-street-metro-follow';
+import { Input } from './input.js?v=3';
+
+// Per-visit state must be collectible when the world is released.
+export async function createWorld() {
 // build stamp: shown in the HUD + console so a stale-cache session is
 // recognizable at a glance (a mixed old/new module graph once reproduced the
 // "restart from the sky every few seconds" loop with zero errors)
-const BUILD = '2026-12-09-METRO-FRAME-PACING';
+const BUILD = '2026-12-12-EXPLORATION';
 console.log(`[build] ${BUILD}`);
 
 // ---------- coordinate convention (verified: case A — Blender FBX->glTF export_yup) ----------
@@ -75,9 +89,9 @@ loadMgr.onProgress = (url, loaded, total) => {
   const pct = Math.round(loaded / total * 100);
   if ($('barFill')) $('barFill').style.width = pct + '%';
   if ($('loadPct')) $('loadPct').textContent = pct + '%';
-  loadMsg(`loading assets · ${loaded} / ${total}`);
+  loadMsg(`Ressources · ${loaded} / ${total}`);
 };
-window.addEventListener('error', e => { loadMsg('ERROR: ' + e.message); });
+window.addEventListener('error', e => { loadMsg('Erreur · ' + e.message); });
 
 // ---------- fatal error surface: context loss / unhandled rejection ----------
 const errOv = $('errOv'), errMsg = $('errMsg');
@@ -92,7 +106,7 @@ $('errRetry')?.addEventListener('click', () => {
 });
 window.addEventListener('unhandledrejection', e => {
   console.error('unhandledrejection:', e.reason);
-  showFatal('加载或运行出错 · ' + (e.reason?.message || e.reason || 'unknown') + ' — 请点击重试。');
+  showFatal('Erreur de chargement ou d’exécution · ' + (e.reason?.message || e.reason || 'unknown') + ' · Réessayez.');
 });
 
 const J = u => { loadMgr.itemStart(u); return fetch(u).then(r => r.json()).finally(() => loadMgr.itemEnd(u)); };
@@ -109,12 +123,24 @@ const renderer = acquireWorldRenderer({
   // ?logdepth brings it back if distant flicker reappears.
   logarithmicDepthBuffer: PERF.has('logdepth'),
 });
-// Cap the city's pixel ratio at 1.75 by default. Use ?pr=<val> to override the cap.
-const pixelRatioOverride = Number(PERF.get('pr'));
-const pixelRatioCap = pixelRatioOverride > 0 ? pixelRatioOverride : 1.75;
+const quality = cityQuality(PERF, () => {
+  resizeCityRenderer();
+  postProcessing.gtaoPass.resolutionScale = occlusionScale();
+  postProcessing.setSize(innerWidth, innerHeight);
+  postProcessing.bloomPass.enabled = !quality.low;
+  detailCullPosition.setScalar(Infinity);
+  refreshCityShadows();
+});
+// Retain the full scene and HUD resolution. Broad lighting effects can
+// saturate fill rate on Retina displays long before extra samples are visible.
+function effectScale() {
+  return Math.min(1,(quality.name==='ultra'?1.5:1.04)/quality.ratio);
+}
+function occlusionScale() {
+  return quality.low ? .35 : .5*effectScale();
+}
 function resizeCityRenderer() {
-  const nativePixelRatio = window.devicePixelRatio || 1;
-  const pixelRatio = Math.min(nativePixelRatio, pixelRatioCap);
+  const pixelRatio = quality.ratio;
   if (renderer.getPixelRatio() !== pixelRatio) renderer.setPixelRatio(pixelRatio);
   renderer.setSize(innerWidth, innerHeight);
 }
@@ -122,12 +148,12 @@ resizeCityRenderer();
 // surface GPU context loss instead of silently freezing on a blank canvas
 renderer.domElement.addEventListener('webglcontextlost', e => {
   e.preventDefault();
-  showFatal('WebGL 上下文丢失（GPU 资源不足或驱动重置）— 点击重试恢复。');
+  showFatal('Connexion au processeur graphique perdue. Cliquez pour réessayer.');
 });
 renderer.toneMapping = THREE.NeutralToneMapping;
 renderer.toneMappingExposure = 1.08;
 renderer.domElement.setAttribute('aria-label',
-  'Cyberpunk Megapolis 3D 游戏画面：WASD 移动，鼠标转动视角，空格跳跃/按住发射蛛丝，E 飞掠，R 重新跃入，T 切换昼夜');
+  'Cyberpunk Megapolis en 3D. ZQSD ou WASD pour marcher, souris pour regarder, espace pour sauter, O pour les réglages, P pour la photo.');
 // touch devices get a clear notice instead of dead controls (no touch gameplay)
 if (matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window) {
   const t = document.createElement('div');
@@ -135,7 +161,7 @@ if (matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window) {
     'font-size:12px;letter-spacing:.18em;color:#eef1f8;background:rgba(8,10,22,0.72);' +
     'border:1px solid rgba(140,160,255,0.25);border-radius:8px;padding:9px 18px;' +
     'backdrop-filter:blur(3px);pointer-events:none;';
-  t.textContent = '请使用键盘和鼠标 · PLEASE USE A KEYBOARD AND MOUSE';
+  t.textContent = 'Utilisez un clavier et une souris';
   document.body.appendChild(t);
 }
 const MAXANISO = Math.min(renderer.capabilities.getMaxAnisotropy(), 4);
@@ -207,8 +233,6 @@ const skyDome = new THREE.Mesh(
         for(int i=0;i<5;i++){ v += a*vnoise(p); p = p*2.03 + 7.1; a *= 0.5; }
         return v;
       }
-      float hash3(vec3 p){ p = fract(p*0.3183099 + 0.1); p *= 17.0; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }
-
       void main() {
         vec3 v = normalize(vDir);
         float h = v.y;
@@ -225,12 +249,17 @@ const skyDome = new THREE.Mesh(
 
         // stars (night)
         if (uStars > 0.001 && h > 0.0) {
-          vec3 ip = floor(v * 260.0);
-          float sh = hash3(ip);
-          float star = smoothstep(0.9965, 1.0, sh);
-          star *= 0.75 + 0.25 * sin(uTime * 2.5 + sh * 90.0);  // twinkle
-          star *= smoothstep(0.0, 0.35, h);                    // fade near horizon
-          col += vec3(star) * uStars;
+          // Stereographic projection keeps stars round even above the camera.
+          vec2 field = v.xz * (260.0 / (1.0 + h));
+          vec2 cell = floor(field);
+          float seed = hash(cell);
+          if (seed > .987) {
+            vec2 center = .25 + .5 * vec2(hash(cell + 17.),hash(cell + 39.));
+            float r = length(fract(field)-center)*(1.+h);
+            float star = (1.-smoothstep(.035,.255,r))*smoothstep(.987,1.,seed);
+            star *= .82 + .18*sin(uTime*1.35 + cell.x);
+            col += vec3(.79,.88,1.)*star*uStars*smoothstep(.03,.38,h);
+          }
         }
 
         // moon (night)
@@ -238,7 +267,7 @@ const skyDome = new THREE.Mesh(
           float md = max(dot(v, uMoonDir), 0.0);
           float mang = acos(md);
           float mdisk = 1.0 - smoothstep(uMoonSize * 0.92, uMoonSize, mang);
-          float mott = fbm(v.xy * 6.0 + 11.0);
+          float mott = mdisk>0.0 ? fbm(v.xy * 6.0 + 11.0) : 0.;
           col += uMoonCol * (0.72 + 0.28 * mott) * mdisk * 2.6 * uMoon;
           col += uMoonCol * pow(md, 400.0) * 0.6 * uMoon;      // glow
         }
@@ -306,6 +335,7 @@ const SKY_PRESETS = {
   },
 };
 const PRESET_ORDER = ['night', 'day', 'dusk'];
+const presetHours = {night:22,day:12,dusk:18.5};
 let presetName = 'night';
 const initialSky = SKY_PRESETS[presetName];
 scene.fog = new THREE.FogExp2(initialSky.fog, initialSky.fogD);
@@ -362,10 +392,15 @@ function refreshCityShadows() {
   for (const { shadow } of cityShadows) shadow.needsUpdate = true;
 }
 
+const atmosphere = cityAtmosphere(SKY_PRESETS, applySky, scene);
+const surfaces = citySurfaces(atmosphere);
 function applyPreset(name) {
+  atmosphere.setHour(presetHours[name]);
+  refreshCityShadows();
+}
+function applySky(name,p,darkness,water) {
   presetName = name;
-  stadium.setTime(name);
-  const p = SKY_PRESETS[name];
+  stadium.setTime(name,darkness);
   skyUniforms.uZenith.value.set(p.zenith);
   skyUniforms.uHorizon.value.set(p.horizon);
   skyUniforms.uGround.value.set(p.ground);
@@ -387,11 +422,11 @@ function applyPreset(name) {
   skyUniforms.uMoonCol.value.set(p.moonCol);
   skyUniforms.uMoonSize.value = p.moonSize;
   hemi.color.set(p.hemiSky); hemi.groundColor.set(p.hemiGnd); hemi.intensity = p.hemiInt;
-  const skyEmitter = p.moon > 0.5 ? skyUniforms.uMoonDir.value : skyUniforms.uSunDir.value;
-  _csmDir.set(-skyEmitter.x, -Math.max(skyEmitter.y, 0.28), -skyEmitter.z).normalize();
+  _csmDir.copy(skyUniforms.uSunDir.value).lerp(skyUniforms.uMoonDir.value,darkness);
+  _csmDir.y = Math.max(.28,_csmDir.y);
+  _csmDir.negate().normalize();
   csm.setLightDirection(_csmDir);
   csm.setLightColorAndIntensity(p.sunLightCol, p.sunInt);
-  refreshCityShadows();
   renderer.toneMapping = THREE.NeutralToneMapping;
   renderer.toneMappingExposure = p.exposure;
   if (postProcessing) {
@@ -402,7 +437,8 @@ function applyPreset(name) {
     postProcessing.lutPass.intensity = p.lutIntensity ?? postProcessing.lutIntensity;
   }
   scene.fog.color.set(p.fog); scene.fog.density = p.fogD;
-  scene.background = new THREE.Color(p.bg);
+  if (!scene.background) scene.background = new THREE.Color();
+  scene.background.set(p.bg);
   scene.environmentIntensity = p.envInt;
   for (const c of cloudMeshes) {
     c.material.color.set(p.clouds);
@@ -412,10 +448,9 @@ function applyPreset(name) {
     light.distance = p.streetLightRange ?? 13;
     light.angle = p.streetLightAngle ?? 0.85;
   }
-  const wet = name === 'night' || name === 'dusk';
   for (const m of asphaltMats) {
-    m.clearcoat = wet ? 0.20 : 0.04;
-    m.clearcoatRoughness = wet ? 0.42 : 0.57;
+    m.clearcoat = .04+.15*darkness+.58*water;
+    m.clearcoatRoughness = .57-.15*darkness-.29*water;
   }
 }
 
@@ -425,7 +460,7 @@ const [MATS, PREFABS, SCALES, SCENE, SIGN_FIXES, FBXORD] = await Promise.all([
   J('./data/scales.json'), J('./data/scene.json'),
   J('./data/sign_fixes.json'), J('./data/fbx_mat_order.json'),
 ]);
-loadMsg('loading models & textures…');
+loadMsg('Modèles et textures…');
 
 // procedural deck/plaza clutter (scripts/gen_deck_clutter.py): the bare
 // stacked-slum platforms and synthetic plazas read as empty plates — scatter
@@ -743,7 +778,10 @@ function addConcreteDetail(material) {
            : facadeNormal.y > facadeNormal.z ? vFacadePosition.xz : vFacadePosition.xy;
          float detailFade = 1.0 - smoothstep(25.0, 60.0, length(vViewPosition));
          float grain = texture2D(facadeDetail, facadeUv * 0.85).g;
-         diffuseColor.rgb *= 1.0 + detailFade * clamp((grain - 0.357) * 2.4, -0.22, 0.22);`
+         float runoff = texture2D(facadeDetail,facadeUv*vec2(.21,.036)).g;
+         float stains = smoothstep(.15,.55,runoff);
+         diffuseColor.rgb *= mix(vec3(.81,.825,.85),vec3(1.055,1.04,1.02),stains)
+           * (1.0 + detailFade * clamp((grain - 0.357) * 2.4, -0.22, 0.22));`
       );
   };
 }
@@ -859,6 +897,7 @@ function matFor(name) {
   } else if (isHDRNeon) {
     calibrateHDRNeon(m, 4.5, { toneMapped: !/^CP_Neon_/i.test(name) });
   }
+  if (/^CP_(Windows_0[12]|Showcase_Fade)$/.test(name)) surfaces.glass(m);
   return (matCache[name] = m);
 }
 
@@ -882,7 +921,7 @@ await Promise.all(glbFiles.map(f => glbLoader.loadAsync('./glb/' + f + '.glb').t
     }
   });
 })));
-loadMsg('binding materials…');
+loadMsg('Préparation des matériaux…');
 
 // ---------- bind materials to primitives ----------
 // Unity submesh j renders prefab m_Materials[j], and j follows the FIRST-
@@ -974,7 +1013,7 @@ function bakePrefab(prefabName) {
   });
   const merged = [];
   for (const [mat, geos] of byMat) {
-    const list = geos.map(g => g.index ? g : g);           // keep as-is
+    const list = geos;
     const g = list.length === 1 ? list[0] : BufferGeometryUtils.mergeGeometries(list, false);
     if (g) merged.push({ geo: g, mat });
   }
@@ -1479,7 +1518,7 @@ let fountain;
   connection.receiveShadow = true;
   connection.userData.skipCollide = true;
   world.add(connection);
-  buildForecourt(world, matFor, SAFETY_FLOOR_Y);
+  buildForecourt(world, matFor, SAFETY_FLOOR_Y, surfaces.grass);
   fountain = buildMegapolisFountain(world,streetFillHeightAt,matFor('CP_Deck'));
 
   // Visual cue for deliberate slab openings: without border markers the floor
@@ -1529,11 +1568,11 @@ const aerialPos = center.clone().setY(bounds.max.y + 260);
 const aerialQuat = new THREE.Quaternion().setFromRotationMatrix(
   new THREE.Matrix4().lookAt(aerialPos, center, new THREE.Vector3(0, 0, -1)));
 const LANDMARKS = [
-  ['1 街道起点', convPos(SCENE.camera.t), convQuat(SCENE.camera.r)],
-  ['2 地铁站', ...frameView(metro)],
-  ['3 贫民窟', ...frameView(slums)],
-  ['4 摩天楼', ...frameView(towers, 140, 90, 50)],
-  ['5 鸟瞰全城', aerialPos, aerialQuat],
+  ['1 Avenue', convPos(SCENE.camera.t), convQuat(SCENE.camera.r)],
+  ['2 Métro', ...frameView(metro)],
+  ['3 Bas-quartiers', ...frameView(slums)],
+  ['4 Tours', ...frameView(towers, 140, 90, 50)],
+  ['5 Vue aérienne', aerialPos, aerialQuat],
 ];
 
 // ---------- character materials (Survivors pack) ----------
@@ -1615,6 +1654,17 @@ function charMatFor(name) {
     m.metalness = Math.min(rec.metallic ?? 0, 0.4);
     m.roughness = THREE.MathUtils.clamp(1 - (rec.smoothness ?? 0.3), 0.4, 1);
   }
+  if (/skin|head|face|arms|legs|body/i.test(name) && !rec.metalTex) {
+    m.metalness = 0;
+    m.roughness = .61;
+    m.normalScale.multiplyScalar(.72);
+  } else if (/hair|brow/i.test(name)) {
+    m.roughness = .48;
+    m.envMapIntensity = .68;
+  } else if (/shirt|pants|hoodie|jeans|cloth/i.test(name)) {
+    m.roughness = .84;
+    m.normalScale.multiplyScalar(1.14);
+  }
   if (rec.aoTex && !rec.metalTex) m.aoMap = charTexture(rec.aoTex, false);
   if (rec.mode === 1) { m.alphaTest = rec.cutoff ?? 0.5; m.alphaToCoverage = true; }
   else if (rec.mode >= 2) {
@@ -1629,10 +1679,6 @@ function charMatFor(name) {
 
 
 // ---------- game layer (architecture adapted from the web-slinger reference) ----------
-import { buildCityBoxes } from './cityBoxes.js?v=3';
-import { Controller } from './controller.js?v=5';
-import { CameraRig } from './cameraRig.js?v=megapolis-street-metro-follow';
-import { Input } from './input.js?v=3';
 
 // ---------- floating-decal cull ----------
 // Ground decals (road markings, manholes, dirt) are authored ON surfaces the
@@ -1919,17 +1965,19 @@ collisionWorld.updateMatrixWorld(true);
 const batchGeoCache = new WeakMap();
 function normalizeForBatch(srcGeo) {
   if (batchGeoCache.has(srcGeo)) return batchGeoCache.get(srcGeo);
-  const g = srcGeo.clone();
-  for (const k of Object.keys(g.attributes)) {
-    if (!['position', 'normal', 'uv', 'uv2'].includes(k)) g.deleteAttribute(k);
+  // BatchedMesh copies these arrays. Do not copy the collision mesh first.
+  const g = new THREE.BufferGeometry();
+  for (const k of ['position','normal','uv','uv2']) {
+    if (srcGeo.attributes[k]) g.setAttribute(k, srcGeo.attributes[k]);
   }
+  g.setIndex(srcGeo.index);
   const vCount = g.attributes.position.count;
   if (!g.attributes.normal) g.computeVertexNormals();
   if (!g.attributes.uv) {
     g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(vCount * 2), 2));
   }
   if (!g.attributes.uv2) {
-    g.setAttribute('uv2', new THREE.BufferAttribute(new Float32Array(g.attributes.uv.array), 2));
+    g.setAttribute('uv2', g.attributes.uv);
   }
   if (!g.index) {
     const idx = vCount > 65535 ? new Uint32Array(vCount) : new Uint16Array(vCount);
@@ -1943,17 +1991,40 @@ function normalizeForBatch(srcGeo) {
 
 const batchManagers = [];
 const buildingDetails = [];
+let lastProjection = 0;
 const detailCullPosition = new THREE.Vector3(Infinity, Infinity, Infinity);
+// Grid only the visual details. Keep support, camera and swing geometry intact.
+const detailSectors = new Map();
+function indexDetail(detail) {
+  const {x,y,z} = detail.position;
+  const key = [Math.floor(x/48),Math.floor(y/48),Math.floor(z/48)].join(',');
+  let cell = detailSectors.get(key);
+  if (!cell) {
+    cell = { center: new THREE.Vector3(Math.floor(x/48)*48+24,Math.floor(y/48)*48+24,
+      Math.floor(z/48)*48+24), range: 0, active: true, items: [] };
+    detailSectors.set(key,cell);
+  }
+  cell.items.push(detail);
+  cell.range = Math.max(cell.range, Math.sqrt(detail.hideDistanceSq));
+  buildingDetails.push(detail);
+}
 function updateBuildingDetailVisibility() {
   const view = camera.position;
-  if (detailCullPosition.distanceToSquared(view) < 16) return;
+  const projection = quality.scale * camera.zoom * .76733 / Math.tan(camera.fov*Math.PI/360);
+  if (Math.abs(lastProjection-projection)<.025 && detailCullPosition.distanceToSquared(view)<4) return;
+  lastProjection = projection;
   detailCullPosition.copy(view);
-  for (const detail of buildingDetails) {
-    const visible = view.distanceToSquared(detail.position) <=
-      (detail.visible ? detail.hideDistanceSq : detail.showDistanceSq);
-    if (visible === detail.visible) continue;
-    detail.mesh.setVisibleAt(detail.id, visible);
-    detail.visible = visible;
+  for (const cell of detailSectors.values()) {
+    const near = view.distanceToSquared(cell.center) <= (42 + cell.range * projection) ** 2;
+    if (!near && !cell.active) continue;
+    cell.active = near;
+    for (const detail of cell.items) {
+      const visible = near && view.distanceToSquared(detail.position) <= projection ** 2 *
+        (detail.visible ? detail.hideDistanceSq : detail.showDistanceSq);
+      if (visible === detail.visible) continue;
+      detail.mesh.setVisibleAt(detail.id, visible);
+      detail.visible = visible;
+    }
   }
 }
 const roadModule = /^CP_Road_(?:2x2m|4x4m|8x8m)$/;
@@ -1969,7 +2040,13 @@ function nearMainRoad(x, z, radius) {
   const pushBatchEntry = (mat, rawGeo, matrix, noShadow = false, detailRange = 0) => {
     if (!mat || !rawGeo) return;
     const geo = normalizeForBatch(rawGeo);
-    const castShadow = !noShadow && !mat.isMeshBasicMaterial && !mat.transparent;
+    surfaces.register(mat,geo,matrix);
+    if (!detailRange && /^CP_(Garbage|Cardboard_Box|Conditioner|Feeder_Node|Street_Food|Dumpster)$/.test(mat.name)) {
+      if (!geo.boundingSphere) geo.computeBoundingSphere();
+      const radius = geo.boundingSphere.radius * matrix.getMaxScaleOnAxis();
+      detailRange = THREE.MathUtils.clamp(radius * 65, 36, 100);
+    }
+    const castShadow = !detailRange && !noShadow && !mat.isMeshBasicMaterial && !mat.transparent;
     const key = `${mat.uuid}:${castShadow}`;
     let b = matBuckets.get(key);
     if (!b) {
@@ -2018,7 +2095,7 @@ function nearMainRoad(x, z, radius) {
       if (detailRange > 0) {
         const { bucket, instanceId } = bm.instances.at(-1);
         if (!geo.boundingSphere) geo.computeBoundingSphere();
-        buildingDetails.push({
+        indexDetail({
           mesh: bucket,
           id: instanceId,
           position: geo.boundingSphere.center.clone().applyMatrix4(matrix),
@@ -2030,6 +2107,7 @@ function nearMainRoad(x, z, radius) {
     }
     bm.instances.length = 0;
     bm.finalizeBounds();
+    if (!PERF.has('nativebatch')) for (const batch of bm.batches) prepareStaticVisibility(batch);
     if (mat.transparent) {
       for (const batchMesh of bm.batches) batchMesh.renderOrder = 2;
     }
@@ -2106,7 +2184,7 @@ const _castRC = new THREE.Raycaster();
 const _instMat = new THREE.Matrix4();
 const _normMat = new THREE.Matrix3();
 const interiorCollisionMeshes = [];
-loadMsg('preparing the arena…');
+loadMsg('Préparation du stade…');
 const stadium = await buildStadium(world, SAFETY_FLOOR_Y, MAXANISO, bw, camera, renderer);
 interiorCollisionMeshes.push(...stadium.walls);
 function outsideMetroDoorway(point) {
@@ -2141,7 +2219,7 @@ function castRay(origin, dir, far, verifyBox = null) {
 }
 
 // ---------- characters ----------
-loadMsg('loading characters…');
+loadMsg('Personnages…');
 const startPos = convPos(SCENE.camera.t);
 const players = {};
 for (const g of ['man', 'girl']) {
@@ -2197,7 +2275,7 @@ const arrivedAtStadium = travelParams.get('arrival') === 'stadium';
 const arrivedAtFountain = travelParams.get('arrival') === 'fountain';
 const apartmentArrivalPoint = new THREE.Vector3(-54.5, 4.25, 11.2);
 const marketArrivalPoint = new THREE.Vector3(-25.7, 0.12, -29.5);
-const avenueArrivalPoint = new THREE.Vector3(-72, 0.12, 2.8);
+const avenueArrivalPoint = new THREE.Vector3(-63, 0.12, 3.8);
 const travelPrompt = $('furniturePrompt');
 let travelPromptShown = false;
 let travelPromptReleasesPointer = true;
@@ -2292,6 +2370,7 @@ mergeStaticAssembly(neonMarket.group, {
 });
 
 // Bind all eligible lit scene materials (including BatchedMesh buckets, slab, interiors, SUV, runners) to CSM.
+for (const mat of asphaltMats) surfaces.road(mat);
 csm.setupSceneMaterials(scene);
 
 // Forward rendering evaluates every visible light, so keep room and street
@@ -2333,14 +2412,18 @@ const streetLights = Array.from({ length: 4 }, () => {
   scene.add(light, light.target);
   return light;
 });
+const lampEye=new THREE.Vector3(Infinity,0,0);
 function updateStreetLights() {
   if (!world.visible) {
     for (const light of streetLights) light.visible = false;
     return;
   }
-  for (const source of streetLampSources) source.distance = camera.position.distanceTo(source.position);
-  streetLampSources.sort((a, b) => a.distance - b.distance);
-  const intensity = presetName === 'day' ? 0 : presetName === 'night' ? 135 : 105;
+  if(lampEye.distanceToSquared(camera.position)>.25) {
+    lampEye.copy(camera.position);
+    for (const source of streetLampSources) source.distance = lampEye.distanceTo(source.position);
+    streetLampSources.sort((a, b) => a.distance - b.distance);
+  }
+  const intensity = 135 * atmosphere.night.value;
   for (const [i, light] of streetLights.entries()) {
     const source = streetLampSources[i];
     light.visible = intensity > 0 && source?.distance < 42;
@@ -2626,10 +2709,8 @@ addEventListener('keydown', e => {
     if (e.code === 'ArrowUp') selectGender('man');
     if (e.code === 'ArrowDown') selectGender('girl');
     if (e.code === 'Enter' && selGender) startGame();
-  } else if (phase === 'pause' && e.code === 'Enter') {
-    requestGamePointerLock();
   }
-  if (e.code === 'KeyT' && !e.repeat)
+  if (phase === 'play' && e.code === 'KeyT' && !e.repeat)
     applyPreset(PRESET_ORDER[(PRESET_ORDER.indexOf(presetName) + 1) % PRESET_ORDER.length]);
 });
 enterBtn.addEventListener('click', () => selGender && startGame());
@@ -2666,11 +2747,6 @@ function startGame() {
     ctrl.rescueTo(new THREE.Vector3(x,groundAt(x,z,2,0,0)??0,z));
     chosen.yaw=Math.PI;
     rig.initialized=false;
-  } else if (arrivedAtAvenue) {
-    input.yaw = Math.PI / 2;
-    input.pitch = -0.05;
-    ctrl.rescueTo(avenueArrivalPoint);
-    rig.initialized = false;
   } else if (arrivedAtMarket) {
     input.yaw = 0;
     input.pitch = -0.05;
@@ -2687,17 +2763,23 @@ function startGame() {
     ctrl.rescueTo(megapolisArrivalPoint);
     rig.initialized = false;
   } else {
-    doDive(false);
+    input.yaw = -Math.PI / 2;
+    chosen.yaw = input.yaw + Math.PI;
+    input.pitch = -.08;
+    ctrl.rescueTo(avenueArrivalPoint);
+    rig.initialized = false;
   }
-  if (!arrivedAtStadium && !arrivedAtMetro && !arrivedAtFountain && !arrivedAtAvenue) rig.blendFrom(camera, 1.5);
+  if (arrivedAtMarket || arrivedAtApartment || arrivedFromVilla) rig.blendFrom(camera, 1.5);
   menuEl.classList.add('gone');
   $('stats').classList.add('on');
   phase = 'play';   // game logic must not depend on pointer lock (headless can't lock)
   requestGamePointerLock();
+  if (!travelParams.has('arrival')) showMsg('O · Réglages     P · Photo     V · Allure     T · Heure',5);
 }
 
 function doDive(isReset, cause = isReset ? 'manual-R' : 'start') {
   if (metroService?.inside) metroService.restoreStreet();
+  ctrl.speedMult=1;
   console.log(`[dive] cause=${cause} hasSafe=${ctrl.hasSafe} ` +
               `from=(${ctrl.pos.x.toFixed(0)},${ctrl.pos.y.toFixed(0)},${ctrl.pos.z.toFixed(0)})`);
   // The main detailed street is the z≈0 band spanning x −140…+60 (probed via
@@ -2714,7 +2796,7 @@ function doDive(isReset, cause = isReset ? 'manual-R' : 'start') {
     const f = $('fade');
     f.style.opacity = '0.85';
     setTimeout(() => { f.style.opacity = '0'; }, 380);
-    showMsg('重新跃入城市', 1.6);
+    showMsg('Retour dans les airs', 1.6);
   }
 }
 
@@ -2723,6 +2805,7 @@ let usedLock = false;
 document.addEventListener('pointerlockchange', () => {
   usedLock = usedLock || document.pointerLockElement !== null;
   if (phase === 'menu' || !usedLock) return;
+  if (exploration.photo && !document.pointerLockElement) return;
   if (document.pointerLockElement === renderer.domElement) {
     // A lock request can complete just after the prompt appeared. Release it
     // again unless this lock comes from the prompt's own confirmed click.
@@ -2733,24 +2816,40 @@ document.addEventListener('pointerlockchange', () => {
     }
     interactionPointerReleased = false;
     phase = 'play';
-    $('pause').classList.remove('show');
+    if ($('pause').classList.contains('show')) exploration.showPause(false);
   } else if (interactionPointerReleased) {
     // Expected unlock while a clickable furniture/travel prompt is visible.
     phase = 'play';
-    $('pause').classList.remove('show');
     if (travelPromptShown) travelPrompt.focus({ preventScroll: true });
   } else if (phase === 'play') {
-    phase = 'pause';
-    setTravelPrompt(false);
-    $('pause').classList.add('show');
+    pauseCity();
   }
 });
-$('pause').addEventListener('click', requestGamePointerLock);
+const ambience = cityAudio(camera);
+function pauseCity() {
+  phase = 'pause';
+  setTravelPrompt(false);
+  exploration.showPause(true);
+  if (document.pointerLockElement) document.exitPointerLock();
+  ambience.update(false);
+  stadium.silence();
+}
+function resumeCity() {
+  phase = 'play';
+  exploration.showPause(false);
+  interactionPointerReleased = false;
+  if (!document.pointerLockElement) requestGamePointerLock();
+}
+const exploration = createExploration({camera,renderer,input,quality,atmosphere,resume:resumeCity,
+  pause:pauseCity,phase:()=>phase,signal(value){ambience.volume(value);stadium.setVolume(value)}});
+document.addEventListener('visibilitychange',()=>{
+  if (document.hidden) stadium.silence();
+});
 
 // ---------- HUD ----------
 const statsEl = { speed: $('stSpeed'), height: $('stHeight'), state: $('stState') };
 const fpsEl = $('fps');
-if (PERF.has('nofps')) fpsEl.style.display = 'none';
+fpsEl.style.display = !PERF.has('nofps') && (PERF.has('fps') || PERF.has('debug')) ? '' : 'none';
 let msgTimer = 0;
 function showMsg(text, seconds = 2.2) {
   const el = $('msg');
@@ -2758,7 +2857,7 @@ function showMsg(text, seconds = 2.2) {
   el.style.opacity = '1';
   msgTimer = seconds;
 }
-const MODE_CN = { ground: '地面', air: '空中', swing: '摆荡', wallrun: '墙跑', zip: '飞掠' };
+const MODE_FR = { ground: 'À pied', air: 'En vol', swing: 'Élan', wallrun: 'Mur', zip: 'Traversée', sit:'Assis', lie:'Repos' };
 
 // ---------- debug hooks ----------
 window.__world = world;
@@ -2781,7 +2880,8 @@ postProcessing = new PostProcessingPipeline(renderer, scene, camera, {
   chromaticAberration: 0,
   exposure: initialSky.exposure,
   samples: +(PERF.get('msaa') ?? 0),
-  gtaoResolutionScale: 0.5,
+  gtaoResolutionScale: occlusionScale(),
+  enableBloom: !quality.low,
   gtaoBlendInPlace: true,
   gtaoUseSceneDepth: !PERF.has('aonormal') && !PERF.has('logdepth'),
   gtaoReuseSceneNormals: !PERF.has('rebuildaonormals'),
@@ -2793,6 +2893,10 @@ postProcessing = new PostProcessingPipeline(renderer, scene, camera, {
 });
 // Match the denoise radius to the half-resolution AO target.
 postProcessing.gtaoPass.updatePdMaterial({ radius: 4, samples: 8 });
+const bloom=postProcessing.bloomPass;
+const resizeBloom=bloom.setSize.bind(bloom);
+bloom.setSize=(width,height)=>resizeBloom(width*effectScale(),height*effectScale());
+bloom.setSize(renderer.domElement.width,renderer.domElement.height);
 const composer = postProcessing.composer;
 window.__composer = composer;
 window.__postProcessing = postProcessing;
@@ -2818,6 +2922,7 @@ metroService = await createMetroService({
   facePlayer: yaw => { chosen.yaw = yaw; },
 });
 const updateLightSlots = stabilizeMegapolisLighting(scene, population?.people.map(person => person.model));
+const updateContacts = cityContacts(scene,level7.interiorGroup,level7.apartmentFurniture,population);
 window.__population = population;
 if (memoryHUD && population) memoryHUD.populationLine = () => population.diagnostic();
 
@@ -2853,6 +2958,9 @@ function updatePlayerControls(dt) {
   rig.forward(camDir, input);
   const interactionLocked = updateTravelInteraction(dt);
   if (!interactionLocked && phase === 'play') {
+    const jogging = input.down('ShiftLeft') || input.down('ShiftRight');
+    // The station manages its own step and carriage speeds.
+    if (!metroService.inside) ctrl.speedMult = exploration.stroll ? (jogging ? .39 : .21) : 1;
     ctrl.update(dt, metroService.playerInput, input.yaw, camDir);
     metroService.finishWalk();
   }
@@ -2875,7 +2983,9 @@ function updatePlayerAvatar(dt, stairY) {
     mode: ctrl.mode,
     pos: stairY === undefined ? ctrl.pos : stairAvatarPosition.set(ctrl.pos.x, stairY, ctrl.pos.z),
     vel: ctrl.vel,
-    matchWalkPace: stairY !== undefined,
+    promenade: true,
+    footing: inApartment ? null : metroService.inside ? metroService.footing : playerGroundAt,
+    matchWalkPace: stairY !== undefined || exploration.stroll,
     anchor: ctrl.webOn ? ctrl.anchor : null,
     webOn: ctrl.webOn,
     webHand: ctrl.webHand,
@@ -2937,17 +3047,20 @@ function updateCityShadows() {
 function animate() {
   if (worldDisposed) return;
   requestAnimationFrame(animate);
-  const dt = Math.min(clock.getDelta(), 0.05);
+  const elapsed = clock.getDelta();
+  if (document.hidden || phase === 'pause') return;
+  if (phase === 'play') quality.sample(elapsed);
+  const dt = Math.min(elapsed, 0.05);
   if (phase === 'menu') {
-    // aerial menu: slow orbit high above the dive drop point, night city
-    // below — startGame spawns the diver right here, so the camera-rig blend
-    // carries this exact shot straight into the plunge
+    // Aerial preview above the optional acrobatic starting point.
     menuT += dt * 0.045;
     const cx = startPos.x + 25, cz = startPos.z - 2;    // == doDive drop point
     camera.position.set(cx + Math.sin(menuT) * 26, 398 + Math.sin(menuT * 0.6) * 7,
                         cz + Math.cos(menuT) * 26);
     camera.lookAt(cx - 130, 322, cz + 8);               // down the street, horizon high in frame
     for (const g in players) players[g].mixer?.update(dt);
+  } else if (exploration.photo) {
+    exploration.frame(dt);
   } else {
     updatePlayerControls(dt);
     updateApartmentWardrobe();
@@ -2970,15 +3083,18 @@ function animate() {
         const f = $('fade');
         f.style.opacity = '0.85';
         setTimeout(() => { f.style.opacity = '0'; }, 380);
-        showMsg('已拉回附近的安全点', 1.6);
+        showMsg('Retour au dernier appui sûr', 1.6);
       } else doDive(true, 'void-nosafe');
     }
     input.endFrame();
 
     const speed = metroService.riding ? metroService.speed : ctrl.vel.length();
-    statsEl.speed.textContent = Math.round(speed * 3.6);
-    statsEl.height.textContent = Math.max(0, Math.round(ctrl.pos.y));
-    statsEl.state.textContent = metroService.riding ? 'Métro M2' : MODE_CN[ctrl.mode] || ctrl.mode;
+    const kmh = String(Math.round(speed * 3.6));
+    const metres = String(Math.max(0, Math.round(ctrl.pos.y)));
+    const mode = metroService.riding ? 'Métro M2' : MODE_FR[ctrl.mode] || ctrl.mode;
+    if (statsEl.speed.textContent !== kmh) statsEl.speed.textContent = kmh;
+    if (statsEl.height.textContent !== metres) statsEl.height.textContent = metres;
+    if (statsEl.state.textContent !== mode) statsEl.state.textContent = mode;
     if (msgTimer > 0) {
       msgTimer -= dt;
       if (msgTimer <= 0) $('msg').style.opacity = '0';
@@ -2986,18 +3102,30 @@ function animate() {
   }
 
   if (world.visible) {
+    // Props in sealed rooms cannot contribute to a distant street view.
+    level7.interiorGroup.visible = camera.position.distanceToSquared(apartmentArrivalPoint)<90**2;
+    neonMarket.group.visible = camera.position.distanceToSquared(marketArrivalPoint)<105**2;
     neonMarket.update(phase==='pause' ? 0 : dt,camera,ctrl.pos);
+    population?.setConditions(atmosphere.night.value, atmosphere.rain);
     if (phase !== 'pause') population?.update(dt, ctrl.pos, camera, inApartment || metroService.inside || phase === 'menu');
     updateBuildingDetailVisibility();
   }
   skyDome.position.copy(camera.position);
   for (const c of cloudMeshes) c.quaternion.copy(camera.quaternion);   // clouds = billboards
+  const eye = camera.position;
+  updateContacts(eye,ctrl,world.visible,phase==='play');
+  const sheltered = !world.visible || (eye.y<4 && eye.x>-32.5 && eye.x<-18.7 && eye.z<-31.35 && eye.z>-45.5)
+    || (eye.y<7.2 && eye.x>-59.4 && eye.x<-46.4 && eye.z>6.85 && eye.z<16.1);
+  atmosphere.update(phase==='play'?dt:0,camera,sheltered,quality.low);
+  exploration.directions(dt,ctrl.pos,metroService.inside);
+  ambience.update(phase==='play',sheltered,atmosphere.rain,metroService,population?.cars);
+  surfaces.update(camera);
   skyUniforms.uTime.value += dt;
   updateLightZones();
   updateStreetLights();
+  camera.updateMatrixWorld();
   stadium.update(dt,phase==='play',ctrl.pos);
   fountain.update(phase==='pause'?0:dt,camera,renderer.domElement.height);
-  camera.updateMatrixWorld();
   updateCityShadows();
   if (world.visible) level7.bathroom.updateMirror(camera);
   const mirrorVisible = world.visible && level7.bathroom.mirror.visible;
@@ -3007,6 +3135,7 @@ function animate() {
   } finally {
     restoreLocalLights();
   }
+  exploration.capture();
   frames++;
   const now = performance.now();
   memoryHUD?.tick(now);
@@ -3032,7 +3161,7 @@ let menuShown = false;
 async function showMenu() {
   if (menuShown || worldDisposed) return;
   menuShown = true;
-  loadMsg('preparing the city…');
+  loadMsg('Préparation de la ville…');
   // Prepare the same shader variants and texture uploads the game will use,
   // with the loader still visible and before handing controls to the player.
   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -3042,16 +3171,22 @@ async function showMenu() {
     ...Object.values(ormCache), ...Object.values(charOrmCache), ...clonedTextures,
   ]);
   const streetModels = population?.people.map(person => person.model) ?? [];
+  // Keep the station structure and collision data ready. Upload the rest in
+  // short batches after entry instead of making every trip wait for it.
+  const delayed = new Set();
+  const nearStation = arrivedAtMetro || arrivedAtAvenue;
   for (const root of [...streetModels, neonMarket.group, metroService.root]) {
+    const textures = (root === metroService.root && !nearStation) ||
+      (root === neonMarket.group && !arrivedAtMarket) ? delayed : warmTextures;
     root.traverse(object => {
       if (object.isSkinnedMesh) {
         const skeleton = object.skeleton;
         if (!skeleton.boneTexture) skeleton.computeBoneTexture();
-        warmTextures.add(skeleton.boneTexture);
+        textures.add(skeleton.boneTexture);
       }
       for (const material of Array.isArray(object.material) ? object.material : [object.material]) {
         if (!material) continue;
-        for (const value of Object.values(material)) if (value?.isTexture) warmTextures.add(value);
+        for (const value of Object.values(material)) if (value?.isTexture) textures.add(value);
       }
     });
   }
@@ -3060,6 +3195,20 @@ async function showMenu() {
       renderer.initTexture(texture);
     }
   }
+  const queue = [...delayed].filter(t=>!warmTextures.has(t));
+  function uploadNext(){
+    if (worldDisposed) return;
+    if (!document.hidden && phase !== 'pause') {
+      const start = performance.now();
+      do {
+        const texture = queue.pop();
+        if (texture?.isCompressedTexture ? texture.mipmaps?.length : texture?.image?.width)
+          renderer.initTexture(texture);
+      } while(queue.length && performance.now()-start < 1.5);
+    }
+    if(queue.length) requestAnimationFrame(uploadNext);
+  }
+  if(queue.length) requestAnimationFrame(uploadNext);
   if (!isSoftwareGL) {
     // The full street rigs are detached until they are near the camera.
     // Include them for shader preparation without changing their in-game LOD.
@@ -3082,7 +3231,7 @@ async function showMenu() {
       // Resolve those locations while the loading screen is still visible.
       for (const program of renderer.info.programs) program.getUniforms();
       warmModels.visible = false;
-      metroService.warmGeometry(renderer, camera, updateLightSlots);
+      if (nearStation) metroService.warmGeometry(renderer, camera, updateLightSlots);
     } catch (error) {
       console.warn('City shader warm-up', error);
     } finally {
@@ -3091,8 +3240,8 @@ async function showMenu() {
     }
     if (!worldDisposed && arrivedAtAvenue) {
       // Prepare near-street shadow and framebuffer variants at this entry.
-      camera.position.copy(avenueArrivalPoint).add(new THREE.Vector3(3.2, 1.8, 0));
-      camera.lookAt(avenueArrivalPoint.x - 12, avenueArrivalPoint.y + 1.3, avenueArrivalPoint.z);
+      camera.position.copy(avenueArrivalPoint).add(new THREE.Vector3(-3.2, 1.8, 0));
+      camera.lookAt(avenueArrivalPoint.x + 12, avenueArrivalPoint.y + 1.3, avenueArrivalPoint.z);
       camera.updateMatrixWorld();
       skyDome.position.copy(camera.position);
       updateLightZones();
@@ -3105,7 +3254,7 @@ async function showMenu() {
   }
   if (worldDisposed) return;
   if (!arrivedAtAvenue) startRenderLoop();
-  loadMsg('choose your runner');
+  loadMsg('Choisissez votre départ');
   if (loaderEl) {
     loaderEl.style.opacity = '0';
     setTimeout(() => { if (!worldDisposed && loaderEl) loaderEl.style.display = 'none'; }, 600);
@@ -3137,6 +3286,11 @@ registerWorldLifecycle('city', {
   ],
   onDispose: () => {
     worldDisposed = true;
+    exploration.dispose();
+    ambience.dispose();
+    updateLightSlots.dispose();
+    loadMgr.onLoad = loadMgr.onProgress = undefined;
+    if (glbLoader.manager === loadMgr) glbLoader.manager = THREE.DefaultLoadingManager;
     metroService?.dispose();
     neonMarket.dispose();
     population?.dispose();
@@ -3187,6 +3341,7 @@ registerWorldLifecycle('city', {
     collisionWorld.clear();
     intersectCity = null;
     interiorCollisionMeshes.length = 0;
+    detailSectors.clear();
     buildingDetails.length = 0;
 
     for (const cache of [texCache, charTexCache, ormCache, charOrmCache]) {
@@ -3235,6 +3390,7 @@ addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
   resizeCityRenderer();
+  postProcessing.gtaoPass.resolutionScale=occlusionScale();
   postProcessing.setSize(innerWidth, innerHeight);
   csm.updateFrustums();
   refreshCityShadows();
@@ -3246,3 +3402,4 @@ window.__megapolisTravel = {
   arrivalPoint: megapolisArrivalPoint,
   distanceToCar: distanceToMegapolisTravelCar,
 };
+} // end createWorld

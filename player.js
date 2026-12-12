@@ -2918,9 +2918,59 @@ export class Player {
     this.poseRoot.position.y += Math.max(0, floorY + 0.004 - lowest);
   }
 
+  // Offset only the supporting leg. The mixer retains its natural toe-off,
+  // and a curb below the other shoe lowers the pelvis instead of stretching it.
+  streetPose(ctx, speed) {
+    const {dt, pos, footing} = ctx;
+    const pose = this.streetOffsets ??= {
+      time:0, breath:0, next:0, last:new THREE.Vector3(Infinity,0,0),
+      joints:['head','spine_01','thigh_l','calf_l','foot_l','thigh_r','calf_r','foot_r']
+        .map(name=>this.bones[name]).filter(Boolean).map(b=>({b,q:b.quaternion.clone()})),
+      legs:['l','r'].map(side=>({thigh:this.bones['thigh_'+side],shin:this.bones['calf_'+side],
+        foot:this.bones['foot_'+side],at:new THREE.Vector3(),support:0,raise:0}))
+    };
+    for(const j of pose.joints) j.q.copy(j.b.quaternion);
+    pose.applied=true;
+    pose.time+=dt;
+    pose.breath=THREE.MathUtils.damp(pose.breath,speed<.35?1:0,5,dt);
+    this.bones.head?.rotateX(.105*pose.breath*Math.sin(pose.time*1.11)*Math.cos(.43*pose.time));
+    this.bones.spine_01?.rotateZ(.012*pose.breath*Math.sin(2.18*pose.time));
+    if (!footing || speed>6 || !pose.legs.every(l=>l.thigh&&l.shin&&l.foot)) return;
+    if (pose.last.distanceToSquared(pos)>1) {
+      for(const leg of pose.legs) leg.raise=leg.support=0;
+      pose.next=0;
+    }
+    if (pose.time>=pose.next) {
+      pose.next=pose.time+(speed>.1 ? .055 : .24);
+      pose.last.copy(pos);
+      for(const leg of pose.legs) {
+        leg.foot.getWorldPosition(leg.at);
+        const y=footing(leg.at.x,leg.at.z,pos.y+.4,pos.y,pos.y);
+        const delta=y==null?0:y-pos.y;
+        leg.support=Math.abs(delta)<.24 && Math.abs(delta)>.016 ? delta : 0;
+      }
+    }
+    for(const leg of pose.legs) leg.raise=THREE.MathUtils.damp(leg.raise,leg.support,21,dt);
+    const floor=THREE.MathUtils.clamp(Math.min(pose.legs[0].raise,pose.legs[1].raise),-.095,.095);
+    this.poseRoot.position.y+=floor;
+    for(const leg of pose.legs) {
+      const lift=THREE.MathUtils.clamp(leg.raise-floor,0,.135);
+      if (lift<.002) continue;
+      const weight=1-THREE.MathUtils.smoothstep(leg.at.y-pos.y-this.restAnkleY,.025,.17);
+      const flex=Math.acos(1-lift/(this.thighDrop+this.shinDrop))*weight;
+      leg.thigh.rotateZ(flex);
+      leg.shin.rotateZ(-2*flex);
+      leg.foot.rotateZ(flex);
+    }
+  }
+
   // ---------- visual update driven by controller ----------
   update(ctx) {
     const { dt, mode, pos, vel, posture, facingYaw } = ctx;
+    if (this.streetOffsets?.applied) {
+      for(const j of this.streetOffsets.joints) j.b.quaternion.copy(j.q);
+      this.streetOffsets.applied=false;
+    }
     this.group.position.copy(pos);
     this.poseRoot.position.set(0, 0, 0);
     this.poseRoot.rotation.set(0, 0, 0);
@@ -2929,12 +2979,12 @@ export class Player {
     const hsp = Math.hypot(vel.x, vel.z);
     if (Number.isFinite(facingYaw)) {
       this.yaw = facingYaw;
-    } else if (hsp > (mode === 'swim' ? .22 : 1.2)) {
+    } else if (hsp > (mode === 'swim' ? .22 : ctx.promenade ? .4 : 1.2)) {
       const target = Math.atan2(vel.x, vel.z);
       let d = (target - this.yaw) % (Math.PI * 2);
       if (d > Math.PI) d -= Math.PI * 2;
       if (d < -Math.PI) d += Math.PI * 2;
-      this.yaw += d * Math.min(1, dt * 10);
+      this.yaw += d * (ctx.promenade ? 1-Math.exp(-dt*(9+Math.abs(d)*2)) : Math.min(1, dt * 10));
     }
     this.group.rotation.y = this.yaw;
 
@@ -2947,7 +2997,12 @@ export class Player {
     } else if (mode === 'swim') {
       this.play('idle', 0.2);
     } else if (mode === 'ground') {
-      this.play(hsp < 0.6 ? 'idle' : hsp < 6 ? 'walk' : hsp < 11 ? 'run' : 'sprint');
+      if (ctx.promenade) {
+        const idle = hsp < (this.cur===this.actions.idle ? .56 : .33);
+        const walk = hsp < (this.cur===this.actions.walk ? 4.4 : 3.9);
+        const run = hsp < (this.cur===this.actions.run ? 11.4 : 10.6);
+        this.play(idle?'idle':walk?'walk':run?'run':'sprint',idle ? .27 : .18);
+      } else this.play(hsp < 0.6 ? 'idle' : hsp < 6 ? 'walk' : hsp < 11 ? 'run' : 'sprint');
     } else if (mode === 'air') {
       this.play(vel.y > 1.5 ? 'jumpLoop' : 'fall', 0.3);
     } else if (mode === 'swing') {
@@ -2959,6 +3014,7 @@ export class Player {
       this.actions.walk.timeScale = ctx.matchWalkPace ? THREE.MathUtils.clamp(hsp/1.5,.45,1.2) : 1;
     }
     this.mixer.update(dt);
+    if (ctx.promenade && mode==='ground' && !posture) this.streetPose(ctx,hsp);
     if (this.outfit?.pyjama && mode === 'ground' && !posture) {
       this.groundFeet(pos.y, this.wardrobe.pyjamaLegs);
     }

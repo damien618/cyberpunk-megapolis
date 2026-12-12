@@ -2,7 +2,7 @@
 // volumes instead of joining the static collision and web-anchor scene.
 import * as THREE from 'three';
 import {buildCar, carBounds} from './cars.js?v=9-city-finishes';
-import {cloneSkinned, loadGuestRig} from './crowd.js?v=68';
+import {cloneSkinned, loadGuestRig, armReach, boneNamed} from './crowd.js?v=68';
 import {createDistantWalkers} from './megapolisDistantWalkers.js';
 import {populationCast} from './megapolisCast.js';
 import {roadRoutes, footRoutes, crossings, airRoutes, makeTrack, streetHeightSampler} from './megapolisRoutes.js';
@@ -14,7 +14,7 @@ const PAINT = [0x46707a, 0xbb9d77, 0x374654, 0x955c57, 0xa9afb0, 0x485848];
 const AIR = ['Car_01', 'Minivan', 'Bus', 'Car_02', 'Garbage_Truck', 'Minibus', 'Truck'];
 const CAR_STOP_GAP = 3.2;
 const CAR_FOLLOW_TIME = .85;
-const PEDESTRIANS_PER_ROUTE = [2, 2, 3];
+const PEDESTRIANS_PER_ROUTE = [2, 3, 4, 1, 1, 3, 2];
 const PEDESTRIAN_RADIUS = .32, PEDESTRIAN_HEIGHT = 1.8;
 const clamp = THREE.MathUtils.clamp;
 const approach = (v, target, delta) => v + clamp(target - v, -delta, delta);
@@ -35,13 +35,30 @@ function permittedSpeed(gap, brake) {
 // Wheels keep their authored local pivots; windows and lamps keep their optics.
 function createFleetView(root, cars) {
   const matrix = new THREE.Matrix4(), spin = new THREE.Matrix4(), carMatrix = new THREE.Matrix4();
+  const lampState = new THREE.Color();
+  // Encode brake and turn states in the lens batch's instance colour.
   const families = FLEET.map((type, t) => {
     const template = buildCar(type, 0xffffff, {street: true});
     template.updateMatrixWorld(true);
     const members = cars.filter(c => c.type === t), parts = [];
     template.traverse(mesh => {
       if (!mesh.isMesh) return;
-      const batch = new THREE.InstancedMesh(mesh.geometry, mesh.material, members.length);
+      const lens = mesh.userData.rearLens;
+      const material = lens ? mesh.material.clone() : mesh.material;
+      const batch = new THREE.InstancedMesh(mesh.geometry, material, members.length);
+      if (lens) {
+        const row = new THREE.Vector4();
+        const e = mesh.matrixWorld.elements;
+        row.set(e[2],e[6],e[10],e[14]);
+        material.onBeforeCompile = shader => {
+          shader.uniforms.lensSide = {value:row};
+          shader.vertexShader = 'uniform vec4 lensSide; varying vec2 signalState;\n'+shader.vertexShader.replace(
+            '#include <color_vertex>', 'signalState = vec2(instanceColor.r, dot(lensSide,vec4(position,1.)) > 0. ? instanceColor.g : instanceColor.b); vColor=vec3(1.);');
+          shader.fragmentShader = 'varying vec2 signalState;\n'+shader.fragmentShader.replace(
+            '#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n totalEmissiveRadiance = mix(totalEmissiveRadiance*(.55+signalState.x*3.), vec3(5.,1.24,.03),signalState.y);');
+        };
+        batch.setColorAt(0,lampState);
+      }
       batch.frustumCulled = false;
       batch.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       if (mesh.userData.body)
@@ -51,7 +68,7 @@ function createFleetView(root, cars) {
       // its index changes as well as when it first enters the camera frustum.
       root.add(batch);
       parts.push(
-          {batch, local: mesh.matrixWorld.clone(), wheel: mesh.userData.wheel, paint: mesh.userData.body});
+          {batch, lens, local: mesh.matrixWorld.clone(), wheel: mesh.userData.wheel, paint: mesh.userData.body});
     });
     for (const c of members) c.tint = new THREE.Color(PAINT[c.paint]);
     return {parts, members, radius: template.wheelRadius};
@@ -67,6 +84,7 @@ function createFleetView(root, cars) {
           matrix.multiplyMatrices(carMatrix, p.local);
           if (p.wheel) matrix.multiply(spin);
           p.batch.setMatrixAt(n, matrix);
+          if (p.lens) p.batch.setColorAt(n,lampState.setRGB(+c.braking,+(c.blink>0),+(c.blink<0)));
           if (p.paint) p.batch.setColorAt(n, c.tint);
         }
         n++;
@@ -157,7 +175,9 @@ export async function createMegapolisPopulation(
     {world, collisionWorld, bakePrefab, markers, renderer, castRay, depot, parkedCars = []}) {
   const ground = streetHeightSampler([collisionWorld, world]);
   const roads = roadRoutes.map(points => makeTrack(points, {radius: 5.5, ground}));
-  const walks = footRoutes.map(points => makeTrack(points, {radius: .72, ground}));
+  const walks = footRoutes.map((points,i) => makeTrack(points, {
+    radius: .72, ground: i===3||i===4 ? () => -.93 : ground
+  }));
   const sky = airRoutes(markers).map(r => makeTrack(r.points, {radius: 19, altitude: r.y, closed: true}));
   const root = new THREE.Group();
   root.name = 'Megalopolis population';
@@ -187,8 +207,8 @@ export async function createMegapolisPopulation(
   // The shorter north approach carries fewer cars. Stagger the initial
   // positions on the two approaches and in their shared outbound lane.
   const roadStarts = [
-    [[-106, -.5], [-52, -.48], [12, -2]],
-    [[33, -58], [46, 4]],
+    [[-106, -.5], [-84, -.5], [-52, -.48], [-22, -.45], [12, -2]],
+    [[33, -58], [33.7, -35], [46, 4]],
   ];
   for (const [lane, starts] of roadStarts.entries()) {
     const track = roads[lane];
@@ -236,6 +256,19 @@ export async function createMegapolisPopulation(
                                                                renderer,
                                                              })));
   const rigs = loaded.flatMap((r, cast) => r.status === 'fulfilled' ? [Object.assign(r.value, {cast})] : []);
+  // These imported outfits have nearly black roughness maps. Keep the
+  // albedo and normal detail but use a dielectric response for fabric and skin.
+  for (const rig of rigs) rig.scene.traverse(mesh=>{
+    if (!mesh.isMesh) return;
+    for (const mat of [].concat(mesh.material)) {
+      if (!mat?.isMeshStandardMaterial) continue;
+      const name = (mesh.name+' '+mat.name).toLowerCase();
+      if (/eye|glass|lens/.test(name)) continue;
+      mat.roughnessMap = null;
+      mat.metalness = 0;
+      mat.roughness = /hair/.test(name) ? .47 : /head|skin|hand|face/.test(name) ? .62 : .83;
+    }
+  });
   const pedestrianRoutes = PEDESTRIANS_PER_ROUTE.flatMap((count, route) =>
     Array.from({length: count}, (_, slot) => ({route, slot, count})));
   const distant = await createDistantWalkers(pedestrianRoutes.length);
@@ -243,10 +276,16 @@ export async function createMegapolisPopulation(
   for (const r of loaded)
     if (r.status === 'rejected') console.warn('[Megalopolis] pedestrian model', r.reason);
   if (!rigs.length) console.error('[Megalopolis] No pedestrian assets could be loaded');
+  let night = 1, rain = 0;
+  const phoneCase = new THREE.BoxGeometry(.077,.151,.014);
+  const display = new THREE.MeshStandardMaterial({color:0x142035,emissive:0x4788c5,emissiveIntensity:.75});
+  const wrist = new THREE.Vector3(), elbow = new THREE.Vector3();
   for (const [i, {route, slot, count}] of pedestrianRoutes.entries()) {
     if (!rigs.length) break;
     const track = walks[route];
-    const p = actor(track, track.length * ((slot + .24 + route * .17 + (slot % 3) * .11) / count));
+    const pair = route===3 || route===4;
+    const phase = pair ? .33 : (.24 + route*.17 + (slot%3)*.11) % 1;
+    const p = actor(track, track.length * ((slot + phase) / count));
     const rig = rigs[(slot * 5 + route * 2) % rigs.length], group = cloneSkinned(rig.scene);
     const scale = rig.fitHeight / rig.measured * (.97 + .018 * (i % 5));
     group.scale.setScalar(scale);
@@ -268,8 +307,13 @@ export async function createMegapolisPopulation(
     const model = new THREE.Group();
     model.add(group);
     const feet = footBones(group);
+    const phone = new THREE.Mesh(phoneCase,display);
+    phone.visible=false;
+    phone.rotation.x=-.53;
+    model.add(phone);
     Object.assign(p, {
-      route,
+      route, slot, pair, phone, head:boneNamed(group,'Head'), arms:armReach(group),
+      activity: pair?'chat':route===5?'window':i%2?'phone':'watch',
       sign,
       group,
       model,
@@ -287,7 +331,7 @@ export async function createMegapolisPopulation(
       followingGap: 1.55 + (i % 4) * .12,
       poseTime: 0,
       heading: Math.atan2(p.direction.x, p.direction.z),
-      pace: 1.04 + (i % 5) * .105,
+      pace: pair ? 1.10 : 1.04 + (i % 5) * .105,
       // Source root travel may be centimetres. Fit it to the model only when
       // it gives a human stride; in-place clips use the measured walk cadence.
       strideSpeed: clamp((rig.stride * scale / rig.walkClip.duration) || 1.32, 1.15, 1.55),
@@ -336,7 +380,7 @@ export async function createMegapolisPopulation(
   function pedestrianStep(p, dt, player, nearPlayer) {
     const end = p.sign > 0 ? p.track.length : 0;
     const oldX = p.position.x, oldZ = p.position.z;
-    let target = p.pace, offset = p.sidewalkOffset, limit = Math.abs(end - p.distance);
+    let target = p.pace*(1+.19*rain), offset = p.sidewalkOffset, limit = Math.abs(end - p.distance);
     p.wait = Math.max(0, p.wait - dt);
     for (const zone of p.track.zones) {
       const s = signals[zone.index];
@@ -344,7 +388,7 @@ export async function createMegapolisPopulation(
       if (left >= 0 && (!s.walk || s.vehicle)) limit = Math.min(limit, Math.max(0, left - .42));
     }
     for (const other of people) {
-      if (other === p) continue;
+      if (other === p || other.away) continue;
       const dx = other.position.x - p.position.x, dz = other.position.z - p.position.z;
       if (Math.abs(dx) > 4 || Math.abs(dz) > 4) continue;
       const along = dx * p.direction.x + dz * p.direction.z;
@@ -393,7 +437,12 @@ export async function createMegapolisPopulation(
         p.crossings++;
     if (p.distance === end) {
       if (previous !== end) {
-        p.wait = .45 + p.route * .15;
+        const dwell = p.pair ? 6 : p.route===5 ? 3+night*6 : p.route===6 ? 4 : 1.8;
+        p.wait = dwell * (1-.7*rain);
+        if (p.pair) {
+          const partner = people.find(o => o.pair && o!==p);
+          if (partner && partner.sign===p.sign) partner.wait = p.wait;
+        }
       } else if (p.wait === 0 && !people.some(other => other.track === p.track && other.sign !== p.sign &&
           Math.abs(end - other.distance) < p.followingGap)) {
         // Keep the arrival lane occupied until there is room to turn around.
@@ -409,7 +458,12 @@ export async function createMegapolisPopulation(
     const step = Math.hypot(p.position.x - oldX, p.position.z - oldZ);
     p.gaitSpeed = step / dt;
     p.stridePhase = (p.stridePhase + step / (p.strideSpeed * p.walk.getClip().duration)) % 1;
-    p.heading += angleDelta(p.heading, Math.atan2(p.direction.x, p.direction.z)) * damping(7, dt);
+    let facing = Math.atan2(p.direction.x, p.direction.z);
+    if (p.wait>.25) {
+      if (p.pair) facing = p.route===3 ? Math.PI/2 : -Math.PI/2;
+      if (p.activity==='window') facing = Math.PI;
+    }
+    p.heading += angleDelta(p.heading, facing) * damping(7, dt);
   }
   // A car beyond the exit releases its lane immediately. Reuse it at an
   // entrance only when that entrance is out of sight, including when a
@@ -473,7 +527,10 @@ export async function createMegapolisPopulation(
     for (const p of people) ahead(p.position,c.halfWidth+PEDESTRIAN_RADIUS+.13,.55,c.half);
     c.track.sample(c.distance + 3.5, next, tangent);
     const bend = 1 - clamp(c.direction.dot(tangent), -1, 1);
-    const desired = Math.min(c.cruise / (1 + 5 * bend), permittedSpeed(limit, 3));
+    const turn = c.direction.x*tangent.z - c.direction.z*tangent.x;
+    c.blink = Math.abs(turn)>.21 && time% .84 < .42 ? Math.sign(turn) : 0;
+    const desired = Math.min(c.cruise * (1-rain*.15) / (1 + 5 * bend), permittedSpeed(limit, 3));
+    c.braking = desired < c.speed-.05 || limit < .65;
     c.speed = approach(c.speed, desired, (desired < c.speed ? 4.2 : 1.65) * dt);
     let advance = Math.min(c.speed * dt, Math.max(0, limit));
     if (advance > 0) {
@@ -529,7 +586,13 @@ export async function createMegapolisPopulation(
   }
   function posePerson(p, dt, camera) {
     const distance = p.position.distanceToSquared(camera.position);
-    p.visible = distance < 63 ** 2 && inView(p.position, 2.1);
+    const inSight = distance < 63 ** 2 && inView(p.position, 2.1);
+    // Let visitors leave or join the outdoor routes only outside the view.
+    if (!inSight) {
+      if (p.route===5 && p.slot>0) p.away = night<.28 || (rain>.68 && p.slot===2);
+      if (p.pair) p.away = rain>.76;
+    }
+    p.visible = inSight && !p.away;
     p.poseTime += dt;
     if (p.visible) renderedPeople++;
     const detailed = p.visible && distance < (p.model.parent ? 15 ** 2 : 13 ** 2);
@@ -552,12 +615,28 @@ export async function createMegapolisPopulation(
     p.idle.setEffectiveWeight(1 - w);
     p.walk.time = p.stridePhase * p.walk.getClip().duration;
     p.walk.timeScale = 0;
+    if (p.restHead) p.head.quaternion.copy(p.restHead);
     p.mixer.update(elapsed);
+    if (p.head) (p.restHead ??= new THREE.Quaternion()).copy(p.head.quaternion);
+    const paused = w<.2 && (p.wait>.25 || p.speed<.05);
+    p.phone.visible = paused && p.activity==='phone' && !!p.arms?.hand[1];
+    if (paused && p.head) {
+      p.head.rotateY(.14*Math.sin(time*1.1 + p.route));
+      p.head.rotateX(p.phone.visible ? .35 : .058*Math.sin(time*3));
+    }
     // Normalize the animated supporting foot in model space, before yaw
     // or floor height is applied. A lifted swing foot stays lifted.
     p.group.position.y = 0;
     p.group.updateMatrix();
     p.model.updateWorldMatrix(true, true);
+    if (p.phone.visible) {
+      wrist.set(-.17,1.27,.31).applyMatrix4(p.model.matrixWorld);
+      elbow.set(-.48,.96,.04).applyMatrix4(p.model.matrixWorld);
+      p.arms.reach(1,wrist,elbow);
+      p.arms.hand[1].getWorldPosition(wrist);
+      p.phone.position.copy(p.model.worldToLocal(wrist));
+      p.phone.position.y+=.061;
+    }
     let lift = Infinity;
     for (const f of p.feet) lift = Math.min(lift, f.bone.getWorldPosition(foot).y - p.position.y - f.sole);
     if (Number.isFinite(lift)) p.group.position.y = -clamp(lift, -.30, .30);
@@ -568,6 +647,7 @@ export async function createMegapolisPopulation(
     people,
     air,
     signals,
+    setConditions(dark,wet) { night=dark; rain=wet; },
     resolvePlayerMotion,
     roofAt(x,z,cap) {
       let highest=null;

@@ -1,3 +1,4 @@
+import { worldResolution } from './src/rendering/Quality.js';
 import * as THREE from 'three';
 import {
   acquireWorldRenderer,
@@ -23,6 +24,8 @@ import { makeVisitor, loadVisitorBase, loadGuestRig, STAFF_UNIFORM } from './cro
 import { loadSpecies, placeAnimal, SPECIES } from './fauna.js?v=32';
 import { createZooVegetation } from './zooVegetation.js';
 
+// Per-visit state must be collectible when the world is released.
+export async function createWorld() {
 // ---------------------------------------------------------------------------
 // A Trip to the Zoo — a small regional park, laid out the way zoo master plans
 // actually are rather than as a field with animals dotted about it:
@@ -61,7 +64,7 @@ const hudHeight = document.getElementById('height');
 const furniturePrompt = document.getElementById('furniturePrompt');
 
 const renderer = acquireWorldRenderer({ antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.7));
+renderer.setPixelRatio(worldResolution(1.7));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -127,13 +130,16 @@ const postProcessing = new PostProcessingPipeline(renderer, scene, camera, {
 const loader = new THREE.TextureLoader();
 AssetManager.initAssetLoaders(renderer);
 const maxAniso = renderer.capabilities.getMaxAnisotropy();
-const pmrem = new THREE.PMREMGenerator(renderer);
-pmrem.compileEquirectangularShader();
+let environmentClosed = false;
 
 loader.load('./data/env_equirect.png', t => {
+  if (environmentClosed) { t.dispose(); return; }
+  const pmrem = new THREE.PMREMGenerator(renderer);
   t.mapping = THREE.EquirectangularReflectionMapping;
   t.colorSpace = THREE.SRGBColorSpace;
-  scene.environment = pmrem.fromEquirectangular(t).texture;
+  scene.userData.environmentTarget = pmrem.fromEquirectangular(t);
+  scene.environment = scene.userData.environmentTarget.texture;
+  pmrem.dispose();
   scene.environmentIntensity = 0.45;
   t.dispose();
 });
@@ -3454,6 +3460,7 @@ function updateHud() {
 
 function animate() {
   requestAnimationFrame(animate);
+  if (document.hidden || paused) return;
   const dt = Math.min(0.033, clock.getDelta());
   const t = clock.elapsedTime;
 
@@ -3530,9 +3537,8 @@ registerWorldLifecycle('zoo', {
   mixers: animals.map(a => a.mixer).filter(Boolean),
   extraDisposables: [],
   onDispose: () => {
+    environmentClosed = true;
     vegetation.dispose();
-    csm?.dispose();
-    postProcessing?.dispose();
   },
 });
 
@@ -3547,3 +3553,4 @@ const hook = {
 };
 window.__zoo = hook;
 window.__villa = hook;
+} // end createWorld

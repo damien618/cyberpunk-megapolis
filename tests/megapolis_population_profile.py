@@ -38,6 +38,9 @@ with sync_playwright() as pw:
     page.add_init_script('Element.prototype.requestPointerLock = () => Promise.resolve()')
     def instrument(route):
         src=(args.main or Path(__file__).resolve().parents[1]/'main.js').read_text()
+        # Pre-factory baselines are modules that used to run on import.
+        if 'export async function createWorld(' not in src:
+            src += '\nexport async function createWorld(){}'
         marker='  frames++;'
         assert marker in src
         src=src.replace(marker,marker+"""
@@ -47,7 +50,7 @@ with sync_playwright() as pw:
             original="if (phase !== 'pause') population?.update"
             assert original in src
             src=src.replace(original,"if (phase !== 'pause' && window.__profileTraffic !== false) population?.update")
-            src += """
+            src = src.replace('} // end createWorld', '').replace('export async function createWorld(){}', 'export async function createWorld(){') + """
             const populationRoot=scene.getObjectByName('Megalopolis population');
             const populationParent=populationRoot.parent;
             window.__toggleTraffic=on=>{
@@ -55,7 +58,7 @@ with sync_playwright() as pw:
               if(on) populationParent.add(populationRoot);else populationRoot.removeFromParent();
             };
             """
-        route.fulfill(content_type='application/javascript',body=src)
+        route.fulfill(content_type='application/javascript',body=src if not args.paired else src+'\n}')
     page.route('**/main.js?*',instrument)
     cdp = page.context.new_cdp_session(page)
     system = browser.new_browser_cdp_session()

@@ -12,7 +12,7 @@ export class Input {
     this.disposed = false;
 
     this._onKeyDown = (e) => {
-      if (this.disposed || e.repeat) return; // OS auto-repeat would spam jumps/webs
+      if (this.disposed || e.repeat || e.target?.closest?.('#pause')) return; // OS auto-repeat would spam jumps/webs
       this.keys.add(e.code);
       this.justPressed.add(e.code);
       if (['Space', 'KeyW', 'KeyA', 'KeyS', 'KeyD',

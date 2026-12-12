@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh">
+<html lang="fr">
 <head>
 <meta charset="utf-8">
 <script>
@@ -503,10 +503,34 @@
     background: rgba(3,5,12,0.55); backdrop-filter: blur(2px);
     opacity: 0; pointer-events: none; transition: opacity .3s; cursor: pointer; }
   #pause.show { opacity: 1; pointer-events: auto; }
-  #pause .p-box { text-align: center; }
-  #pause .p-title { font-size: 15px; letter-spacing: .4em; color: var(--cyan);
-    text-transform: uppercase; margin-bottom: 10px; }
-  #pause .p-sub { font-size: 11px; letter-spacing: .2em; color: var(--dim); }
+  #pause { cursor: auto; overflow: auto; padding: 18px; background: rgba(3,7,17,.62); }
+  .city-settings { width: min(440px,100%); margin: auto; background: #0a101df5;
+    padding: clamp(18px,3vw,32px); box-shadow: 0 16px 70px #0009; border-top: 2px solid var(--cyan); }
+  .city-eyebrow { color: var(--cyan); font-size: 10px; letter-spacing: .24em; }
+  .city-settings h2 { font-size: clamp(21px,4vw,27px); font-weight: 450; margin: 8px 0 20px; letter-spacing: -.05em; }
+  .city-settings label, .city-actions { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
+  .city-settings label { font-size: 13px; padding: 10px 0; border-top: 1px solid #d5faff1c; }
+  .city-settings input { accent-color: var(--cyan); }
+  .city-settings input[type=range], .city-settings select { width: 46%; }
+  .city-settings input[type=checkbox] { width: 17px; height: 17px; }
+  .city-settings select { font: inherit; font-size: 12px; color: var(--ink); background: #152034;
+    border: 1px solid #8bd1ff38; padding: 7px; border-radius: 4px; }
+  .city-settings output { margin-right: auto; color: var(--cyan); }
+  .city-settings p { margin: 14px 0 19px; line-height: 1.65; color: #b6bfd2; font-size: 11px; }
+  .city-actions button { padding: 12px; flex: 1; background: #253043; font-size: 13px; border-radius: 4px; }
+  #cityResume { background: var(--cyan); color: #041621; font-weight: 650; }
+  .city-actions button:hover { filter: brightness(1.25); }
+  #cityGuide, #photoHints { position: fixed; z-index: 12; pointer-events: none; padding: 10px 16px;
+    background: #050d1cda; color: #efffff; border-radius: 5px; font-size: 12px; }
+  #cityGuide { top: 20px; right: 20px; }
+  #cityGuide span { display: inline-block; font-size: 18px; color: var(--cyan); margin-right: 12px; }
+  #cityGuide span[hidden] {display:none}
+  #cityGuide small { color: var(--cyan); margin-left: 12px; }
+  #photoHints { bottom: 20px; left: 50%; transform: translateX(-50%); width:max-content;
+    max-width: 90%; text-align: center; line-height: 1.7; }
+  body.photo #stats, body.photo #fps, body.photo #msg, body.photo #furniturePrompt,
+  body.photo #cityGuide { display: none !important; }
+  @media (prefers-reduced-motion: reduce) { #pause,#stats,#msg {transition:none} }
 
   /* ---------- in-game HUD (cyberpunk) ---------- */
   #stats { position: fixed; left: 22px; bottom: 20px; z-index: 10; display: flex; gap: 10px;
@@ -629,6 +653,14 @@
     opacity: 0; visibility: hidden; pointer-events: none;
     transition: opacity .14s ease, transform .14s ease, visibility .14s;
   }
+  html[data-engine="menu"] #furniturePrompt {
+    top: auto; bottom: max(86px,12vh); padding: 11px 16px;
+    background: #070e1ce8; color: #efffff; border: 1px solid #90efff44;
+    border-radius: 5px; font: 500 13px var(--mono); max-width: 90%;
+    box-shadow: 0 3px 20px #0005;
+  }
+  html[data-engine="menu"] #furniturePrompt:hover,
+  html[data-engine="menu"] #furniturePrompt:focus-visible { color:var(--cyan); }
   #furniturePrompt.show, .action-prompt-anchor:not([hidden]) {
     transform: translate(-50%, 0); opacity: 1; visibility: visible; pointer-events: auto;
   }
@@ -821,12 +853,12 @@
 <body>
 <div id="app"></div>
 <div id="loader">
-  <div class="p-kicker">Presented by</div>
+  <div class="p-kicker">Présenté par</div>
   <div class="p-name">KIMI GAME</div>
   <div class="p-rule"></div>
   <div id="loadPct">0%</div>
   <div id="bar"><div id="barFill"></div></div>
-  <p id="loadMsg">loading data…</p>
+  <p id="loadMsg">Chargement…</p>
   <p id="loaderCredit">Zoo lion — WildMesh 3D · Creative Commons Attribution (CC BY)</p>
 </div>
 <div id="menu">
@@ -881,77 +913,77 @@
     <div id="menuHubArea">
       <!-- TOP-LEFT SATELLITE: CYBERPUNK MEGAPOLIS -->
       <div class="la-panel cyber-panel" id="panelCyber" data-target="cyber">
-        <div class="kicker">Satellite 01 · Web-Swing</div>
+        <div class="kicker">Satellite 01 · Exploration</div>
         <h2>CYBERPUNK<br><span class="accent-cyber">MEGAPOLIS</span></h2>
         <div id="brandRuleCyber"></div>
         <div class="la-card m-card sel" data-g="girl">
-          <span class="m-tag">Runner 01</span>
-          <span class="m-name">Survival Girl</span>
+          <span class="m-tag">Départ</span>
+          <span class="m-name">Avenue Ouest</span>
         </div>
-        <button id="enterBtn" class="enter-btn ready">Enter Game</button>
+        <button id="enterBtn" class="enter-btn ready">Explorer à pied</button>
       </div>
 
       <!-- TOP-RIGHT SATELLITE: HEADING TO THE AIRPORT -->
       <div class="la-panel airport-panel" id="panelAirport" data-target="airport">
-        <div class="kicker">Satellite 02 · Runway</div>
-        <h2>HEADING TO<br><span class="accent-airport">THE AIRPORT</span></h2>
+        <div class="kicker">Satellite 02 · Pistes</div>
+        <h2>DÉPART DE<br><span class="accent-airport">L’AÉROPORT</span></h2>
         <div id="brandRuleAirport"></div>
         <div class="la-card">
-          <span class="m-tag">Runner 01</span>
-          <span class="m-name">World Traveler</span>
+          <span class="m-tag">Départ</span>
+          <span class="m-name">Terminal</span>
         </div>
-        <button id="enterBtnAirport" class="enter-btn ready">Enter Game</button>
+        <button id="enterBtnAirport" class="enter-btn ready">Explorer</button>
       </div>
 
       <!-- CENTER PIVOT: CHILLING IN L.A. -->
       <div class="la-panel pivot-panel" id="panelLA" data-target="la">
         <div class="hub-badge"><span class="hub-pulse"></span> PIVOT CENTRAL</div>
         <div class="kicker">Hub Principal</div>
-        <h2>CHILLING IN<br><span class="accent-la">L.A.</span></h2>
+        <h2>VILLA À<br><span class="accent-la">L.A.</span></h2>
         <div id="brandRuleLA"></div>
         <div class="la-card">
-          <span class="m-tag">Runner 01</span>
-          <span class="m-name">California Girl</span>
+          <span class="m-tag">Départ</span>
+          <span class="m-name">Los Angeles</span>
         </div>
-        <button id="enterBtnLA" class="enter-btn ready">Enter Game</button>
+        <button id="enterBtnLA" class="enter-btn ready">Explorer</button>
       </div>
 
       <!-- BOTTOM-LEFT SATELLITE: A TRIP TO THE ZOO -->
       <div class="la-panel zoo-panel" id="panelZoo" data-target="zoo">
-        <div class="kicker">Satellite 03 · Savanna</div>
-        <h2>A TRIP TO<br><span class="accent-zoo">THE ZOO</span></h2>
+        <div class="kicker">Satellite 03 · Savane</div>
+        <h2>JOURNÉE AU<br><span class="accent-zoo">ZOO</span></h2>
         <div id="brandRuleZoo"></div>
         <div class="la-card">
-          <span class="m-tag">Runner 01</span>
-          <span class="m-name">Zoo Day Girl</span>
+          <span class="m-tag">Départ</span>
+          <span class="m-name">Parc animalier</span>
         </div>
-        <button id="enterBtnZoo" class="enter-btn ready">Enter Game</button>
+        <button id="enterBtnZoo" class="enter-btn ready">Explorer</button>
       </div>
 
       <!-- BOTTOM-RIGHT SATELLITE: VISIT TO A SHINTO SHRINE — hangs off
            satellite 02 (the airport), the only way to reach Japan from L.A. -->
       <div class="la-panel shinto-panel" id="panelShinto" data-target="shinto">
         <div class="kicker">Satellite 04 · Kyoto</div>
-        <h2>VISIT TO A<br><span class="accent-shinto">SHINTO SHRINE</span></h2>
+        <h2>SANCTUAIRE<br><span class="accent-shinto">SHINTO</span></h2>
         <div id="brandRuleShinto"></div>
         <div class="la-card">
-          <span class="m-tag">Runner 01</span>
-          <span class="m-name">Kyoto Traveler</span>
+          <span class="m-tag">Départ</span>
+          <span class="m-name">Kyoto</span>
         </div>
-        <button id="enterBtnShinto" class="enter-btn ready">Enter Game</button>
+        <button id="enterBtnShinto" class="enter-btn ready">Explorer</button>
       </div>
 
       <!-- BOTTOM-CENTRE SATELLITE: ALLER À LA PLAGE — sits directly under the
            L.A. pivot because it is the villa's own beach, one drive away. -->
       <div class="la-panel beach-panel" id="panelBeach" data-target="beach">
-        <div class="kicker">Satellite 05 · Shoreline</div>
+        <div class="kicker">Satellite 05 · Littoral</div>
         <h2>ALLER À<br><span class="accent-beach">LA PLAGE</span></h2>
         <div id="brandRuleBeach"></div>
         <div class="la-card">
-          <span class="m-tag">Runner 01</span>
-          <span class="m-name">Baywatch Girl</span>
+          <span class="m-tag">Départ</span>
+          <span class="m-name">Front de mer</span>
         </div>
-        <button id="enterBtnBeach" class="enter-btn ready">Enter Game</button>
+        <button id="enterBtnBeach" class="enter-btn ready">Explorer</button>
       </div>
 
       <!-- HANGS OFF SATELLITE 05: LA CROISIÈRE S'AMUSE — the beach ticket
@@ -962,10 +994,10 @@
         <h2>LA CROISIÈRE<br><span class="accent-cruise">S'AMUSE</span></h2>
         <div id="brandRuleCruise"></div>
         <div class="la-card">
-          <span class="m-tag">Runner 01</span>
-          <span class="m-name">Cruise Girl</span>
+          <span class="m-tag">Départ</span>
+          <span class="m-name">Pont promenade</span>
         </div>
-        <button id="enterBtnCruise" class="enter-btn ready">Enter Game</button>
+        <button id="enterBtnCruise" class="enter-btn ready">Explorer</button>
       </div>
 
       <!-- HANGS OFF SATELLITE 06: PROMENADE TROPICALE — the island seen from
@@ -975,10 +1007,10 @@
         <h2>PROMENADE<br><span class="accent-jungle">TROPICALE</span></h2>
         <div id="brandRuleJungle"></div>
         <div class="la-card">
-          <span class="m-tag">Runner 01</span>
-          <span class="m-name">Jungle Girl</span>
+          <span class="m-tag">Départ</span>
+          <span class="m-name">La cascade</span>
         </div>
-        <button id="enterBtnJungle" class="enter-btn ready">Enter Game</button>
+        <button id="enterBtnJungle" class="enter-btn ready">Explorer</button>
       </div>
       <div class="la-panel resort-panel" id="panelResort" data-target="resort">
         <div class="kicker">Satellite 08 · Lagon polynésien</div>
@@ -994,25 +1026,54 @@
     <div id="menuMapsThumb"></div>
   </div>
 </div>
-<div id="pause">
-  <div class="p-box">
-    <div class="p-title">已暂停</div>
-    <div class="p-sub">点击或按 Enter 继续</div>
+<div id="pause" role="dialog" aria-labelledby="pauseTitle" inert>
+  <div class="city-settings">
+    <div class="city-eyebrow">MÉGAPOLE &nbsp; / &nbsp; PAUSE</div>
+    <h2 id="pauseTitle">Exploration libre</h2>
+    <label>Graphismes
+      <select id="cityQuality">
+        <option value="auto">Automatique</option><option value="eco">Économie</option>
+        <option value="balanced">Équilibré</option><option value="ultra">Ultra</option>
+      </select>
+    </label>
+    <label>Météo
+      <select id="cityWeather">
+        <option value="auto">Évolutive</option><option value="clear">Ciel clair</option>
+        <option value="overcast">Ciel couvert</option><option value="rain">Pluie</option>
+        <option value="clearing">Éclaircies</option>
+      </select>
+    </label>
+    <label>Heure <output id="cityHour"></output><input type="range" id="cityTime" min="0" max="1435" step="5"></label>
+    <label>Cycle jour et nuit<input id="cityCycle" type="checkbox" checked></label>
+    <label>Ambiance sonore<input type="range" id="cityVolume" min="0" max="100" value="65"></label>
+    <label>Promenade
+      <select id="cityWalk">
+        <option value="free">Sans repère</option><option value="tour">Circuit à pied</option>
+        <option value="flat">Appartement</option><option value="market">Marché de nuit</option>
+        <option value="fountain">Fontaine</option><option value="metro">Métro M2</option>
+        <option value="stadium">Stade</option>
+      </select>
+    </label>
+    <label>Marche tranquille · V<input id="cityStroll" type="checkbox" checked></label>
+    <p>ZQSD ou WASD pour marcher · Flèches ou souris pour regarder · Maj pour courir · Espace pour sauter · R pour le départ aérien</p>
+    <div class="city-actions"><button id="cityResume">Reprendre</button><button id="cityPhoto">Photo · P</button></div>
   </div>
 </div>
+<div id="cityGuide" hidden><span>↑</span><strong></strong><small></small></div>
+<div id="photoHints" hidden>PHOTO &nbsp;·&nbsp; Espace / Ctrl &nbsp; hauteur &nbsp;·&nbsp; − / + &nbsp; heure &nbsp;·&nbsp; H &nbsp; masquer &nbsp;·&nbsp; Entrée &nbsp; enregistrer &nbsp;·&nbsp; P &nbsp; quitter</div>
 <div id="stats">
-  <div class="panel"><div class="v"><span id="stSpeed">0</span><small>km/h</small></div><div class="k">速度</div></div>
-  <div class="panel"><div class="v"><span id="stHeight">0</span><small>m</small></div><div class="k">高度</div></div>
-  <div class="panel"><div class="v" id="stState">—</div><div class="k">状态</div></div>
+  <div class="panel"><div class="v"><span id="stSpeed">0</span><small>km/h</small></div><div class="k">Vitesse</div></div>
+  <div class="panel"><div class="v"><span id="stHeight">0</span><small>m</small></div><div class="k">Altitude</div></div>
+  <div class="panel"><div class="v" id="stState">—</div><div class="k">Allure</div></div>
 </div>
 <div id="fps"></div>
 <div id="msg"></div>
 <div id="fade"></div>
 <div id="errOv" role="alert">
   <div class="e-box">
-    <div class="e-title">渲染中断</div>
-    <div class="e-sub" id="errMsg">Render interrupted — WebGL context lost.</div>
-    <button class="e-btn" id="errRetry">重新加载 · Retry</button>
+    <div class="e-title">Affichage interrompu</div>
+    <div class="e-sub" id="errMsg">Connexion au moteur graphique perdue.</div>
+    <button class="e-btn" id="errRetry">Réessayer</button>
   </div>
 </div>
 <div id="overlay">
