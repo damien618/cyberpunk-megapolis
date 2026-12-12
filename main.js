@@ -1,3 +1,5 @@
+import { interiorView, room as viewRoom } from './src/rendering/InteriorView.js';
+import { scheduleShadows } from './src/rendering/ShadowScheduler.js';
 import {cityContacts} from './cityContacts.js';
 import { prepareStaticVisibility } from './src/batching/StaticCityVisibility.js';
 import { cityAudio } from './cityAudio.js';
@@ -6,7 +8,7 @@ import { createExploration } from './cityExploration.js';
 // Data + assets produced by the unitypackage-to-web pipeline (see SKILL.md).
 import { cityAtmosphere } from './cityAtmosphere.js';
 import { citySurfaces } from './citySurfaces.js';
-import { cityQuality } from './src/rendering/Quality.js';
+import { renderQuality } from './src/rendering/Quality.js';
 import * as THREE from 'three';
 import { AssetManager } from './src/loaders/AssetManager.js';
 import {
@@ -123,22 +125,12 @@ const renderer = acquireWorldRenderer({
   // ?logdepth brings it back if distant flicker reappears.
   logarithmicDepthBuffer: PERF.has('logdepth'),
 });
-const quality = cityQuality(PERF, () => {
+const quality = renderQuality(PERF, () => {
   resizeCityRenderer();
-  postProcessing.gtaoPass.resolutionScale = occlusionScale();
   postProcessing.setSize(innerWidth, innerHeight);
-  postProcessing.bloomPass.enabled = !quality.low;
   detailCullPosition.setScalar(Infinity);
-  refreshCityShadows();
+  shadows.refresh();
 });
-// Retain the full scene and HUD resolution. Broad lighting effects can
-// saturate fill rate on Retina displays long before extra samples are visible.
-function effectScale() {
-  return Math.min(1,(quality.name==='ultra'?1.5:1.04)/quality.ratio);
-}
-function occlusionScale() {
-  return quality.low ? .35 : .5*effectScale();
-}
 function resizeCityRenderer() {
   const pixelRatio = quality.ratio;
   if (renderer.getPixelRatio() !== pixelRatio) renderer.setPixelRatio(pixelRatio);
@@ -377,26 +369,14 @@ const csm = new CSMLightingManager(scene, camera, {
   lightColor: initialSky.sunLightCol,
   lightIntensity: initialSky.sunInt,
 });
-const shadowIntervals = [60, 140, 250, 400];
-const cityShadows = csm.lights.map((light, index) => {
-  light.shadow.autoUpdate = false;
-  light.shadow.needsUpdate = true;
-  return { shadow: light.shadow, interval: shadowIntervals[index], lastUpdate: -Infinity,
-    position: new THREE.Vector3(Infinity, Infinity, Infinity), rotation: new THREE.Quaternion() };
-});
-const previousShadowView = new THREE.Vector3(Infinity, Infinity, Infinity);
-const previousShadowRotation = new THREE.Quaternion();
+const shadows = scheduleShadows(csm, camera, quality);
 const memoryHUD = createMemoryHUD({ renderer, scene, csm });
-
-function refreshCityShadows() {
-  for (const { shadow } of cityShadows) shadow.needsUpdate = true;
-}
 
 const atmosphere = cityAtmosphere(SKY_PRESETS, applySky, scene);
 const surfaces = citySurfaces(atmosphere);
 function applyPreset(name) {
   atmosphere.setHour(presetHours[name]);
-  refreshCityShadows();
+  shadows.refresh();
 }
 function applySky(name,p,darkness,water) {
   presetName = name;
@@ -2047,6 +2027,13 @@ function nearMainRoad(x, z, radius) {
       detailRange = THREE.MathUtils.clamp(radius * 65, 36, 100);
     }
     const castShadow = !detailRange && !noShadow && !mat.isMeshBasicMaterial && !mat.transparent;
+    // High-poly trim and small fittings below a few pixels. Preserve large
+    // supports, road tiles and collision meshes at every distance.
+    if (!detailRange && geo.index.count >= 450 && /^(CP_Trim_Sheet|CP_Column_Concrete|CP_Metro_Train)$/.test(mat.name)) {
+      if (!geo.boundingSphere) geo.computeBoundingSphere();
+      const radius = geo.boundingSphere.radius * matrix.getMaxScaleOnAxis();
+      if (radius < 4) detailRange = Math.max(50, radius * 75);
+    }
     const key = `${mat.uuid}:${castShadow}`;
     let b = matBuckets.get(key);
     if (!b) {
@@ -2294,6 +2281,14 @@ const level7 = buildLevel7Interior({
 world.add(level7.interiorGroup);
 const rig = new CameraRig(camera, bw, pos => metroService?.inside || level7.allowsSideCamera(pos),
   () => metroService?.inside ? metroService.cameraFloor() : undefined, castRay);
+interiorView(rig, quality, [
+  viewRoom((MARKET_INTERIOR_VOID.x0 + MARKET_INTERIOR_VOID.x1) / 2,
+    (MARKET_INTERIOR_VOID.z0 + MARKET_INTERIOR_VOID.z1) / 2,
+    MARKET_INTERIOR_VOID.x1 - MARKET_INTERIOR_VOID.x0, MARKET_INTERIOR_VOID.z1 - MARKET_INTERIOR_VOID.z0,
+    MARKET_INTERIOR_VOID.y0, MARKET_INTERIOR_VOID.y1),
+  viewRoom(-52.9, 11.475, 13, 9.25, 4, 7.2),
+  viewRoom(-48, 11.4, 3.2, 9.1, 0, 7.2),
+], p => metroService?.inside || level7.allowsSideCamera(p));
 interiorCollisionMeshes.push(...level7.collisionMeshes);
 level7.interiorGroup.updateMatrixWorld(true);
 const level7CollisionSet = new Set(level7.collisionMeshes);
@@ -2863,6 +2858,7 @@ const MODE_FR = { ground: 'À pied', air: 'En vol', swing: 'Élan', wallrun: 'Mu
 window.__world = world;
 window.__camera = camera;
 window.__ctrl = ctrl;
+window.__rig = rig;
 window.__input = input;
 window.__renderer = renderer;
 window.__startGame = g => { selectGender(g); startGame(); };
@@ -2875,28 +2871,14 @@ window.__castRay = (ox, oy, oz, dx, dy, dz, far) =>
 // ---------- Phase 5: Unified PostProcessingPipeline (GTAO + HDR Bloom + Cyberpunk 3D LUT + NeutralToneMapping) ----------
 postProcessing = new PostProcessingPipeline(renderer, scene, camera, {
   preset: 'cyberpunk',
-  enableLens: false,
-  filmGrain: 0,
-  chromaticAberration: 0,
+  quality,
   exposure: initialSky.exposure,
   samples: +(PERF.get('msaa') ?? 0),
-  gtaoResolutionScale: occlusionScale(),
-  enableBloom: !quality.low,
-  gtaoBlendInPlace: true,
-  gtaoUseSceneDepth: !PERF.has('aonormal') && !PERF.has('logdepth'),
-  gtaoReuseSceneNormals: !PERF.has('rebuildaonormals'),
-  combineColorPasses: !PERF.has('separatecolor'),
   gtaoSamples: isSoftwareGL ? 4 : 8,
   bloomStrength: initialSky.bloom[0],
   bloomRadius: initialSky.bloom[1],
   bloomThreshold: initialSky.bloom[2],
 });
-// Match the denoise radius to the half-resolution AO target.
-postProcessing.gtaoPass.updatePdMaterial({ radius: 4, samples: 8 });
-const bloom=postProcessing.bloomPass;
-const resizeBloom=bloom.setSize.bind(bloom);
-bloom.setSize=(width,height)=>resizeBloom(width*effectScale(),height*effectScale());
-bloom.setSize(renderer.domElement.width,renderer.domElement.height);
 const composer = postProcessing.composer;
 window.__composer = composer;
 window.__postProcessing = postProcessing;
@@ -3000,50 +2982,6 @@ function updatePlayerAvatar(dt, stairY) {
   });
 }
 
-function updateCityShadows() {
-  if (!world.visible) {
-    // Keep the directional lights for the metro, but leave the street
-    // cascades idle. Refresh them when the street comes back into view.
-    for (const { shadow } of cityShadows) shadow.needsUpdate = false;
-    previousShadowView.set(Infinity, Infinity, Infinity);
-    return;
-  }
-  // Stagger shadow draws. The overlapping cascades already cover small camera
-  // movements, while turns and cuts refresh the near view without waiting.
-  const shadowTime = performance.now();
-  if (previousShadowView.distanceToSquared(camera.position) > 14 ** 2 ||
-      previousShadowRotation.angleTo(camera.quaternion) > 0.9) {
-    refreshCityShadows();
-  } else {
-    const near = cityShadows[0];
-    if (near.position.distanceToSquared(camera.position) > 4 || near.rotation.angleTo(camera.quaternion) > 0.14) {
-      near.shadow.needsUpdate = true;
-    } else {
-      let priority = 1;
-      let next = null;
-      for (let i = 0; i < cityShadows.length; i++) {
-        const state = cityShadows[i];
-        const age = (shadowTime - state.lastUpdate) / state.interval;
-        const angularChange = state.rotation.angleTo(camera.quaternion) / (i === 0 ? 0.14 : 0.26);
-        const urgency = Math.max(age, angularChange);
-        if (urgency < priority) continue;
-        priority = urgency;
-        next = state;
-      }
-      if (next) next.shadow.needsUpdate = true;
-    }
-  }
-  for (const state of cityShadows) {
-    if (!state.shadow.needsUpdate) continue;
-    state.lastUpdate = shadowTime;
-    state.position.copy(camera.position);
-    state.rotation.copy(camera.quaternion);
-  }
-  previousShadowView.copy(camera.position);
-  previousShadowRotation.copy(camera.quaternion);
-  csm.update();
-}
-
 function animate() {
   if (worldDisposed) return;
   requestAnimationFrame(animate);
@@ -3061,6 +2999,7 @@ function animate() {
     for (const g in players) players[g].mixer?.update(dt);
   } else if (exploration.photo) {
     exploration.frame(dt);
+    quality.photoDetail(camera.position);
   } else {
     updatePlayerControls(dt);
     updateApartmentWardrobe();
@@ -3126,7 +3065,7 @@ function animate() {
   camera.updateMatrixWorld();
   stadium.update(dt,phase==='play',ctrl.pos);
   fountain.update(phase==='pause'?0:dt,camera,renderer.domElement.height);
-  updateCityShadows();
+  shadows.update(world.visible);
   if (world.visible) level7.bathroom.updateMirror(camera);
   const mirrorVisible = world.visible && level7.bathroom.mirror.visible;
   const restoreLocalLights = updateLightSlots(mirrorVisible ? null : camera);
@@ -3249,7 +3188,7 @@ async function showMenu() {
       updateLightSlots();
       csm.update();
       if (PERF.has('nopost')) renderer.render(scene, camera); else postProcessing.render(0);
-      refreshCityShadows();
+      shadows.refresh();
     }
   }
   if (worldDisposed) return;
@@ -3373,7 +3312,7 @@ registerWorldLifecycle('city', {
     }
 
     for (const k of [
-      '__world', '__camera', '__ctrl', '__input', '__renderer',
+      '__world', '__camera', '__ctrl', '__rig', '__input', '__renderer',
       '__startGame', '__tp', '__lookAt', '__groundAt', '__castRay',
       '__composer', '__postProcessing', '__lightZones', '__megapolisTravel',
       '__population', '__showMenu', '__player', '__freeCam', '__fcPos', '__fcLook',
@@ -3390,10 +3329,9 @@ addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
   resizeCityRenderer();
-  postProcessing.gtaoPass.resolutionScale=occlusionScale();
   postProcessing.setSize(innerWidth, innerHeight);
   csm.updateFrustums();
-  refreshCityShadows();
+  shadows.refresh();
 });
 
 window.__megapolisTravel = {

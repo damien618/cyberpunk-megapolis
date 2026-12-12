@@ -479,7 +479,7 @@ function buildSplash(impact, P, waterY, count = 90) {
         pos.x += cos(ang) * rad;
         pos.z += sin(ang) * rad * 0.7 - life * 0.8; // biased seaward by the sheet
         pos.y += up0 * tt - 4.9 * tt * tt;`,
-      tail: 'gl_PointSize = clamp((0.22 + life * 0.3) * uScale / -mvPosition.z, 1.0, 26.0);',
+      tail: 'gl_PointSize = clamp((0.085 + life * 0.16) * uScale / -mvPosition.z, 1.0, 14.0);',
     },
     fragment: {
       head: 'uniform float uStrength; varying float vLife;',
@@ -529,9 +529,10 @@ function buildMist(impact, P, waterY, count = 280) {
         vLife = life;
         vec3 pos = uOrigin;
         pos.x += (aSeed.y - 0.5) * uWidth * (1.0 + life * 1.4);
+        pos.x += life * life * (1.7 + 1.1 * sin(uTime * .68 + pos.y * .26));
         pos.z -= life * (2.5 + aSeed.z * 6.0);           // drifts out over the pool
         pos.y += 0.3 + life * (3.0 + aSeed.z * 6.0);`,
-      tail: 'gl_PointSize = min((0.9 + life * 3.2) * uScale / -mvPosition.z, 46.0);',
+      tail: 'gl_PointSize = min((1.2 + life * 3.8) * uScale / -mvPosition.z, 76.0);',
     },
     fragment: {
       head: 'uniform float uIntensity; varying float vLife;',
@@ -539,7 +540,7 @@ function buildMist(impact, P, waterY, count = 280) {
         vec2 c = gl_PointCoord - 0.5;
         float d = length(c);
         if (d > 0.5) discard;
-        float a = (1.0 - smoothstep(0.1, 0.5, d)) * sin(vLife * 3.14159) * 0.22;
+        float a = (1.0 - smoothstep(0.1, 0.5, d)) * sin(vLife * 3.14159) * 0.075;
         a *= 0.35 + 0.65 * uIntensity;
         gl_FragColor = vec4(vec3(0.94, 0.97, 1.0), a);`,
     },

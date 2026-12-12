@@ -324,7 +324,9 @@ const WIND_CHUNK = `
     float wRad = length(transformed.xz) + abs(transformed.y);
     float wPh = uWindTime * 1.9 + (instanceMatrix[3][0] + instanceMatrix[3][2]) * 0.14;
     float gust = 0.62 + 0.38 * sin(uWindTime * 0.37 + instanceMatrix[3][0] * 0.017);
-    float wK = wRad * wRad * uWindAmp * gust;
+    // Fine flutter near the frond tips, shared with the depth shader.
+    float flutter = sin(uWindTime * 4.1 + wPh + wRad * 3.2);
+    float wK = wRad * wRad * uWindAmp * gust * (1. + .16 * flutter);
     transformed.xz += uWindDir * (sin(wPh) * 0.62 + sin(wPh * 2.17 + 1.4) * 0.27) * wK;
     transformed.y -= wK * 0.16;
   #endif`;

@@ -19,7 +19,8 @@ export function createShopProducts(scene, anisotropy) {
       for (const p of requests) {
         const source = gltf.scene.getObjectByName('tea_set_01_' + p.name);
         if (!source?.isMesh) throw new Error('Missing merchandise mesh: ' + p.name);
-        const key = p.name + ':' + p.upright;
+        // Keep shops independent so distant interiors can be skipped entirely.
+        const key = [p.name, p.upright, Math.round(p.x / 16), Math.round(p.z / 16)].join(':');
         if (!batches.has(key)) {
           const geometry = source.geometry.clone();
           if (p.upright) geometry.rotateX(Math.PI / 2);
@@ -48,6 +49,7 @@ export function createShopProducts(scene, anisotropy) {
         });
         mesh.castShadow = mesh.receiveShadow = true;
         mesh.instanceMatrix.needsUpdate = true;
+        mesh.computeBoundingSphere();
         group.add(mesh);
       }
       group.userData.loaded = true;
@@ -56,19 +58,27 @@ export function createShopProducts(scene, anisotropy) {
       console.error('[zoo] Shop merchandise failed to load', error);
     }
   }
-  return { place, finish, group };
+  function update(position) {
+    for (const mesh of group.children) {
+      const bounds = mesh.boundingSphere;
+      const limit = bounds.radius + (mesh.visible ? 29 : 26);
+      mesh.visible = bounds.center.distanceToSquared(position) < limit * limit;
+    }
+  }
+  return { place, finish, group, update };
 }
 
 export function shopSign(title, subtitle, background = '#234c40') {
   const c = document.createElement('canvas');
-  c.width = 1024; c.height = 256;
+  c.width = 2048; c.height = 512;
   const ctx = c.getContext('2d');
+  ctx.scale(2, 2);
   ctx.fillStyle = background; ctx.fillRect(0, 0, 1024, 256);
   ctx.strokeStyle = '#d9b875'; ctx.lineWidth = 4; ctx.strokeRect(16, 16, 992, 224);
   ctx.fillStyle = '#fff2d7'; ctx.textAlign = 'center';
   ctx.font = '600 64px Georgia'; ctx.fillText(title, 512, 112);
   ctx.font = '30px sans-serif'; ctx.fillText(subtitle, 512, 185);
-  const map = new THREE.CanvasTexture(c); map.colorSpace = THREE.SRGBColorSpace;
+  const map = new THREE.CanvasTexture(c); map.anisotropy = 8; map.colorSpace = THREE.SRGBColorSpace;
   return new THREE.MeshStandardMaterial({ map, roughness: 0.85, emissive: 0xffffff, emissiveMap: map, emissiveIntensity: 0.14 });
 }
 
@@ -99,8 +109,9 @@ export function textileBump() {
 // behind the shelves a scale, and they catch the shelf lighting edge-on so the
 // panel stops being a lit rectangle.
 export function beadboardTexture(repeat = 14) {
-  const c = document.createElement('canvas'); c.width = 256; c.height = 64;
+  const c = document.createElement('canvas'); c.width = 512; c.height = 512;
   const ctx = c.getContext('2d');
+  ctx.scale(2, 8);
   for (let i = 0; i < 4; i++) {
     const x = i * 64;
     const g = ctx.createLinearGradient(x, 0, x + 64, 0);
@@ -118,7 +129,7 @@ export function beadboardTexture(repeat = 14) {
   for (let i = 0; i < 900; i++) {
     ctx.fillStyle = random() > 0.5 ? '#ffffff' : '#7d7361';
     const y = random() * 64;
-    ctx.fillRect(random() * 256, y, 6 + random() * 26, 1);
+    ctx.fillRect(random() * 256, y, 2 + random() * 12, .2);
   }
   ctx.globalAlpha = 1;
   const t = new THREE.CanvasTexture(c);
@@ -133,8 +144,9 @@ export function beadboardTexture(repeat = 14) {
 // they give the thing an edge that was made rather than cut.
 export function rugTexture() {
   const S = 256;
-  const c = document.createElement('canvas'); c.width = c.height = S;
+  const c = document.createElement('canvas'); c.width = c.height = S * 4;
   const ctx = c.getContext('2d');
+  ctx.scale(4, 4);
   ctx.fillStyle = '#8e4536'; ctx.fillRect(0, 0, S, S);
   // Field: a lattice of stitched diamonds, deliberately low contrast.
   ctx.strokeStyle = '#a45a45'; ctx.lineWidth = 2;
@@ -156,9 +168,9 @@ export function rugTexture() {
   let seed = 91;
   const random = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
   ctx.globalAlpha = 0.16;
-  for (let i = 0; i < 9000; i++) {
+  for (let i = 0; i < 72000; i++) {
     ctx.fillStyle = random() > 0.5 ? '#d7a58c' : '#4d2018';
-    ctx.fillRect(random() * S, random() * S, 2, 2);
+    ctx.fillRect(random() * S, random() * S, .75, .5);
   }
   ctx.globalAlpha = 1;
   const t = new THREE.CanvasTexture(c);

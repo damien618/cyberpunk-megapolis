@@ -1,3 +1,4 @@
+import { copyCompressedTextureProps } from './src/scene/WorldLifecycleAdapter.js';
 import { artsBuilder } from './cruiseArtsGeometry.js?v=20260916-garnier';
 import { createArtsTextures } from './cruiseArtsTextures.js?v=20260918-foyer-photo-pbr';
 import { loadCompressedTexture } from './src/loaders/AssetManager.js';
@@ -47,16 +48,8 @@ export function buildMonetGallery(THREE, works) {
       loadCompressedTexture(null, `./textures/cruise-monet/${file}`, {
         colorSpace: srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace,
       }).then(loaded => {
-        t.image = loaded.image;
-        t.source = loaded.source;
-        if (loaded.isCompressedTexture) {
-          t.isCompressedTexture = true;
-          t.mipmaps = loaded.mipmaps;
-          t.format = loaded.format;
-          t.type = loaded.type;
-        }
-        t.needsUpdate = true;
-        for (const c of entry.clones) { c.image = t.image; c.source = t.source; c.needsUpdate = true; }
+        copyCompressedTextureProps(t, loaded);
+        for (const clone of entry.clones) copyCompressedTextureProps(clone, loaded);
       }).catch(() => {
         floorLoader.load(`./textures/cruise-monet/${file}`, fallbackTex => {
           t.image = fallbackTex.image;

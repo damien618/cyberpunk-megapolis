@@ -5,8 +5,8 @@
  */
 import * as BufferGeometryUtils from 'three/addons/utils/BufferGeometryUtils.js';
 
-const SLUMS_LOD1_DIST = 1050;
-const SLUMS_LOD2_DIST = 1900;
+const SLUMS_LOD1_DIST = 720;
+const SLUMS_LOD2_DIST = 1450;
 const HERO_SKYSCRAPER_DIST = 460;
 
 // World-space exclusion boxes where existing interactive interiors/storefronts live

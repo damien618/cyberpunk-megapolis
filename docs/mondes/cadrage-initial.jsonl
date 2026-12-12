@@ -1,0 +1,3 @@
+{"map":"beach","fps":60.1,"p95":17.9,"pr":1.25,"calls":243,"triangles":704978,"geometries":459,"textures":305,"position":[0,5,34],"lost":false,"busy":35.89,"heapMiB":72,"buffersMiB":191}
+{"map":"zoo","fps":60,"p95":18.8,"pr":1.375,"calls":490,"triangles":2621498,"geometries":262,"textures":372,"position":[3,2,15],"lost":false,"busy":34.98,"heapMiB":47,"buffersMiB":298}
+{"map":"la","fps":60.04,"p95":18,"pr":1.375,"calls":138,"triangles":1744060,"geometries":134,"textures":100,"position":[0,2,14],"lost":false,"busy":33.88,"heapMiB":76,"buffersMiB":92}

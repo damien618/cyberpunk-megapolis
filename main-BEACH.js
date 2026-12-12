@@ -1,4 +1,6 @@
-import { worldResolution } from './src/rendering/Quality.js';
+import { boardMaterial } from './src/rendering/BoardMaterial.js';
+import { interiorView, room as viewRoom } from './src/rendering/InteriorView.js';
+import { createWorldView, initWorldQuality } from './src/rendering/WorldView.js';
 import * as THREE from 'three';
 import { Player } from './player.js?v=20260906-seam-fix';
 import { harmoniseHair } from './hair.js?v=8';
@@ -81,7 +83,7 @@ const beachExtraDisposables = [];
 let worldDisposed = false;
 
 const renderer = acquireWorldRenderer({ antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(worldResolution(1.7));
+const quality = initWorldQuality(renderer);
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -1213,7 +1215,11 @@ function emit(geo, mat, item) {
   k.propFlags.push(PROP);
 }
 function flushKits() {
-  for (const k of kits.values()) addInstancedPrimitive(k.geo, k.mat, k.items, k.propFlags);
+  const boards = new Set([M.counter]);
+  for (const k of kits.values()) {
+    const mat = k.geo === G.box && boards.has(k.mat) ? boardMaterial(k.mat) : k.mat;
+    addInstancedPrimitive(k.geo, mat, k.items, k.propFlags);
+  }
   kits.clear();
 }
 
@@ -1863,9 +1869,9 @@ const beachLightPool = Array.from({ length: 8 }, () => {
 function beachLight(x, y, z, power, radius, dayPower = 0) {
   beachLightSources.push({ position: new THREE.Vector3(x, y, z), power, radius, dayPower });
 }
-function updateBeachLights() {
+function updateBeachLights(view = ctrl.pos) {
   const strength = beachTime === 'night' ? 1 : beachTime === 'sunset' ? 0.45 : 0;
-  beachLightSources.sort((a, b) => a.position.distanceToSquared(ctrl.pos) - b.position.distanceToSquared(ctrl.pos));
+  beachLightSources.sort((a, b) => a.position.distanceToSquared(view) - b.position.distanceToSquared(view));
   let i = 0;
   for (const light of beachLightPool) {
     while (!strength && i < beachLightSources.length && !beachLightSources[i].dayPower) i++;
@@ -1915,6 +1921,7 @@ function shower() {
 // sunglasses "2 for $10", tees "3 for $10", henna, pizza by the slice,
 // vintage, souvenirs.
 // ---------------------------------------------------------------------------
+const shopViews = [];
 const SHOP_Z = 44.0;              // front face of the terrace
 // Skate lane. Palms sit at z=33.2; the pop-up tents (3 m deep) sit around
 // z=36. The lane has to be inland of the tent backs, not through them.
@@ -2685,6 +2692,7 @@ function shopUnit(s, muralMat) {
   SHOPS.forEach((s, i) => {
     const x = cx + s.w / 2;
     cx += s.w + (i === 2 ? ALLEY : 0);
+    shopViews.push(viewRoom(x, SHOP_Z + SHOP_D / 2, s.w, SHOP_D, PROM_Y, PROM_Y + GF));
     onDeck(x, SHOP_Z + SHOP_D / 2, 0, () =>
       shopUnit(s, i % 3 === 1 ? null : MURALS[i % MURALS.length]));
     fasciaSign(x, PROM_Y + GF + FASCIA / 2, SHOP_Z - 0.18,
@@ -3986,6 +3994,8 @@ const { texture: rockContactTexture, uvTransform: rockContactUV } = rockContact.
 beachExtraDisposables.push(rockContactTexture);
 M.sand.onBeforeCompile = sh => {
   Object.assign(sh.uniforms, wetUniforms);
+  sh.uniforms.uSurfSky = skyUniforms.uHorizon;
+  sh.uniforms.uWashEdge = foamUniforms.uEdge;
   sh.uniforms.uRockContact = { value: rockContactTexture };
   sh.uniforms.uRockContactUV = { value: rockContactUV };
   sh.vertexShader = sh.vertexShader
@@ -3994,7 +4004,8 @@ M.sand.onBeforeCompile = sh => {
       vSandXZ = (modelMatrix * vec4(position, 1.0)).xz;`);
   sh.fragmentShader = sh.fragmentShader
     .replace('#include <common>', `#include <common>
-      uniform float uHigh;
+      uniform float uHigh, uWashEdge;
+      uniform vec3 uSurfSky;
       uniform vec3 uWetTint;
       uniform sampler2D uRockContact;
       uniform vec4 uRockContactUV;
@@ -4009,9 +4020,14 @@ M.sand.onBeforeCompile = sh => {
       float rockContact = texture2D(uRockContact, (vSandXZ - uRockContactUV.xy) * uRockContactUV.zw).r;
       diffuseColor.rgb *= 1.0 - rockContact * .36;`)
     .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
-      roughnessFactor = mix(roughnessFactor, .37, wetness);`)
+      float film = wetness * (1.0 - smoothstep(uWashEdge, uWashEdge + 2.8, d));
+      roughnessFactor = mix(roughnessFactor, .39 - .23 * film, wetness);`)
     .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
-      normal = normalize(mix(normal, nonPerturbedNormal, .60 * wetness));`);
+      normal = normalize(mix(normal, nonPerturbedNormal, .68 * wetness));`)
+    .replace('#include <opaque_fragment>', `
+      float refl = pow(1.0 - clamp(dot(normalize(vViewPosition), normal), 0.0, 1.0), 3.0);
+      outgoingLight = mix(outgoingLight, uSurfSky, refl * (.15 * wetness + .43 * film));
+      #include <opaque_fragment>`);
 };
 
 const seaUniforms = {
@@ -4036,6 +4052,8 @@ seaMat.onBeforeCompile = sh => {
   sh.uniforms.uWaveScale = seaUniforms.uSwell;
   sh.uniforms.uShallow = seaUniforms.uShallow;
   sh.uniforms.uWaterSky = skyUniforms.uHorizon;
+  sh.uniforms.uDiscDir = skyUniforms.uGlowDir;
+  sh.uniforms.uDiscTint = skyUniforms.uGlow;
   sh.vertexShader = sh.vertexShader
     .replace('#include <common>', `#include <common>
       uniform float uTime;
@@ -4053,7 +4071,7 @@ seaMat.onBeforeCompile = sh => {
   sh.fragmentShader = sh.fragmentShader
     .replace('#include <common>', `#include <common>
       uniform float uTime;
-      uniform vec3 uShallow, uWaterSky;
+      uniform vec3 uShallow, uWaterSky, uDiscDir, uDiscTint;
       varying vec2 vWaterXZ;
       varying float vWaterDepth, vWaveY;`)
     .replace('vec4 diffuseColor = vec4( diffuse, opacity );', `
@@ -4077,7 +4095,10 @@ seaMat.onBeforeCompile = sh => {
       float crest = smoothstep(.26, .56, vWaveY + .057 * windChop.x) *
         smoothstep(1.15, 2.5, vWaterDepth) * (1.0 - smoothstep(4.0, 9.0, vWaterDepth));
       outgoingLight = mix(outgoingLight, uWaterSky, grazing * .29);
-      outgoingLight += crest * vec3(.16, .21, .22);
+      vec3 sunView = mat3(viewMatrix) * normalize(uDiscDir);
+      float sunDot = max(0.0, dot(reflect(-normalize(vViewPosition), normal), sunView));
+      outgoingLight += uDiscTint * (pow(sunDot, 70.0) * .24 + pow(sunDot, 520.0) * 1.6);
+      outgoingLight += crest * vec3(.22, .29, .31) * (.8 + .45 * windChop.y);
       diffuseColor.a = mix(diffuseColor.a, .994, grazing * .49);
       #include <opaque_fragment>`);
 };
@@ -4144,7 +4165,8 @@ const foamMat = new THREE.ShaderMaterial({
       float b2 = smoothstep(-2.2, -.15, d - crest2) * (1.0 - smoothstep(.08, .74, d - crest2));
       float breakers = (b1 * sin(phase1 * 3.14159) + b2 * sin(phase2 * 3.14159)) * .65;
       float detail = smoothstep(.21, .73, lace * .68 + grain * .32);
-      float a = (lead * .90 + breakers) * detail;
+      float bubbles = smoothstep(.44, .54, grain) * (1.0 - smoothstep(.54, .7, grain));
+      float a = (lead * .90 + breakers) * min(1.0, detail + .38 * bubbles);
       if (a < .01) discard;
       gl_FragColor = vec4(uColor, a * uOpacity);
     }`,
@@ -4168,10 +4190,40 @@ const rays = {
 const down = new THREE.Vector3(0, -1, 0);
 const _origin = new THREE.Vector3();
 
-let rayTargets = null, rayTargetCount = -1;
+// Keep the exact, baked Float32 positions at stair seams. Index contiguous
+// triangle ranges rather than duplicating vertices or keeping pre-merge meshes.
+const supports = new Map(), supportHits = [];
+const cellKey = (x, z) => x * 65536 + z;
+function indexSupport(mesh) {
+  const geo = mesh.geometry;
+  const positions = geo.attributes.position;
+  const index = geo.index;
+  mesh.updateWorldMatrix(true, false);
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+  const vertex = (v, i) => v.fromBufferAttribute(positions, index ? index.getX(i) : i).applyMatrix4(mesh.matrixWorld);
+  const count = index ? index.count : positions.count;
+  for (let i = 0; i < count; i += 3) {
+    vertex(a, i); vertex(b, i + 1); vertex(c, i + 2);
+    const x1 = Math.floor(Math.max(a.x,b.x,c.x) / 6), z1 = Math.floor(Math.max(a.z,b.z,c.z) / 6);
+    for (let x = Math.floor(Math.min(a.x,b.x,c.x) / 6); x <= x1; x++) {
+      for (let z = Math.floor(Math.min(a.z,b.z,c.z) / 6); z <= z1; z++) {
+        const key = cellKey(x, z);
+        let cell = supports.get(key);
+        if (!cell) supports.set(key, cell = []);
+        const last = cell.at(-1);
+        if (last && last.mesh === mesh && last.start + last.count === i) last.count += 3;
+        else cell.push({ mesh, start: i, count: 3 });
+      }
+    }
+  }
+}
+
+let rayTargets = null, groundTargets = null, rayTargetCount = -1;
 function targets() {
   if (rayTargetCount !== world.children.length) {
     rayTargets = world.children.filter(o => o !== terrain);
+    // Props never support the player. Skip their merged triangles before raycasting.
+    groundTargets = rayTargets.filter(o => !o.userData.isPropMesh && !o.userData.indexedFloor);
     rayTargetCount = world.children.length;
   }
   return rayTargets;
@@ -4208,7 +4260,20 @@ function groundFn(x, z, yFrom, feetY, prevY = feetY) {
   }
   rays.ray.set(_origin.set(x, yFrom, z), down);
   rays.ray.far = GROUND_REACH;
-  for (const h of rays.ray.intersectObjects(targets(), true)) {
+  targets();
+  supportHits.length = 0;
+  const cell = supports.get(cellKey(Math.floor(x / 6), Math.floor(z / 6)));
+  if (cell) for (const {mesh, start, count} of cell) {
+    const geo = mesh.geometry;
+    const previousStart = geo.drawRange.start, previousCount = geo.drawRange.count;
+    try {
+      geo.setDrawRange(start, count);
+      mesh.raycast(rays.ray, supportHits);
+    } finally {
+      geo.setDrawRange(previousStart, previousCount);
+    }
+  }
+  for (const h of rays.ray.intersectObjects(groundTargets, true, supportHits)) {
     if (h.object.userData.isPropMesh || h.object.userData.prop?.[h.instanceId]) continue;
     if (h.point.y <= cap) {
       if (best === null || h.point.y > best) best = h.point.y;
@@ -4365,11 +4430,14 @@ function bakeFlatStandardColors(root, excludePredicate = null) {
   }
 
   if (floorGroup.children.length > 0) {
+    floorGroup.userData.indexedFloor = true;
     world.add(floorGroup);
     bakeFlatStandardColors(floorGroup);
     mergeStaticAssembly(floorGroup, { replaceInPlace: true, disposeOriginalGeometries: false });
+    floorGroup.traverse(o => { if (o.isMesh) indexSupport(o); });
   }
   if (propGroup.children.length > 0) {
+    propGroup.userData.isPropMesh = true;
     world.add(propGroup);
     bakeFlatStandardColors(propGroup);
     mergeStaticAssembly(propGroup, { replaceInPlace: true, disposeOriginalGeometries: false });
@@ -4424,7 +4492,7 @@ const beachArrivalPoint = new THREE.Vector3(
 // the water — the shot the map is built around.
 const spawnPoint = arrivedFromTravel
   ? beachArrivalPoint.clone()
-  : new THREE.Vector3(0, PROM_Y + 1.4, 34);
+  : new THREE.Vector3(-2.2, PROM_Y + 1.4, 34);
 ctrl.rescueTo(spawnPoint);
 
 const nearParasol = pos =>
@@ -4433,7 +4501,15 @@ const rig = new CameraRig(camera, bw, nearParasol, ({ mode, pos, furnitureCamera
   if (mode === 'lie') return furnitureCamera?.minY;
   return mode === 'ground' && underParasol ? terrainHeight(pos.x, pos.z) + 0.4 : null;
 });
+interiorView(rig, quality, [
+  ...shopViews,
+  ...TOWERS.map(([x, z]) => {
+    const floor = terrainHeight(x, z) + 2.5;
+    return viewRoom(x, z, 3.6, 3.2, floor, floor + 2.15);
+  }),
+]);
 const input = new Input(renderer.domElement);
+if (!arrivedFromTravel) { input.yaw = 0; input.pitch = -.21; }
 function requestGamePointerLock() {
   try {
     const pending = renderer.domElement.requestPointerLock?.();
@@ -6169,7 +6245,7 @@ function updateHud() {
     ctrl.mode === 'sit' || ctrl.mode === 'lie' || ctrl.mode === 'ride');
 }
 
-const postProcessing = new PostProcessingPipeline(renderer, scene, camera, {
+const postProcessing = new PostProcessingPipeline(renderer, scene, camera, { quality,
   preset: 'coastal',
   enableGTAO: false,
   bloomStrength: 0.3,
@@ -6178,12 +6254,20 @@ const postProcessing = new PostProcessingPipeline(renderer, scene, camera, {
 });
 csm.setupSceneMaterials(scene);
 
+const worldView = createWorldView({
+  camera, input, postProcessing, csm, clock, lock: requestGamePointerLock,
+  onPhotoMove: pos => { skyDome.position.copy(pos); updateBeachLights(pos); },
+  ready: () => started && !paused,
+  lighting: { get: () => beachTime, set: setBeachTime, times: ['day','sunset','night'] },
+});
+
 function animate() {
   if (worldDisposed) return;
   requestAnimationFrame(animate);
-  if (document.hidden || paused) return;
+  const elapsedFrame = worldView.frame(paused);
+  if (elapsedFrame === null) return;
   updateBeachLights();
-  const dt = Math.min(0.033, clock.getDelta());
+  const dt = Math.min(0.033, elapsedFrame);
   const t = clock.elapsedTime;
   beachParasols.update(t);
   tickFerris(dt, t);
@@ -6227,7 +6311,7 @@ function animate() {
     }
   }
   updateAvatar(dt);
-  csm.update();
+  worldView.shadows.update();
   updateHud();
   postProcessing.render(dt);
   input.endFrame();
@@ -6265,6 +6349,7 @@ startBtn?.addEventListener('click', startBeach);
 if (arrivedFromTravel || window.__startRequested) startBeach();
 
 document.addEventListener('pointerlockchange', () => {
+  if (worldView.active) return;
   usedLock = usedLock || document.pointerLockElement !== null;
   // Dropping the lock so a prompt button can be clicked is intentional —
   // keep playing and leave the overlay closed. Same while on the wheel:
@@ -6305,6 +6390,7 @@ registerWorldLifecycle('beach', {
   mixers: beachMixers,
   extraDisposables: beachExtraDisposables,
   onDispose: () => {
+    worldView.dispose();
     worldDisposed = true;
     for (const tpl of loadedGuestTemplates) {
       tpl.traverse(obj => {

@@ -75,7 +75,11 @@ function leafSprayGeometry(narrow) {
     distant.setAttribute(name, attribute);
   }
   distant.setIndex(distantIndices);
-  return { near: geo, distant };
+  // An outer ring keeps the silhouette but drops two out of three sprays' blades.
+  const far = new THREE.BufferGeometry();
+  for (const [name, attribute] of Object.entries(geo.attributes)) far.setAttribute(name, attribute);
+  far.setIndex(distantIndices.filter((_, i) => Math.floor(i / 6) % 3 === 0));
+  return { near: geo, distant, far };
 }
 
 const LEAF_COLORS = {
@@ -98,6 +102,19 @@ export function createZooVegetation(group, bark, birchBark) {
   const leaves = new THREE.MeshStandardMaterial({
     roughness: 0.92, side: THREE.DoubleSide, vertexColors: true, envMapIntensity: 0.35,
   });
+  const breeze = { value: 0 };
+  leaves.customProgramCacheKey = () => 'zoo-leaf-breeze';
+  leaves.onBeforeCompile = shader => {
+    shader.uniforms.uBreeze = breeze;
+    shader.vertexShader = 'uniform float uBreeze;\n' + shader.vertexShader.replace(
+      '#include <begin_vertex>', `#include <begin_vertex>
+      #ifdef USE_INSTANCING
+        float ph = dot(instanceMatrix[3].xz, vec2(.37, .16));
+        float gust = sin(uBreeze * 1.65 + ph) + .4 * sin(uBreeze * 3.2 + ph * 2.);
+        transformed.x += gust * .038 * position.y;
+        transformed.z += gust * .014 * position.y;
+      #endif`);
+  };
   const tiles = new Map();
   const orientation = new THREE.Quaternion();
   const scale = new THREE.Vector3();
@@ -213,17 +230,21 @@ export function createZooVegetation(group, bark, birchBark) {
       if (detail.has(geometry)) {
         mesh.computeBoundingSphere();
         leafMeshes.push({ mesh, center: mesh.boundingSphere.center,
-          near: geometry, distant: detail.get(geometry) });
+          near: geometry, distant: detail.get(geometry),
+          far: geometry === wideLeaves.near ? wideLeaves.far : narrowLeaves.far });
       }
       group.add(mesh);
     }
     tiles.clear();
   }
 
-  function update(camera) {
-    for (const { mesh, center, near, distant } of leafMeshes) {
-      const cutoff = mesh.geometry === near ? 32 : 28;
-      mesh.geometry = center.distanceToSquared(camera.position) < cutoff * cutoff ? near : distant;
+  function update(camera, time = 0, scale = 1) {
+    breeze.value = time;
+    for (const { mesh, center, near, distant, far } of leafMeshes) {
+      const cutoff = (mesh.geometry === near ? 24 : 20) * scale;
+      const distance2 = center.distanceToSquared(camera.position);
+      const outer = (mesh.geometry === far ? 46 : 52) * scale;
+      mesh.geometry = distance2 < cutoff * cutoff ? near : distance2 < outer * outer ? distant : far;
     }
   }
 
@@ -232,6 +253,8 @@ export function createZooVegetation(group, bark, birchBark) {
       near.dispose();
       distant.dispose();
     }
+    wideLeaves.far.dispose();
+    narrowLeaves.far.dispose();
     leafMeshes.length = 0;
   }
 

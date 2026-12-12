@@ -540,7 +540,7 @@ export function buildLevel7Interior({ THREE, scene, world, bw, MAXANISO = 8, ctr
   apartmentWallTex.repeat.set(3, 3);
 
   const fabricNoise = seededNoise(1402);
-  const pinkFabricTex = makeCanvas(512, 512, (ctx, w, h) => {
+  const pinkFabricTex = makeCanvas(1024, 1024, (ctx, w, h) => {
     const gradient = ctx.createLinearGradient(0, 0, w, h);
     gradient.addColorStop(0, '#d97796');
     gradient.addColorStop(0.52, '#e58ba7');
@@ -548,7 +548,7 @@ export function buildLevel7Interior({ THREE, scene, world, bw, MAXANISO = 8, ctr
     ctx.fillStyle = gradient;
     ctx.fillRect(0, 0, w, h);
     ctx.lineWidth = 0.7;
-    for (let i = 0; i < 900; i++) {
+    for (let i = 0; i < 1800; i++) {
       const x = fabricNoise() * w;
       ctx.strokeStyle = fabricNoise() > 0.5 ? 'rgba(255,225,232,.10)' : 'rgba(80,25,45,.08)';
       ctx.beginPath();
@@ -557,13 +557,13 @@ export function buildLevel7Interior({ THREE, scene, world, bw, MAXANISO = 8, ctr
       ctx.stroke();
     }
     // Broad, soft folds remain readable even at a few metres distance.
-    for (let x = -30; x < w + 30; x += 64) {
-      const fold = ctx.createLinearGradient(x, 0, x + 52, 0);
+    for (let x = -30; x < w + 30; x += 128) {
+      const fold = ctx.createLinearGradient(x, 0, x + 104, 0);
       fold.addColorStop(0, 'rgba(70,18,35,.16)');
       fold.addColorStop(0.48, 'rgba(255,238,242,.12)');
       fold.addColorStop(1, 'rgba(70,18,35,.12)');
       ctx.fillStyle = fold;
-      ctx.fillRect(x, 0, 52, h);
+      ctx.fillRect(x, 0, 104, h);
     }
   });
   pinkFabricTex.wrapS = pinkFabricTex.wrapT = THREE.RepeatWrapping;

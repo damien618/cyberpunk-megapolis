@@ -10,6 +10,7 @@ const _camDir = new THREE.Vector3();
 const _desired = new THREE.Vector3();
 const _lat = new THREE.Vector3();
 const _boomRay = new THREE.Vector3();
+const _slideDir = new THREE.Vector3();
 
 // When a wall leaves no room behind the player, slide the camera around them
 // but stay in the rear quarter. An offset near PI parks the lens in front of
@@ -25,6 +26,36 @@ const SIDE_VIEW_OFFSETS = [
 ];
 const MIN_READABLE_BOOM = 1.2;
 
+// Come forward progressively when approaching the edge of a partition.
+// The inner box is a hard stop, the outer margin feathers the lateral
+// approach. All distances are measured along the boom, in metres.
+function indoorClearance(p, dir, b, limit) {
+  const pad = .18, margin = .64;
+  const x = Math.max(b.x0 - p.x, p.x - b.x1);
+  const y = Math.max(b.y0 - p.y, p.y - b.y1);
+  const z = Math.max(b.z0 - p.z, p.z - b.z1);
+  const gap = Math.max(x, y, z);
+  if (gap > limit + margin || gap <= 0) return limit;
+  // Do not shorten the boom for walls on the far side of the player.
+  if ((x === gap && (p.x < b.x0 ? dir.x >= 0 : dir.x <= 0)) ||
+      (z === gap && (p.z < b.z0 ? dir.z >= 0 : dir.z <= 0)) ||
+      (y === gap && (p.y < b.y0 ? dir.y >= 0 : dir.y <= 0))) return limit;
+  _boomRay.copy(p).addScaledVector(dir, -limit);
+  const near = segmentAABB(p, _boomRay, b, pad);
+  if (near < 1) return near * limit;
+  const outer = segmentAABB(p, _boomRay, b, margin);
+  if (outer >= 1) return limit;
+  // Find how closely the segment grazes the corner.
+  let lo = pad, hi = margin;
+  for (let i = 0; i < 5; i++) {
+    const mid = (lo + hi) / 2;
+    if (segmentAABB(p, _boomRay, b, mid) < 1) hi = mid;
+    else lo = mid;
+  }
+  const contact = segmentAABB(p, _boomRay, b, hi);
+  return limit * THREE.MathUtils.lerp(contact, 1, THREE.MathUtils.smoothstep(hi, pad, margin));
+}
+
 export class CameraRig {
   constructor(camera, boxWorld, sideViewArea = null, cameraFloor = null, streetCast = null) {
     this.sideViewArea = sideViewArea;
@@ -38,6 +69,8 @@ export class CameraRig {
     this.fov = camera.fov;
     this.roll = 0;
     this.keepHeading = false;
+    this.indoorBoom = null;
+    this.indoorBlend = 0;
     this.occlusionAngle = 0;
     this.returnFromSideView = false;
     this.prevYaw = null;
@@ -74,12 +107,15 @@ export class CameraRig {
 
   update(dt, input, ctrl, visualY = ctrl.pos.y, stairFraming = 0) {
     const cam = this.camera;
+    const firstPose = !this.initialized;
     const speed = ctrl.vel.length();
     const speedN = Math.min(1, speed / 52);
+    if (this.interiorView) this.indoorBlend = this.interiorView(ctrl, dt);
+    const indoors = this.interiorView && this.indoorBlend > .5;
     const sideView = this.sideViewArea?.(ctrl.pos);
     const streetFollow = this.streetCast && !sideView && (ctrl.mode === 'ground' ||
       (ctrl.mode === 'air' && speed < 17 && Math.abs(ctrl.vel.y) < 10));
-    const steadyHeading = this.keepHeading && ctrl.mode !== 'sit';
+    const steadyHeading = (this.keepHeading || (indoors && !sideView)) && ctrl.mode !== 'sit';
     const fixedFollow = streetFollow || steadyHeading;
 
     // gentle auto-yaw toward travel direction while swinging/zipping
@@ -102,8 +138,9 @@ export class CameraRig {
       : ctrl.mode === 'kneel' ? 1.05
       : ctrl.mode === 'ride' ? 1.18
       : 1.35;
-    if (!fixedFollow) {
-      _lat.copy(ctrl.vel).multiplyScalar(0.16);
+    _look.y += .14 * this.indoorBlend;
+    if (!fixedFollow || (indoors && !streetFollow)) {
+      _lat.copy(ctrl.vel).multiplyScalar(0.16 * (1 - this.indoorBlend));
       if (_lat.length() > 4.5) _lat.setLength(4.5);
       _look.add(_lat);
     }
@@ -137,6 +174,7 @@ export class CameraRig {
     this.forward(_dir, input);
 
     let targetDist = 4.2 + speedN * 3.6 + (ctrl.mode === 'swing' ? 1.1 : 0);
+    targetDist = THREE.MathUtils.lerp(targetDist, 2.45, this.indoorBlend);
     if (ctrl.mode === 'sit') targetDist = ctrl.furnitureCamera?.distance ?? 1.72;
     else if (ctrl.mode === 'ride') targetDist = 5.2;
     else if (ctrl.mode === 'kneel') targetDist = 2.4;
@@ -165,18 +203,21 @@ export class CameraRig {
     // maximum movement before the next query, even while the boom extends.
     const cache = this.nearbyCache;
     let nearby;
-    if (streetFollow && cache && cache.world===this.bw && cache.count===this.bw.aabbs.length &&
-        cache.radius>=this.dist+12 && cache.center.distanceToSquared(this.smoothLook)<4) {
+    const cacheable = streetFollow || indoors;
+    const searchRadius = this.dist + (indoors && !streetFollow ? 1 : 12);
+    if (cacheable && cache && cache.world===this.bw && cache.count===this.bw.aabbs.length &&
+        cache.radius >= searchRadius && cache.center.distanceToSquared(this.smoothLook)<4) {
       nearby = cache.indices;
     } else {
-      const radius = this.dist + (streetFollow ? 15 : 12);
+      const radius = searchRadius + (cacheable ? 3 : 0);
       nearby = ctrl.mode==='ride' ? [] : this.bw.queryNearby(this.smoothLook.x,this.smoothLook.z,radius);
-      if (streetFollow) this.nearbyCache = {world:this.bw,count:this.bw.aabbs.length,
+      if (cacheable) this.nearbyCache = {world:this.bw,count:this.bw.aabbs.length,
         radius:radius-2,center:this.smoothLook.clone(),indices:nearby};
     }
     let blockedBySurface = false;
     const collisionT = direction => {
       blockedBySurface = false;
+      if (this.indoorBoom) return this.indoorBoom(this.smoothLook, direction, this.dist);
       if (ctrl.mode === 'ride') return 1;
       _desired.copy(this.smoothLook).addScaledVector(direction, -this.dist);
       if (Number.isFinite(ctrl.furnitureCamera?.minY)) _desired.y = Math.max(_desired.y, ctrl.furnitureCamera.minY);
@@ -185,6 +226,11 @@ export class CameraRig {
       for (const idx of nearby) {
         const b = this.bw.aabbs[idx];
         if (!b.collide || b.camBlock === false) continue;
+        // A table setting or a slim post must not swing the whole view.
+        // Keep tall cabinets, walls, floors and authored camera surfaces.
+        if (indoors && b.prop && !b.cameraSurface &&
+            (b.y1 < this.smoothLook.y - .26 ||
+             (b.x1 - b.x0 < .36 && b.z1 - b.z0 < .36))) continue;
         if (b.cameraSurface) {
           if (segmentAABB(this.smoothLook, _desired, b, 0) >= 1) continue;
           const hit = b.cameraSurface(this.smoothLook, _desired);
@@ -207,7 +253,19 @@ export class CameraRig {
         const startsInside = this.smoothLook.x > b.x0 && this.smoothLook.x < b.x1 &&
           this.smoothLook.y > b.y0 && this.smoothLook.y < b.y1 &&
           this.smoothLook.z > b.z0 && this.smoothLook.z < b.z1;
-        if (startsInside && !b.prop) continue;
+        if (startsInside && (!b.prop || indoors)) continue;
+        if (indoors && b.cameraSlideX) {
+          result = Math.min(result, segmentAABB(this.smoothLook, _desired, b, .16));
+          continue;
+        }
+        if (indoors) {
+          const reach = indoorClearance(this.smoothLook, direction, b, this.dist * result);
+          if (reach < result * this.dist) {
+            result = reach / this.dist;
+            blockedBySurface = false;
+          }
+          continue;
+        }
         const hit = segmentAABB(this.smoothLook, _desired, b, 0.28);
         if (hit < result) {
           result = hit;
@@ -243,10 +301,12 @@ export class CameraRig {
       yawRate = Math.abs(dy) / dt;
     }
     this.prevYaw = input.yaw;
-    const turning = yawRate > 0.2;
+    // A brief pause while reversing a turn should not trigger a side swap.
+    this.turnHold = indoors && !firstPose ? (yawRate > .2 ? .18 : Math.max(0, (this.turnHold || 0) - dt)) : 0;
+    const turning = yawRate > 0.2 || this.turnHold > 0;
 
     const previousAngle = this.occlusionAngle;
-    const readableBoom = Math.min(1.75, this.dist * 0.72);
+    const readableBoom = indoors && sideView ? 1.26 : Math.min(1.75, this.dist * 0.72);
     rotatedDirection(this.occlusionAngle, _camDir);
     let currentBoom = fixedFollow ? 0 : this.dist * collisionT(_camDir) * 0.97;
     const surfaceTooClose = blockedBySurface && currentBoom < 0.9;
@@ -265,7 +325,7 @@ export class CameraRig {
     }
 
     if (fixedFollow || ctrl.mode === 'ride') {
-      this.occlusionAngle = 0;
+      this.occlusionAngle = indoors ? this.occlusionAngle * Math.exp(-9 * dt) : 0;
     } else if (turning && (!surfaceTooClose || currentBoom >= 0.9)) {
       // Carry the offset through indoor turns so the view follows the full
       // input in either direction. Recenter once the turn ends and has room.
@@ -289,12 +349,13 @@ export class CameraRig {
       }
       // Except when the current direction puts the lens inside the avatar:
       // escape that invalid pose immediately.
-      if (currentBoom < (sideView ? MIN_READABLE_BOOM : 0.9)) this.occlusionAngle = bestAngle;
+      if ((!indoors || firstPose) && currentBoom < (sideView ? MIN_READABLE_BOOM : 0.9)) this.occlusionAngle = bestAngle;
       else {
         let da = bestAngle - this.occlusionAngle;
         while (da > Math.PI) da -= Math.PI * 2;
         while (da < -Math.PI) da += Math.PI * 2;
-        this.occlusionAngle += da * (1 - Math.exp(-7 * dt));
+        const step = da * (1 - Math.exp(-7 * dt));
+        this.occlusionAngle += indoors ? THREE.MathUtils.clamp(step, -3 * dt, 3 * dt) : step;
       }
     } else if ((sideView || this.returnFromSideView) && Math.abs(previousAngle) > 0) {
       // Return behind the player as they clear the wall, while keeping enough
@@ -307,18 +368,36 @@ export class CameraRig {
     this.returnFromSideView = Boolean((sideView || this.returnFromSideView) && this.occlusionAngle);
 
     rotatedDirection(this.occlusionAngle, _camDir);
-    const t = collisionT(_camDir);
+    // Keep the requested heading while the lens slides along a shelf.
+    // Test the adjusted ray against the remaining walls before placing it.
+    _slideDir.copy(_camDir);
+    if (indoors && steadyHeading) {
+      const p = this.smoothLook;
+      for (const idx of nearby) {
+        const b = this.bw.aabbs[idx];
+        if (!b.cameraSlideX || p.y > b.y1 + .2 || p.y < b.y0) continue;
+        const lensZ = p.z - _camDir.z * this.dist;
+        const overlap = Math.min(b.z1 - Math.min(p.z, lensZ), Math.max(p.z, lensZ) - b.z0);
+        if (overlap < -1) continue;
+        const weight = THREE.MathUtils.smoothstep(overlap, -1, -.2);
+        let x = _slideDir.x;
+        if (p.x > b.x1) x = Math.min(x, (p.x - b.x1 - .2) / this.dist);
+        if (p.x < b.x0) x = Math.max(x, (p.x - b.x0 + .2) / this.dist);
+        _slideDir.x = THREE.MathUtils.lerp(_slideDir.x, x, weight);
+      }
+    }
+    const t = collisionT(_slideDir);
     if (ctrl.mode === 'ride') { this.collT = 1; this.occlusionAngle = 0; }
     // A collision fraction belongs to one ray only. Carrying the old fraction
     // onto a newly clear side angle would keep the lens trapped in the avatar.
-    else if (leveledUnderSurface || Math.abs(this.occlusionAngle - previousAngle) > 0.001) this.collT = t;
+    else if (!indoors && (leveledUnderSurface || Math.abs(this.occlusionAngle - previousAngle) > 0.001)) this.collT = t;
     else if (t < this.collT) this.collT = t;
     else this.collT += (t - this.collT) * (1 - Math.exp(-(walking ? 2.75 : 3.5) * dt));
 
     // Respect the exact space available. The angle search above normally keeps
     // enough distance to see the full player instead of entering their mesh.
     const boom = Math.max(0.05, this.dist * this.collT * 0.97);
-    _desired.copy(this.smoothLook).addScaledVector(_camDir, -boom);
+    _desired.copy(this.smoothLook).addScaledVector(_slideDir, -boom);
     // An interior can supply its own floor below the city's street datum.
     _desired.y = Math.max(_desired.y, Number.isFinite(floor) ? Math.min(0.6, floor) : 0.6);
     if (Number.isFinite(ctrl.furnitureCamera?.minY)) _desired.y = Math.max(_desired.y, ctrl.furnitureCamera.minY);

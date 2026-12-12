@@ -26,7 +26,7 @@ export function buildResortCorals(scene) {
     }
   }
   const m=new THREE.Matrix4(),q=new THREE.Quaternion(),v=new THREE.Vector3();
-  geos.forEach((g,k)=>{const list=spots.filter(s=>s.k===k),mat=new THREE.MeshStandardMaterial({color:0xffffff,roughness:.9});anim.push(addCaustics(mat));
-    const im=new THREE.InstancedMesh(g,mat,list.length),c=new THREE.Color();list.forEach((a,i)=>{q.setFromAxisAngle(new THREE.Vector3(0,1,0),rnd()*6.28);im.setMatrixAt(i,m.compose(v.set(a.x,terrainHeight(a.x,a.z)+(k===0?.12:.02),a.z),q,new THREE.Vector3(a.s,a.sy,a.s)));im.setColorAt(i,c.setHex(palette[k][Math.floor(rnd()*4)]).multiplyScalar(.85+rnd()*.3));});im.computeBoundingSphere();im.receiveShadow=true;group.add(im);});
+  geos.forEach((g,k)=>{const list=spots.filter(s=>s.k===k),mat=new THREE.MeshStandardMaterial({color:0xffffff,roughness:.74});anim.push(addCaustics(mat));
+    const im=new THREE.InstancedMesh(g,mat,list.length),c=new THREE.Color();list.forEach((a,i)=>{q.setFromAxisAngle(new THREE.Vector3(0,1,0),rnd()*6.28);im.setMatrixAt(i,m.compose(v.set(a.x,terrainHeight(a.x,a.z)+(k===0?.12:.02),a.z),q,new THREE.Vector3(a.s,a.sy,a.s)));im.setColorAt(i,c.setHex(palette[k][Math.floor(rnd()*4)]).multiplyScalar(.91+rnd()*.36));});im.computeBoundingSphere();im.receiveShadow=true;group.add(im);});
   return {group,spots,update(t){anim.forEach(a=>a.update(t));},setStrength(k){anim.forEach(a=>a.strength.value=k);}};
 }

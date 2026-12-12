@@ -237,7 +237,7 @@ export async function buildNeonMarket({ scene, world, bw, renderer, MAXANISO = 8
     bw.add({ x0: x - 0.59 + DX, x1: x + 0.59 + DX, y0: 0.04,
       y1: x === -44.98 ? 1.25 : 2.09,
       z0: z0 + DZ, z1: z1 + DZ, collide: true, prop: true,
-      groundOnly: false, camBlock: true });
+      groundOnly: false, camBlock: true, cameraSlideX: true });
     aisleSign(section.name, x === -44.98 ? 2.15 : 1.88, .30,
       x, x === -44.98 ? 2.45 : 2.31, z1 + 0.015,
       x === -37.45 ? '#87362b' : '#3f4830');

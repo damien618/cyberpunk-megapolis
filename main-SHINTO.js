@@ -1,4 +1,8 @@
-import { worldResolution } from './src/rendering/Quality.js';
+import { boardMaterial } from './src/rendering/BoardMaterial.js';
+import { interiorView, room as viewRoom } from './src/rendering/InteriorView.js';
+import { lightVeils } from './src/rendering/AtmosphericLight.js';
+import { ripples } from './src/rendering/ScenicMaterials.js';
+import { createWorldView, initWorldQuality } from './src/rendering/WorldView.js';
 import * as THREE from 'three';
 import {
   acquireWorldRenderer,
@@ -59,7 +63,7 @@ const fadeEl = document.getElementById('fade');
 // the camera, so coincident surfaces 200 units out flicker as you walk
 // across them. main.js hit the same wall at city scale — same fix here.
 const renderer = acquireWorldRenderer({ antialias: true, powerPreference: 'high-performance', logarithmicDepthBuffer: false });
-renderer.setPixelRatio(worldResolution(1.7));
+const quality = initWorldQuality(renderer);
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -139,7 +143,7 @@ const isSoftwareGL = (() => {
     return false;
   }
 })();
-const postProcessing = new PostProcessingPipeline(renderer, scene, camera, { preset: 'shinto', enableGTAO: !isSoftwareGL });
+const postProcessing = new PostProcessingPipeline(renderer, scene, camera, { quality, preset: 'shinto', enableGTAO: !isSoftwareGL });
 const composer = postProcessing.composer;
 const bloom = postProcessing.bloomPass;
 
@@ -2424,7 +2428,8 @@ function flushKits() {
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), s = new THREE.Vector3(), p = new THREE.Vector3();
   for (const [mat, geos] of kits) {
     for (const [geo, data] of geos) {
-      const im = new THREE.InstancedMesh(geo, mat, data.items.length);
+      const timber = geo === G.box && (mat === M.templeWood || mat === M.templeWoodLight);
+      const im = new THREE.InstancedMesh(geo, timber ? boardMaterial(mat) : mat, data.items.length);
       for (let i = 0; i < data.items.length; i++) {
         const it = data.items[i];
         p.set(it.x, it.y, it.z);
@@ -5347,12 +5352,13 @@ const petalData = [];
   scenery.add(petalMesh);
 }
 
-function tickSakuraPetals(dt) {
+function tickSakuraPetals(dt, t) {
+  const gust = .65 * Math.sin(t * .81) + .36 * Math.sin(t * 1.43);
   const _m = new THREE.Matrix4(), _p = new THREE.Vector3(), _q = new THREE.Quaternion(), _e = new THREE.Euler(), _s = new THREE.Vector3(1, 1, 1);
   for (let i = 0; i < PETAL_COUNT; i++) {
     const p = petalData[i];
-    p.y -= p.speedY * dt;
-    p.x += (p.speedX + Math.sin(p.y * 0.4 + i) * 0.5) * dt;
+    p.y -= p.speedY * (1 + .26 * Math.sin(p.rot)) * dt;
+    p.x += (p.speedX + Math.sin(p.y * .4 + i) * .5 + gust * (.7 + .3 * Math.cos(p.z * .16))) * dt;
     p.z += Math.cos(p.y * 0.3 + i) * 0.4 * dt;
     p.rot += p.rotSpeed * dt;
 
@@ -6352,6 +6358,12 @@ const waterLanternData = [];
   nightGroup.add(waterBoxMesh, waterFloatMesh);
 }
 
+const lanternReflections = lightVeils(nightGroup, {
+  origins: waterLanternData.map(p => [p.x, POND_WATER_Y + .012, p.z]),
+  axis: [0,0,2.4], width: 1.15, tint: 0xff9638, opacity: .78, reflection: true,
+});
+const rippleTime = { value: 0 };
+ripples(M.water, rippleTime);
 function tickWaterLanterns(dt, t) {
   if (!nightGroup.visible) return;
   const _m = new THREE.Matrix4(), _p = new THREE.Vector3(), _q = new THREE.Quaternion(), _e = new THREE.Euler(), _s = new THREE.Vector3(1, 1, 1);
@@ -6362,6 +6374,7 @@ function tickWaterLanterns(dt, t) {
     const curZ = p.origZ + Math.cos(t * 0.35 + p.phase) * 1.2;
     const curY = POND_WATER_Y + Math.sin(t * 1.6 + p.phase) * 0.015;
 
+    lanternReflections.place(i, curX, POND_WATER_Y + .012, curZ);
     _p.set(curX, curY + 0.26, curZ);
     _e.set(Math.sin(t * 1.5 + p.phase) * 0.04, p.rotY, Math.cos(t * 1.5 + p.phase) * 0.04);
     _q.setFromEuler(_e);
@@ -6458,8 +6471,8 @@ function syncWorldTimeButtons(night) {
 const DAY_LIGHT_STATE = {
   sky: 0xcfe0ea,
   fogColor: 0xd8e6ee,
-  fogNear: 120,
-  fogFar: 750,
+  fogNear: 48,
+  fogFar: 405,
   exposure: 1.05,
   hemi: { sky: 0xe4f2ff, ground: 0x7a8366, intensity: 0.85 },
   sun: { intensity: 2.7, visible: true },
@@ -6471,14 +6484,14 @@ const DAY_LIGHT_STATE = {
   towerGold: { emissive: 0x000000, emissiveIntensity: 0 },
   water: { color: 0x234a42, roughness: 0.08, opacity: 0.88 },
   // Daylight only wants a whisper of bloom on the brightest speculars.
-  bloom: { strength: 0.22, radius: 0.55, threshold: 0.92 },
+  bloom: { strength: 0.14, radius: 0.42, threshold: 1.26 },
 };
 
 const NIGHT_LIGHT_STATE = {
   sky: 0x050814,
   fogColor: 0x070e1c,
-  fogNear: 45,
-  fogFar: 580,
+  fogNear: 26,
+  fogFar: 332,
   exposure: 0.94,
   hemi: { sky: 0x182844, ground: 0x080c14, intensity: 0.45 },
   moon: { intensity: 0.85, visible: true },
@@ -6495,7 +6508,7 @@ const NIGHT_LIGHT_STATE = {
   // Flames, chōchin and fireflies should bleed into the air, but the threshold
   // stays above the lit shoji panels — catch those too and the haiden washes
   // out into a white slab at close range.
-  bloom: { strength: 0.62, radius: 0.72, threshold: 0.75 },
+  bloom: { strength: 0.32, radius: 0.54, threshold: 1.04 },
 };
 
 function setShintoTime(night, smooth = false) {
@@ -6564,6 +6577,7 @@ function setShintoTime(night, smooth = false) {
     M.shojiPaper.emissive = night ? new THREE.Color(0xff8833) : new THREE.Color(0x000000);
     M.shojiPaper.emissiveIntensity = night ? 0.35 : 0;
     M.water.color.setHex(night ? NIGHT_LIGHT_STATE.water.color : DAY_LIGHT_STATE.water.color);
+    M.water.opacity = night ? NIGHT_LIGHT_STATE.water.opacity : DAY_LIGHT_STATE.water.opacity;
     M.water.roughness = night ? NIGHT_LIGHT_STATE.water.roughness : DAY_LIGHT_STATE.water.roughness;
 
     applySky(night ? NIGHT_SKY : DAY_SKY);
@@ -6848,6 +6862,13 @@ const spawnPoint = parkingSpawnPoint.clone();
 ctrl.rescueTo(spawnPoint);
 
 const rig = new CameraRig(camera, bw);
+interiorView(rig, quality, [
+  viewRoom(0, 95, 20, 16, 1.575, 8),
+  viewRoom(-9.5, 12, 6, 5, .15, 4),
+  viewRoom(-26, 82, 9, 9, .15, 6),
+  viewRoom(55, 15, 16, 16, 85, 90),
+  viewRoom(55, 7, 30, 13, 180, 187),
+]);
 const input = new Input(renderer.domElement);
 function requestGamePointerLock() {
   try { renderer.domElement.requestPointerLock?.()?.catch?.(() => {}); } catch (_) {}
@@ -7244,10 +7265,21 @@ function preRender(dt) {
   updateNightLights(dt);
 }
 
+const worldView = createWorldView({
+  camera, input, postProcessing, csm, clock, lock: requestGamePointerLock,
+  onPhotoMove: (pos, dt) => {
+    preRender(dt);
+    if (nightGroup.visible) lanternReflections.update(clock.elapsedTime, !quality.low);
+  },
+  ready: () => started && !paused && !flightLandingActive && !isHermitDialogueOpen(),
+  lighting: { get: () => window.__nightMode ? 'night' : 'day', set: t => setShintoTime(t === 'night') },
+});
+
 function animate() {
   requestAnimationFrame(animate);
-  if (document.hidden || paused) return;
-  const dt = Math.min(0.033, clock.getDelta());
+  const elapsedFrame = worldView.frame(paused);
+  if (elapsedFrame === null) return;
+  const dt = Math.min(0.033, elapsedFrame);
   const t = clock.elapsedTime;
 
   // Animate water normal map ripples
@@ -7259,7 +7291,8 @@ function animate() {
   }
 
   // Animate falling sakura petals
-  tickSakuraPetals(dt);
+  rippleTime.value = t;
+  tickSakuraPetals(dt, t);
   tickIncenseSmoke(dt, t);
   if (earthGlobeSpin) earthGlobeSpin.rotation.y += dt * 0.12;
   updateTurtleHermit(dt, ctrl.pos);
@@ -7273,6 +7306,9 @@ function animate() {
   if (nightGroup.visible) {
     tickSkyLanterns(dt, t);
     tickWaterLanterns(dt, t);
+    lanternReflections.update(t, !quality.low);
+    M.lanternGlow.emissiveIntensity = NIGHT_LIGHT_STATE.lanternGlow.emissiveIntensity *
+      (1 + .042 * Math.sin(t * 5.3) + .023 * Math.sin(t * 9.2));
     tickFireflies(dt, t);
     tickStarTwinkle(dt, t);
     tickSandoCandles(t);
@@ -7292,7 +7328,7 @@ function animate() {
   if (flightLandingActive) {
     updateFlightLanding(dt);
     preRender(dt);
-    csm.update();
+    worldView.shadows.update();
     postProcessing.render(dt);
     input.endFrame();
     return;
@@ -7314,7 +7350,7 @@ function animate() {
   rig.update(dt, input, ctrl);
   updateHud();
   preRender(dt);
-  csm.update();
+  worldView.shadows.update();
   postProcessing.render(dt);
   input.endFrame();
 }
@@ -7337,6 +7373,9 @@ function startShinto() {
     setTimeout(() => requestAnimationFrame(animate), 80);
   }
 }
+// Prepare programs for the car park and the precinct together. The first
+// turn away from the torii otherwise links shaders during the walk.
+if (!isSoftwareGL) await postProcessing.prepareScene();
 window.__startShinto = startShinto;
 // index.html dispatches the start action, including clicks made while loading.
 if (startBtn) {
@@ -7359,6 +7398,7 @@ if (arrivedByFlight || window.__startRequested) {
 }
 
 document.addEventListener('pointerlockchange', () => {
+  if (worldView.active) return;
   const hasLock = document.pointerLockElement !== null;
   usedLock = usedLock || hasLock;
   if ((choosingFurniturePrompt || choosingKneelMode || isHermitDialogueOpen()) && !hasLock) {
@@ -7394,6 +7434,7 @@ registerWorldLifecycle('shinto', {
   mixers: [],
   extraDisposables: [],
   onDispose: () => {
+    worldView.dispose();
     environmentClosed = true;
   },
 });

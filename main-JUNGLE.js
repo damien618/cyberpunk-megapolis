@@ -1,4 +1,6 @@
-import { worldResolution } from './src/rendering/Quality.js';
+import { interiorView } from './src/rendering/InteriorView.js';
+import { lightVeils } from './src/rendering/AtmosphericLight.js';
+import { createWorldView, initWorldQuality } from './src/rendering/WorldView.js';
 import { JUNGLE_RESORT_GATE, JUNGLE_RESORT_ARRIVAL, islandTime } from './islandGeography.js';
 import { createIslandTravel, createIslandSign, createIslandPath, pathDistanceTo } from './islandTravel.js';
 import * as THREE from 'three';
@@ -79,7 +81,7 @@ const tenderNoPrompt = document.getElementById('tenderNoPrompt');
 const renderer = acquireWorldRenderer({ antialias: true, powerPreference: 'high-performance' });
 // 1.5 rather than the beach's 1.7: this map pushes far more alpha-tested
 // leaves, and on a Retina MacBook Air fill rate is what runs out first.
-renderer.setPixelRatio(worldResolution(1.5));
+const quality = initWorldQuality(renderer);
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -150,8 +152,9 @@ const isSoftwareGL = (() => {
     return false;
   }
 })();
-const postProcessing = new PostProcessingPipeline(renderer, scene, camera, { preset: 'tropical', enableGTAO: !isSoftwareGL });
+const postProcessing = new PostProcessingPipeline(renderer, scene, camera, { quality, preset: 'tropical', bloomStrength: .16, bloomThreshold: 1.28, enableGTAO: !isSoftwareGL });
 
+const shadowDirection = new THREE.Vector3();
 const SHADOW_TEXEL = (SHADOW_HALF * 2) / sun.shadow.mapSize.x;
 function updateSunShadow(focus) {
   const fx = Math.round(focus.x / SHADOW_TEXEL) * SHADOW_TEXEL;
@@ -159,7 +162,7 @@ function updateSunShadow(focus) {
   sun.target.position.set(fx, focus.y, fz);
   sun.position.set(fx, focus.y, fz).addScaledVector(sunDir, SUN_DIST);
   sun.target.updateMatrixWorld();
-  csm.setLightDirection(new THREE.Vector3().subVectors(sun.target.position, sun.position).normalize());
+  csm.setLightDirection(shadowDirection.copy(sunDir).negate());
 }
 
 const HEMI_DAY = {
@@ -350,6 +353,11 @@ const terrain = buildJungleTerrain({ scene, addInstanced, rnd, maxAniso });
 // a change of sky hours changes the water's answer with it.
 const ocean = createJungleOcean({ scene, waterNormal, maxAniso, skyUniforms });
 const falls = createJungleWaterfall({ scene, waterNormal });
+const shafts = lightVeils(scene, {
+  origins: [[-10,6],[-8,7],[2,14],[9,27],[-7,33],[11,47],[23,68],[-5,79],
+    [14,100],[18,116],[20,137],[23,138],[25,137]].map(([x,z]) => [x,terrainHeight(x,z) + .1,z]),
+  axis: [-6,13,-7.6], width: 2.85, tint: 0xffe6aa, opacity: .075,
+});
 const resortPathPoints = [[-16, 22], [-25, 20], [-34, 18]];
 const vegetation = buildJungleVegetation({ scene, rnd, maxAniso, rules: {
   keepOffBuilt: (x, z) => !(Math.abs(x - JETTY.x) < JETTY.halfW + 2 && z < JETTY.z0 + 3)
@@ -582,6 +590,10 @@ const spawnPoint = new THREE.Vector3(arrival.x, arrivalY + 1.0, arrival.z);
 ctrl.rescueTo(spawnPoint);
 
 const rig = new CameraRig(camera, bw);
+interiorView(rig, quality, [
+  // The camp is the island's furnished outdoor rest area.
+  p => 4 - Math.hypot(p.x - CAMPFIRE.x, p.z - CAMPFIRE.z, p.y - campfire.seat.floorY),
+]);
 const input = new Input(renderer.domElement);
 input.yaw = arrival.yaw;
 function requestGamePointerLock() {
@@ -810,16 +822,19 @@ renderer.domElement.addEventListener('click', () => {
 // ---------------------------------------------------------------------------
 // Atmosphere: fog and fill follow how deep under the canopy the player is.
 // ---------------------------------------------------------------------------
-function updateAtmosphere() {
-  const k = canopyAt(ctrl.pos.z);
+function updateAtmosphere(view = ctrl.pos) {
+  const k = canopyAt(view.z);
   scene.fog.color.copy(FOG.beach.color).lerp(FOG.forest.color, k);
   scene.fog.near = THREE.MathUtils.lerp(FOG.beach.near, FOG.forest.near, k);
-  scene.fog.far = THREE.MathUtils.lerp(FOG.beach.far, FOG.forest.far, k);
+  const humidity = 1 - THREE.MathUtils.smoothstep(
+    Math.hypot(view.x - falls.impact.x, view.z - falls.impact.z), 5, 28);
+  scene.fog.near *= 1 - humidity * .78;
+  scene.fog.far = THREE.MathUtils.lerp(FOG.beach.far, FOG.forest.far, k) * (1 - humidity * .47);
   hemi.color.copy(HEMI.beach.sky).lerp(HEMI.forest.sky, k);
   hemi.groundColor.copy(HEMI.beach.ground).lerp(HEMI.forest.ground, k);
   hemi.intensity = THREE.MathUtils.lerp(HEMI.beach.intensity, HEMI.forest.intensity, k);
   if (nightFill.visible) {
-    nightFill.position.set(ctrl.pos.x, ctrl.pos.y + 3, ctrl.pos.z);
+    nightFill.position.set(view.x, view.y + 3, view.z);
     nightFill.intensity = THREE.MathUtils.lerp(NIGHT_FILL.beach, NIGHT_FILL.forest, k);
   }
 }
@@ -987,10 +1002,18 @@ function updateResortTravel(){const active=!seated&&!tenderAskOpen&&!leaving&&re
 // ---------------------------------------------------------------------------
 const clock = new THREE.Clock();
 const forward = new THREE.Vector3();
+const worldView = createWorldView({
+  camera, input, postProcessing, csm, clock, lock: requestGamePointerLock,
+  onPhotoMove: pos => { skyDome.position.copy(pos); vegetation.update(pos, 0); updateAtmosphere(pos); },
+  ready: () => started && !paused && !leaving,
+  lighting: { get: () => jungleTime, set: setJungleTime },
+});
+
 function animate() {
   requestAnimationFrame(animate);
-  if (document.hidden || paused) return;
-  const dt = Math.min(0.033, clock.getDelta());
+  const elapsedFrame = worldView.frame(paused);
+  if (elapsedFrame === null) return;
+  const dt = Math.min(0.033, elapsedFrame);
   const t = clock.elapsedTime;
 
   if (started && !paused && !leaving) {
@@ -1004,6 +1027,7 @@ function animate() {
 
   ocean.update(t);
   falls.update(t);
+  shafts.update(t, jungleTime === 'day' && !quality.low);
   fireflies.update(t);
   campfire.update(t);
   terrain.update(t);   // the ground's canopy dapple keeps wandering
@@ -1016,7 +1040,7 @@ function animate() {
   vegetation.update(camera.position, dt);
   wildlife.update(dt, t, ctrl.pos, ctrl.vel);
   updateHud();
-  csm.update();
+  worldView.shadows.update();
   postProcessing.render(dt);
   input.endFrame();
 }
@@ -1041,6 +1065,7 @@ startBtn?.addEventListener('click', startJungle);
 if (arrivedFromCruise || arrivedFromResort || window.__startRequested) startJungle();
 
 document.addEventListener('pointerlockchange', () => {
+  if (worldView.active) return;
   usedLock = usedLock || document.pointerLockElement !== null;
   // Dropping the lock so the tender's buttons can be clicked is intentional.
   if ((tenderAskOpen || seatPromptOpen || leaving) && document.pointerLockElement === null) {
@@ -1079,6 +1104,7 @@ registerWorldLifecycle('jungle', {
   mixers: wildlife?.mixers || [],
   extraDisposables: [],
   onDispose: () => {
+    worldView.dispose();
     environmentClosed = true;
   },
 });

@@ -315,8 +315,20 @@ class GradedOutputPass extends OutputPass {
         out vec4 outputColor;
         uniform highp sampler3D gradingLut;
         uniform float gradingLutSize;
+        uniform float interiorClarity;
         uniform float gradingIntensity;`)
       .replace('gl_FragColor = texture2D( tDiffuse, vUv );', `gl_FragColor = texture(tDiffuse, vUv);
+        // Restore local texture contrast in the existing output pass. Limit
+        // both sides of the correction so lights and signs do not grow halos.
+        if (interiorClarity > 0.0) {
+          vec3 center = gl_FragColor.rgb;
+          vec3 avg = .25 * (textureOffset(tDiffuse, vUv, ivec2(-1,0)).rgb
+                          + textureOffset(tDiffuse, vUv, ivec2(1,0)).rgb
+                          + textureOffset(tDiffuse, vUv, ivec2(0,-1)).rgb
+                          + textureOffset(tDiffuse, vUv, ivec2(0,1)).rgb);
+          vec3 bound = min(vec3(.035), center * .15);
+          gl_FragColor.rgb += interiorClarity * clamp(.38 * (center - avg), -bound, bound);
+        }
         if (gradingIntensity != 0.0) {
           float pixelWidth = 1.0 / gradingLutSize;
           vec3 uvw = vec3(0.5 * pixelWidth) + gl_FragColor.rgb * (1.0 - pixelWidth);
@@ -325,6 +337,7 @@ class GradedOutputPass extends OutputPass {
       .replaceAll('gl_FragColor', 'outputColor');
     this.uniforms.gradingLut = lutPass.uniforms.lut;
     this.uniforms.gradingLutSize = lutPass.uniforms.lutSize;
+    this.uniforms.interiorClarity = { value: 0 };
     this.uniforms.gradingIntensity = { value: 0 };
   }
 
@@ -383,6 +396,22 @@ export class PostProcessingPipeline {
     this.disposed = false;
     this.elapsedTime = 0;
 
+    // All nine worlds share the same frame budget and diagnostics.
+    this.quality = options.quality;
+    if (this.quality) {
+      const flags = new URLSearchParams(location.search);
+      options = {
+        enableLens: false, filmGrain: 0, chromaticAberration: 0,
+        gtaoResolutionScale: this.quality.occlusionScale,
+        gtaoBlendInPlace: true, gtaoSamples: 8,
+        gtaoUseSceneDepth: options.enableGTAO !== false && !flags.has('aonormal') &&
+          !flags.has('logdepth') && !renderer.capabilities.logarithmicDepthBuffer,
+        gtaoReuseSceneNormals: !flags.has('rebuildaonormals'),
+        combineColorPasses: !flags.has('separatecolor'),
+        ...options,
+      };
+    }
+
     // Standardize Stage A tone mapping
     this.renderer.toneMapping = THREE.NeutralToneMapping;
     this.renderer.toneMappingExposure = options.exposure ?? 1.0;
@@ -432,7 +461,7 @@ export class PostProcessingPipeline {
       distanceFallOff: options.gtaoDistanceFallOff ?? 1.0,
       screenSpaceRadius: false,
     });
-    this.gtaoPass.enabled = options.enableGTAO !== false;
+    this.setGTAOEnabled(options.enableGTAO !== false);
     this.composer.addPass(this.gtaoPass);
 
     // 3. HDR-only UnrealBloomPass (threshold 1.1 prevents sunlit diffuse walls from blooming)
@@ -447,6 +476,15 @@ export class PostProcessingPipeline {
     );
     if (options.combineColorPasses) optimizeBloomBuffers(this.bloomPass);
     this.bloomPass.enabled = options.enableBloom !== false;
+    if (this.quality) {
+      this.gtaoPass.updatePdMaterial({ radius: 4, samples: 8 });
+      const resize = this.bloomPass.setSize.bind(this.bloomPass);
+      this.bloomPass.setSize = (w, h) => {
+        const scale = this.quality.effectScale;
+        resize(Math.ceil(w * scale), Math.ceil(h * scale));
+      };
+      this.bloomPass.enabled = !this.quality.low;
+    }
     this.composer.addPass(this.bloomPass);
 
     // 4. 3D LUT Color Grading Pass (16^3 procedural Data3DTexture presets + .cube loader)
@@ -484,6 +522,22 @@ export class PostProcessingPipeline {
     this.composer.setSize(width, height);
   }
 
+  // Compile with the same HDR target that will be used in play. Restore
+  // the renderer immediately, before yielding to the browser or a scene change.
+  async prepareScene() {
+    const { renderer, composer } = this;
+    if (this.disposed || !renderer.compileAsync || new URLSearchParams(location.search).has('coldshaders')) return;
+    const target = renderer.getRenderTarget();
+    let ready;
+    try {
+      renderer.setRenderTarget(composer.readBuffer);
+      ready = renderer.compileAsync(this.scene, this.camera);
+    } finally {
+      renderer.setRenderTarget(target);
+    }
+    await ready;
+  }
+
   /**
    * Compatibility getter so PostProcessingPipeline can be inspected directly as a composer.
    * @returns {import('three/addons/postprocessing/Pass.js').Pass[]}
@@ -506,7 +560,8 @@ export class PostProcessingPipeline {
    */
   setGTAOEnabled(enabled) {
     if (this.disposed || !this.gtaoPass) return;
-    this.gtaoPass.enabled = Boolean(enabled);
+    this.occlusionRequested = Boolean(enabled);
+    this.gtaoPass.enabled = this.occlusionRequested && !this.quality?.constrained;
   }
 
   /**
@@ -597,6 +652,11 @@ export class PostProcessingPipeline {
    */
   setSize(width, height) {
     if (this.disposed || !this.composer) return;
+    if (this.quality) {
+      this.gtaoPass.resolutionScale = this.quality.occlusionScale;
+      this.setGTAOEnabled(this.occlusionRequested);
+      this.bloomPass.enabled = !this.quality.low;
+    }
     const w = Math.max(1, Math.floor(width));
     const h = Math.max(1, Math.floor(height));
     this.composer.setPixelRatio(this.renderer.getPixelRatio() || 1);
@@ -615,6 +675,7 @@ export class PostProcessingPipeline {
       this.lensPass.uniforms.uTime.value = this.elapsedTime;
     }
     if (this.outputPass instanceof GradedOutputPass) {
+      this.outputPass.uniforms.interiorClarity.value = this.quality?.name === 'eco' ? 0 : (this.quality?.interiorClarity ?? 0);
       const combine = this.outputPass.enabled && !this.lensPass.enabled;
       this.lutPass.useOutputGrading = combine && this.lutPass.enabled && this.lutPass.lut;
     }

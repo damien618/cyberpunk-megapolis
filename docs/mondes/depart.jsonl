@@ -1,0 +1,9 @@
+{"map":"la","fps":60.03,"p95":17.9,"pr":1.25,"calls":196,"triangles":2280390,"geometries":134,"textures":96,"position":[0,2,23],"lost":false,"busy":34.35,"heapMiB":69,"buffersMiB":92}
+{"map":"airport","fps":60.07,"p95":17.4,"pr":1.25,"calls":126,"triangles":310540,"geometries":124,"textures":179,"position":[0,2,-40],"lost":false,"busy":21.16,"heapMiB":95,"buffersMiB":504}
+{"map":"zoo","fps":60.01,"p95":18.5,"pr":1.25,"calls":950,"triangles":4933634,"geometries":254,"textures":311,"position":[3,2,23],"lost":false,"busy":36.91,"heapMiB":58,"buffersMiB":286}
+{"map":"shinto","fps":60,"p95":18,"pr":1.25,"calls":127,"triangles":701957,"geometries":225,"textures":101,"position":[0,2,-46],"lost":false,"busy":19.56,"heapMiB":47,"buffersMiB":105}
+{"map":"beach","fps":60.01,"p95":17.5,"pr":1.25,"calls":183,"triangles":794155,"geometries":289,"textures":137,"position":[-2,5,38],"lost":false,"busy":30.21,"heapMiB":72,"buffersMiB":191}
+{"map":"cruise","fps":60.06,"p95":18.1,"pr":1.25,"calls":612,"triangles":2369505,"geometries":257,"textures":307,"position":[16,10,-11],"lost":false,"busy":39.19,"heapMiB":63,"buffersMiB":194}
+{"map":"jungle","fps":60.05,"p95":17.8,"pr":1.25,"calls":199,"triangles":1154215,"geometries":91,"textures":67,"position":[-8,3,-8],"lost":false,"busy":23.61,"heapMiB":43,"buffersMiB":55}
+{"map":"resort","fps":60.12,"p95":17.7,"pr":1.25,"calls":164,"triangles":621586,"geometries":103,"textures":79,"position":[10,3,30],"lost":false,"busy":19.74,"heapMiB":43,"buffersMiB":83}
+{"map":"city","fps":52.39,"p95":23.9,"pr":0.75,"calls":514,"triangles":2301728,"geometries":724,"textures":801,"position":[-67,2,4],"lost":false,"busy":35.35,"heapMiB":178,"buffersMiB":647}

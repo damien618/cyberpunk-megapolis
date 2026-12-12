@@ -1,4 +1,8 @@
-import { worldResolution } from './src/rendering/Quality.js';
+import { boardMaterial } from './src/rendering/BoardMaterial.js';
+import { interiorView, room as viewRoom } from './src/rendering/InteriorView.js';
+import { poolOptics } from './src/rendering/PoolOptics.js';
+import { marble, caustics, poolSurface, ripples } from './src/rendering/ScenicMaterials.js';
+import { createWorldView, initWorldQuality } from './src/rendering/WorldView.js';
 import * as THREE from 'three';
 import {
   acquireWorldRenderer,
@@ -58,7 +62,7 @@ const travelAirportPrompt = document.getElementById('travelAirportPrompt');
 const travelBeachPrompt = document.getElementById('travelBeachPrompt');
 
 const renderer = acquireWorldRenderer({ antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(worldResolution(1.7));
+const quality = initWorldQuality(renderer);
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -111,7 +115,7 @@ const csm = new CSMLightingManager(scene, camera, {
   lightColor: 0xfff0d8,
   shadowMapSize: isSoftwareGL ? 1024 : 2048,
 });
-const postProcessing = new PostProcessingPipeline(renderer, scene, camera, {
+const postProcessing = new PostProcessingPipeline(renderer, scene, camera, { quality,
   preset: 'coastal',
   exposure: 0.96,
   enableGTAO: !isSoftwareGL,
@@ -818,6 +822,42 @@ const boucle = makeBoucleMaps();
 const houseplantA = makeHouseplantAlbedo();
 const oliveSprayTex = makeOliveSprayTex();
 
+// Project in metres so adjoining boxes meet at the same grout line, including
+// the two steps and the L-shaped driveway. Keep the interior UVs untouched.
+function courtStone(material, metres, limestone = false) {
+  material.customProgramCacheKey = () => 'villa-court-' + metres;
+  material.onBeforeCompile = shader => {
+    shader.vertexShader = shader.vertexShader.replace('#include <worldpos_vertex>', `
+      #include <worldpos_vertex>
+      vec4 stonePos = vec4(transformed, 1.);
+      #ifdef USE_INSTANCING
+        stonePos = instanceMatrix * stonePos;
+      #endif
+      vec3 pStone = (modelMatrix * stonePos).xyz;
+      vec2 stoneUV = abs(normal.y) > .5 ? vec2(pStone.x, 20. - pStone.z)
+        : vec2(abs(normal.x) > .5 ? pStone.z : pStone.x, pStone.y - .45);
+      vMapUv = stoneUV / ${metres.toFixed(2)};
+      vNormalMapUv = ${limestone ? 'stoneUV / 1.35' : 'vMapUv'};
+      #ifdef USE_ROUGHNESSMAP
+        vRoughnessMapUv = vMapUv;
+      #endif
+    `);
+    if (limestone) {
+      shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', `
+        #include <map_fragment>
+        // Enhance the pores and veins in the existing honed stone. Vary
+        // the cut between slabs without breaking the running bond.
+        vec2 tile = vMapUv * vec2(4., 8.);
+        tile.x -= .5 * mod(floor(tile.y), 2.);
+        float shade = fract(52.982 * fract(dot(floor(tile), vec2(.06711, .005837))));
+        diffuseColor.rgb *= clamp(vec3(1.) + (sampledDiffuseColor.rgb - .83) * .85, .58, 1.15)
+          * (.89 + .18 * shade);
+      `);
+    }
+  };
+  return material;
+}
+
 // The cyberpunk texture pack is dark and full of coloured trim strips, so the
 // villa keeps the normal maps for relief and drives colour itself — that is
 // what makes white stucco and travertine read as such under the LA sun.
@@ -841,10 +881,10 @@ const M = {
     color: 0xe9dfd0, roughness: 0.94, metalness: 0.01
   }),
   ceiling: new THREE.MeshStandardMaterial({ color: 0xfcfaf5, roughness: 0.97, metalness: 0.0 }),
-  travertine: new THREE.MeshStandardMaterial({
-    normalMap: travN, normalScale: new THREE.Vector2(0.25, 0.25),
-    color: 0xdccfb8, roughness: 0.62, metalness: 0.02
-  }),
+  travertine: courtStone(new THREE.MeshStandardMaterial({
+    map: travertineA, normalMap: stuccoPN, normalScale: new THREE.Vector2(.19, .19),
+    color: 0xe7d9c4, roughness: .68,
+  }), 4.8, true),
   // Indoors the same stone is honed: almost no relief, warmer and less glary.
   floorInt: new THREE.MeshStandardMaterial({
     map: travertineA, normalMap: travN, normalScale: new THREE.Vector2(0.05, 0.05),
@@ -854,17 +894,19 @@ const M = {
     normalMap: deckN, normalScale: new THREE.Vector2(0.3, 0.3),
     color: 0xe0d5c2, roughness: 0.75, metalness: 0.02
   }),
-  paver: new THREE.MeshStandardMaterial({
-    normalMap: deckN, normalScale: new THREE.Vector2(0.35, 0.35),
-    color: 0xc9c0b1, roughness: 0.85, metalness: 0.02
-  }),
+  paver: courtStone(new THREE.MeshStandardMaterial({
+    map: tex('./textures/nature/paver_diff.jpg'),
+    normalMap: ntex('./textures/nature/paver_n.jpg'),
+    roughnessMap: ntex('./textures/nature/paver_r.jpg'),
+    normalScale: new THREE.Vector2(.66, .66),
+    color: 0xf3f6fa, roughness: .96,
+  }), 3.2),
   concrete: new THREE.MeshStandardMaterial({
     normalMap: concN, normalScale: new THREE.Vector2(0.3, 0.3),
     color: 0xcac4b9, roughness: 0.92, metalness: 0.02
   }),
   poolTile: new THREE.MeshStandardMaterial({
-    normalMap: tileN, normalScale: new THREE.Vector2(0.3, 0.3),
-    color: 0x86ccdf, roughness: 0.22, metalness: 0.06
+    color: 0x70c6cc, roughness: 0.22, metalness: 0.06
   }),
   oak: new THREE.MeshStandardMaterial({
     map: woodA, normalMap: woodN, normalScale: new THREE.Vector2(0.45, 0.45),
@@ -876,7 +918,7 @@ const M = {
   walnut: new THREE.MeshStandardMaterial({
     map: woodA, normalMap: woodN, color: 0x7a5640, roughness: 0.55, metalness: 0.04
   }),
-  marble: new THREE.MeshStandardMaterial({ color: 0xf4f2ee, roughness: 0.16, metalness: 0.02 }),
+  marble: new THREE.MeshPhysicalMaterial({ clearcoat: .36, clearcoatRoughness: .13, color: 0xf4f2ee, roughness: 0.16, metalness: 0.02 }),
   marbleDark: new THREE.MeshStandardMaterial({ color: 0x3b3f45, roughness: 0.2, metalness: 0.05 }),
   bathStone: new THREE.MeshStandardMaterial({
     normalMap: tileN, normalScale: new THREE.Vector2(0.52, 0.52),
@@ -914,11 +956,13 @@ const M = {
     normalMap: boucle.normal, normalScale: new THREE.Vector2(0.18, 0.18),
     color: 0x87907a, roughness: 0.93, metalness: 0.01,
   }),
-  sofaCream: new THREE.MeshStandardMaterial({
+  sofaCream: new THREE.MeshPhysicalMaterial({
+    sheen: .48, sheenColor: 0xffefdb, sheenRoughness: .78,
     map: boucle.albedo, normalMap: boucle.normal, normalScale: new THREE.Vector2(0.7, 0.7),
     color: 0xf0ebe3, roughness: 0.94, metalness: 0.0,
   }),
-  sofaSage: new THREE.MeshStandardMaterial({
+  sofaSage: new THREE.MeshPhysicalMaterial({
+    sheen: .44, sheenColor: 0xc3caaf, sheenRoughness: .82,
     map: boucle.albedo, normalMap: boucle.normal, normalScale: new THREE.Vector2(0.7, 0.7),
     color: 0x8d967c, roughness: 0.94, metalness: 0.0,
   }),
@@ -1223,7 +1267,11 @@ function emit(geo, mat, item) {
   k.propFlags.push(PROP);
 }
 function flushKits() {
-  for (const k of kits.values()) addInstancedPrimitive(k.geo, k.mat, k.items, k.propFlags);
+  const boards = new Set([M.oak, M.teak, M.walnut]);
+  for (const k of kits.values()) {
+    const mat = k.geo === G.box && boards.has(k.mat) ? boardMaterial(k.mat) : k.mat;
+    addInstancedPrimitive(k.geo, mat, k.items, k.propFlags);
+  }
   kits.clear();
 }
 
@@ -1506,9 +1554,17 @@ const terrain = new THREE.Mesh(
 );
 {
   const pos = terrain.geometry.getAttribute('position');
+  const cell = terrain.geometry.parameters.width / terrain.geometry.parameters.widthSegments;
   for (let i = 0; i < pos.count; i++) {
     // plane is built in XY then rotated, so its local Y is world -Z
-    pos.setZ(i, terrainHeight(pos.getX(i), -pos.getY(i)));
+    const x = pos.getX(i), z = -pos.getY(i);
+    // Sink cells crossing the pool, keeping the outer row beneath the deck.
+    if (x > PLX0 - cell && x < PLX1 + cell && z > PLZ0 - cell && z <= PLZ1) {
+      pos.setY(i, -Math.max(z, TZ0 + 0.2));
+      pos.setZ(i, POOL_BOTTOM - 0.1);
+    } else {
+      pos.setZ(i, terrainHeight(x, z));
+    }
   }
   terrain.geometry.computeVertexNormals();
   terrain.rotation.x = -Math.PI / 2;
@@ -2979,6 +3035,7 @@ const spaWater = new THREE.Mesh(
 );
 spaWater.rotation.x = -Math.PI / 2;
 spaWater.position.set((SPA_X0 + SPA_X1) / 2, SPA_RIM - 0.14, (SPA_Z0 + SPA_Z1) / 2);
+spaWater.receiveShadow = true;
 scene.add(spaWater);
 
 const entryWater = new THREE.Mesh(withUV2(new THREE.PlaneGeometry(3.0, 5.6, 20, 30)), waterMat.clone());
@@ -3031,7 +3088,7 @@ world.add(tvScreen);
 // ---------------------------------------------------------------------------
 const interiorLights = [];
 for (const [x, y, z, intensity, color] of [
-  [-4.5, 3.6, -7.0, 2.8, 0xffe9c9],   // living
+  [-4.5, 3.6, -7.0, 2.8, 0xffd9ab],   // living
   [2.0, 3.3, -1.4, 2.2, 0xffeed6],    // dining
   [10.5, 3.1, -5.5, 2.4, 0xfff0dc],   // kitchen
   [0.0, 3.1, 8.8, 1.8, 0xffe6c0],     // foyer
@@ -3040,7 +3097,7 @@ for (const [x, y, z, intensity, color] of [
   [5.0, 3.1, 9.6, 1.8, 0xfff1de],     // guest bath
   [-14.0, 3.1, 0.3, 1.8, 0xfff1de],   // master bath
 ]) {
-  const l = new THREE.PointLight(color, intensity, 15, 1.0);
+  const l = new THREE.PointLight(color, intensity * 1.16, x < -10 ? 8 : 10, 1.22);
   l.position.set(x, y, z);
   scene.add(l);
   interiorLights.push(l);
@@ -3075,6 +3132,15 @@ for (const car of parkedCars) {
 for (const c of traffic) {
   mergeStaticAssembly(c.mesh, { replaceInPlace: true, excludePredicate: node => node.userData?.wheel === true });
 }
+const poolClock = { value: 0 };
+const poolDaylight = { value: 1 };
+marble(M.marble);
+marble(M.marbleDark);
+caustics(M.poolTile, poolClock);
+const optics = poolOptics(camera, poolDaylight);
+poolSurface(waterMat, poolClock, optics.attach(poolWater));
+poolSurface(spaWater.material, poolClock, optics.attach(spaWater, 0.5));
+ripples(entryWater.material, poolClock);
 csm.setupSceneMaterials(scene);
 calibrateScenePBR(scene);
 
@@ -3212,6 +3278,7 @@ function setVillaTime(night) {
     csm.setLightColorAndIntensity(0xfff0d8, 2.4);
   }
   window.__nightMode = night;
+  poolDaylight.value = night ? 0 : 1;
   syncWorldTimeButtons(night);
 }
 
@@ -3501,11 +3568,11 @@ function enableNightMode() {
   updateNightLightBudget();
 }
 
-function updateNightLightBudget() {
+function updateNightLightBudget(view = ctrl.pos) {
   if (!nightFx) return;
   // Real lights only shape nearby surfaces. The fake emissive heads and light
   // pools remain visible everywhere, so switching sides does not remove detail.
-  const lightZone = ctrl.pos.z < 2 ? 'pool' : 'cars';
+  const lightZone = view.z < 2 ? 'pool' : 'cars';
   if (lightZone === nightFx.lightZone) return;
   nightFx.lightZone = lightZone;
   const poolSide = lightZone === 'pool';
@@ -3650,7 +3717,11 @@ const spawnPoint = arrivedFromTravel
 ctrl.rescueTo(spawnPoint);
 
 const rig = new CameraRig(camera, bw);
+interiorView(rig, quality, [
+  viewRoom((VX0 + VX1) / 2, (VZ0 + VZ1) / 2, VX1 - VX0, VZ1 - VZ0, FLOOR, GR_CEIL),
+]);
 const input = new Input(renderer.domElement);
+if (!arrivedFromTravel) input.yaw = 0;
 function requestGamePointerLock() {
   try {
     const pending = renderer.domElement.requestPointerLock?.();
@@ -3986,10 +4057,18 @@ function drawTv(t) {
   tvTex.needsUpdate = true;
 }
 
+const worldView = createWorldView({
+  camera, input, postProcessing, csm, clock, lock: requestGamePointerLock,
+  onPhotoMove: pos => { if (window.__nightMode) updateNightLightBudget(pos); },
+  ready: () => started && !paused,
+  lighting: { get: () => window.__nightMode ? 'night' : 'day', set: t => setVillaTime(t === 'night') },
+});
+
 function animate() {
   requestAnimationFrame(animate);
-  if (document.hidden || paused) return;
-  const dt = Math.min(0.033, clock.getDelta());
+  const elapsedFrame = worldView.frame(paused);
+  if (elapsedFrame === null) return;
+  const dt = Math.min(0.033, elapsedFrame);
 
   if (started && !paused) {
     input.updateLook(dt);
@@ -4004,6 +4083,7 @@ function animate() {
   }
 
   const t = clock.elapsedTime;
+  poolClock.value = t;
   drawTv(t);
 
   // Night only: pulse the downtown aviation beacons and keep only the local
@@ -4015,7 +4095,6 @@ function animate() {
 
   waterN.offset.x = t * 0.016;
   waterN.offset.y = -t * 0.01;
-  poolWater.material.opacity = 0.76 + Math.sin(t * 1.3) * 0.03;
   spaWater.position.y = SPA_RIM - 0.14 + Math.sin(t * 1.9) * 0.008;
   spill.material.opacity = 0.4 + Math.sin(t * 2.6) * 0.06;
   fireLight.intensity = 11 + Math.sin(t * 7.3) * 2.4 + Math.sin(t * 2.1) * 1.5;
@@ -4040,7 +4119,7 @@ function animate() {
   updateAvatar(dt);
   rig.update(dt, input, ctrl);
   updateHud();
-  csm.update();
+  worldView.shadows.update();
   postProcessing.render(dt);
   input.endFrame();
 }
@@ -4082,6 +4161,7 @@ startBtn.addEventListener('click', startVilla);
 if (arrivedFromTravel) startVilla();
 
 document.addEventListener('pointerlockchange', () => {
+  if (worldView.active) return;
   usedLock = usedLock || document.pointerLockElement !== null;
   // Dropping the lock for a clickable prompt is intentional — keep playing
   // and leave the overlay closed (mirrors main-ZOO.js choosingFurniturePrompt).
@@ -4114,6 +4194,8 @@ registerWorldLifecycle('la', {
   mixers: [],
   extraDisposables: [],
   onDispose: () => {
+    optics.dispose();
+    worldView.dispose();
     environmentClosed = true;
   },
 });

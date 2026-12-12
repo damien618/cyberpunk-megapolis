@@ -1,4 +1,7 @@
-import { worldResolution } from './src/rendering/Quality.js';
+import { boardMaterial } from './src/rendering/BoardMaterial.js';
+import { interiorView, room as viewRoom } from './src/rendering/InteriorView.js';
+import { tintedGlass } from './src/rendering/ScenicMaterials.js';
+import { createWorldView, initWorldQuality } from './src/rendering/WorldView.js';
 import * as THREE from 'three';
 import { Player } from './player.js?v=20260911-cafe-arms';
 import { harmoniseHair } from './hair.js?v=8';
@@ -57,7 +60,7 @@ let envRenderTarget = null;
 let isNightMode = false;
 
 const renderer = acquireWorldRenderer({ antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(worldResolution(1.7));
+const quality = initWorldQuality(renderer);
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -1183,7 +1186,7 @@ function makeCabinCarpetTex() {
 // lights — a woven weft plus a sparse fleck gives the cushions something for
 // the light to catch, so a row reads as upholstery rather than a solid block.
 function makeSeatFabricTex() {
-  return canvasTex(256, 256, (ctx, w, h) => {
+  return canvasTex(512, 512, (ctx, w, h) => {
     ctx.fillStyle = '#41608f';
     ctx.fillRect(0, 0, w, h);
     ctx.strokeStyle = 'rgba(16, 26, 46, 0.55)';
@@ -1196,7 +1199,7 @@ function makeSeatFabricTex() {
       ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(w, i); ctx.stroke();
     }
     ctx.fillStyle = 'rgba(150, 190, 240, 0.30)';
-    for (let i = 0; i < 260; i++) ctx.fillRect((i * 71) % w, (i * 149) % h, 1, 1);
+    for (let i = 0; i < 1040; i++) ctx.fillRect((i * 71) % w, (i * 149) % h, 1, 1);
   }, { wrap: true });
 }
 
@@ -1806,7 +1809,11 @@ function addInstancedPrimitive(geometry, material, items, propFlags) {
   return im;
 }
 function flushKits() {
-  for (const k of kits.values()) addInstancedPrimitive(k.geo, k.mat, k.items, k.propFlags);
+  const boards = new Set([M.desk, M.cafeWood, M.walnutTop, M.wainscot]);
+  for (const k of kits.values()) {
+    const mat = k.geo === G.box && boards.has(k.mat) ? boardMaterial(k.mat) : k.mat;
+    addInstancedPrimitive(k.geo, mat, k.items, k.propFlags);
+  }
   kits.clear();
 }
 function prop(fn) {
@@ -1997,6 +2004,17 @@ for (let rx = 28.5; rx <= 53.5; rx += 2.1) {
 for (let cz = 36; cz < 204; cz += 12) {
   flushCenterlineLight(41.0, cz, M.runwayLightWhite);
 }
+// Two approach flashes per second, advancing towards the threshold.
+const approach = new THREE.InstancedMesh(new THREE.SphereGeometry(.19, 6, 4),
+  new THREE.MeshBasicMaterial({ color: new THREE.Color(4, 3.65, 2.85) }), 10);
+const approachMatrix = new THREE.Matrix4();
+for (let i = 0; i < approach.count; i++) {
+  approach.setMatrixAt(i, approachMatrix.makeTranslation(41, .32, 272 - 6 * i));
+  approach.setColorAt(i, new THREE.Color(.08, .08, .08));
+}
+scene.add(approach);
+let flash = -1;
+const flashColor = new THREE.Color();
 // Taxiway Edge Lights (Blue) along apron perimeter
 for (let tx = -24; tx <= 24; tx += 4.5) {
   elevatedRunwayLight(tx, 38.6, M.taxiwayLightBlue);
@@ -3530,6 +3548,78 @@ for (const im of world.children) {
 // ---------------------------------------------------------------------------
 // Airliners — A320-class proportions, with complete realistic walk-in interior
 // ---------------------------------------------------------------------------
+// A single mirrored atlas follows the skin, including the centre post.
+// Its horizontal coordinate runs from the centreline to the cabin seam.
+const cockpitMap = canvasTex(1024, 512, ctx => {
+  ctx.fillStyle = '#f4f6f8';
+  ctx.fillRect(0, 0, 1024, 512);
+  ctx.lineJoin = ctx.lineCap = 'round';
+  function stroke(points, color, width, close = false) {
+    ctx.beginPath();
+    for (const [x, y] of points) ctx.lineTo(x, y);
+    if (close) ctx.closePath();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.stroke();
+  }
+  // Radome joint and lower access panel.
+  const seam = [[0,242],[192,242],[260,258],[299,290],[305,335],[284,370],[230,394],[145,406],[0,407]];
+  stroke(seam, '#bec6cd', 2);
+  ctx.strokeStyle = '#a4b2bc';
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.roundRect(689, 321, 110, 67, 8);
+  ctx.stroke();
+  const panes = [
+    [[16,119],[317,109],[428,197],[17,218]],
+    [[356,109],[626,115],[671,196],[463,196]],
+    [[658,116],[837,125],[794,191],[699,196]],
+  ];
+  for (const [i, pane] of panes.entries()) {
+    stroke(pane, '#abb7c0', 23, true);
+    stroke(pane, '#0c1826', 17, true);
+    const glass = ctx.createLinearGradient(0, 115, 16, 209);
+    glass.addColorStop(0, '#527d91');
+    glass.addColorStop(.42, i ? '#214158' : '#284d67');
+    glass.addColorStop(.48, '#172e43');
+    glass.addColorStop(1, '#091827');
+    ctx.fillStyle = glass;
+    ctx.fill();
+    stroke(pane, '#101e2b', 5, true);
+    stroke(pane.slice(0,2), '#7896a4', 2);
+  }
+  stroke([[387,214],[285,199],[123,198]], '#16212a', 5);
+  stroke([[51,204],[252,191]], '#080f16', 6);
+});
+const cockpitMat = new THREE.MeshStandardMaterial({ map: cockpitMap, roughness: .30, metalness: .38 });
+extraDisposables.push(cockpitMap, cockpitMat);
+
+function cockpitGeometry() {
+  // Horizontal sections meet the 24-sided cylinder at both cheeks. The
+  // radome sits below the centreline, with a steeper rake above the sill.
+  // The terminal glazing is 5.75 m ahead of the cylinder at the gates.
+  const reach = [0, 1.42, 2.77, 3.95, 4.78, 5.12, 4.93, 4.13, 3.49, 2.96, 2.22, 1.2, 0];
+  const geo = new THREE.PlaneGeometry(1, 1, 36, 12);
+  const { position, uv } = geo.attributes;
+  for (let i = 0; i < position.count; i++) {
+    const row = Math.round(uv.getY(i) * 12);
+    const pitch = (row - 6) * Math.PI / 12;
+    const a = uv.getX(i) * 2 - 1;
+    const angle = a * Math.PI / 2;
+    const y = 2 * Math.sin(pitch);
+    position.setXYZ(i, 2 * Math.cos(pitch) * Math.sin(angle), y, reach[row] * Math.cos(angle));
+    uv.setXY(i, Math.abs(a), .5 + y / 4);
+  }
+  geo.computeVertexNormals();
+  // Match the radial normals of the adjoining cylinder at the weld.
+  for (let i = 0; i < position.count; i++) {
+    if (position.getZ(i) < 1e-6) {
+      geo.attributes.normal.setXYZ(i, position.getX(i) / 2, position.getY(i) / 2, 0);
+    }
+  }
+  return geo;
+}
+
 const AIRLINER_SHARED = {
   bodyMat: new THREE.MeshStandardMaterial({
     color: 0xffffff, vertexColors: true, roughness: 0.30, metalness: 0.38,
@@ -3637,17 +3727,7 @@ function buildAirliner(livery = 0xc8102e, name = 'PACIFIC', hasInterior = false,
     add(new THREE.BoxGeometry(0.08, 2.4, 1.7), white, [1.98, 0.45, doorZ + doorHalf + 0.90]);
   }
 
-  // Nose Ogive
-  {
-    const R = 2, L = 6.2, pts = [];
-    for (let i = 0; i <= 14; i++) {
-      const t = i / 14;
-      pts.push(new THREE.Vector2(R * Math.pow(1 - t, 0.58), t * L));
-    }
-    const ogive = new THREE.LatheGeometry(pts, 24);
-    ogive.rotateX(Math.PI / 2);
-    add(ogive, white, [0, 0, 14.25]);
-  }
+  add(cockpitGeometry(), cockpitMat, [0, 0, 14.25]).castShadow = true;
 
   // Tailcone
   const tailc = new THREE.ConeGeometry(2.0, 6.4, 18);
@@ -3692,7 +3772,6 @@ function buildAirliner(livery = 0xc8102e, name = 'PACIFIC', hasInterior = false,
     add(new THREE.BoxGeometry(0.05, 0.38, 26), stripe, [2.02, -0.22, 0.4]);
   }
   add(new THREE.BoxGeometry(0.05, 0.38, 26), stripe, [-2.02, -0.22, 0.4]);
-  add(new THREE.BoxGeometry(1.7, 0.5, 1.9), win, [0, 0.78, 16.55]); // Cockpit windscreen
   add(new THREE.PlaneGeometry(7.4, 0.85), decal, [2.03, -0.58, 1.6], null, [0, Math.PI / 2, 0]);
   add(new THREE.PlaneGeometry(7.4, 0.85), decal, [-2.03, -0.58, 1.6], null, [0, -Math.PI / 2, 0]);
 
@@ -4235,6 +4314,13 @@ function tickAirportLights(t, dt) {
 }
 
 function tickPlanes(t) {
+  const pulse = Math.floor(t * 20) % approach.count;
+  if (flash !== pulse) {
+    if (flash >= 0) approach.setColorAt(flash, flashColor.setScalar(.06));
+    approach.setColorAt(pulse, flashColor.setScalar(isNightMode ? 1 : .6));
+    approach.instanceColor.needsUpdate = true;
+    flash = pulse;
+  }
   const showCabin = typeof ctrl !== 'undefined' && ctrl ? ctrl.pos.z > 20 : false;
   for (const cg of cabinGroups) {
     if (cg.visible !== showCabin) cg.visible = showCabin;
@@ -4255,12 +4341,13 @@ function tickPlanes(t) {
     M.thrustGlow.opacity = 0.72;
 
     if (u < 0.36) {
-      takingOff.position.set(RW, 3.55, 28 + (u / 0.36) * 95);
-      takingOff.rotation.set(0, 0, 0);
+      const roll = u / .36;
+      takingOff.position.set(RW, 3.55, 28 + roll * (.8 + .2 * roll) * 95);
+      takingOff.rotation.set(-.12 * THREE.MathUtils.smoothstep(roll, .78, 1), 0, 0);
     } else {
       const c = (u - 0.36) / 0.64;
-      takingOff.position.set(RW, 3.55 + c * 85, 123 + c * 170);
-      takingOff.rotation.set(-0.16 - c * 0.1, 0, 0);
+      takingOff.position.set(RW + 12 * c ** 3, 3.55 + c * c * (2 - c) * 85, 123 + c * 190);
+      takingOff.rotation.set(-.12 - .12 * THREE.MathUtils.smoothstep(c, 0, .35), .18 * c * c, -.13 * c);
     }
     return;
   }
@@ -4275,11 +4362,11 @@ function tickPlanes(t) {
   const u = (p - 0.46) / 0.54;
   if (u < 0.64) {
     const c = u / 0.64;
-    landing.position.set(RW, 58 - c * 54.45, 320 - c * 240);
+    landing.position.set(RW, 3.55 + 54.45 * (1 - c) ** 1.35, 320 - c * 240);
     landing.rotation.set(0.1 * (1 - c), Math.PI, 0);
   } else {
     const c = (u - 0.64) / 0.36;
-    landing.position.set(RW, 3.55, 80 - c * 48);
+    landing.position.set(RW, 3.55, 80 - c * (2 - c) * 48);
     landing.rotation.set(0, Math.PI, 0);
   }
 }
@@ -4789,6 +4876,11 @@ const spawnPoint = (arrivedFromLA || arrivedFromJapan)
 ctrl.rescueTo(spawnPoint);
 
 const rig = new CameraRig(camera, bw);
+interiorView(rig, quality, [
+  viewRoom(0, -20, 48, 24, F, HALL_H),
+  viewRoom(0, -3, 24, 10, F, SEC_H),
+  viewRoom(0, 20, 48, 36, F, CONC_H),
+], p => p.y < 6 && GATE_PLANE_X.some(gx => onCabinDeck(gx, p.x, p.z) || onJetbridgeDeck(gx, p.x, p.z)));
 const input = new Input(renderer.domElement);
 function requestGamePointerLock() {
   if (choosingFurniturePrompt || choosingPlaneDestination || flightTakeoffActive) return;
@@ -5575,14 +5667,22 @@ function tickCrowd(dt) {
       continue;
     }
     setVisitorShadow(w, d2 < CROWD_SHADOW_R2);
-    w.s += w.speed * w.dir * dt;
+    // Ease to a stop before a pedestrian, turn at corners without snapping.
+    const facing = w.group.rotation.y;
+    const ahead = -(dx * Math.sin(facing) + dz * Math.cos(facing));
+    const side = Math.abs(dx * Math.cos(facing) - dz * Math.sin(facing));
+    const pace = ahead > 0 && side < .85 ? THREE.MathUtils.smoothstep(ahead, .92, 2.8) : 1;
+    w.pace = THREE.MathUtils.damp(w.pace ?? 1, pace, 7, dt);
+    w.s += w.speed * w.dir * dt * w.pace;
     const len = w.len || 1;
     if (w.s > len) w.s -= len;
     if (w.s < 0) w.s += len;
     const at = atPath(w.path, w.s);
     w.group.position.set(at.x, F, at.z);
-    w.group.rotation.y = at.yaw + (w.dir < 0 ? Math.PI : 0);
-    w.mixer.update(dt);
+    const heading = at.yaw + (w.dir < 0 ? Math.PI : 0);
+    const delta = heading - facing;
+    w.group.rotation.y = dt ? facing + Math.atan2(Math.sin(delta), Math.cos(delta)) * (1 - Math.exp(-10 * dt)) : heading;
+    w.mixer.update(dt * w.pace);
   }
   for (const v of statics) {
     const dx = v.group.position.x - px, dz = v.group.position.z - pz;
@@ -5661,7 +5761,7 @@ function updateLightBudget() {
 // ---------------------------------------------------------------------------
 // Phase 5 CSM Material Binding, Night Mode & Unified Post-Processing
 // ---------------------------------------------------------------------------
-const postProcessing = new PostProcessingPipeline(renderer, scene, camera, {
+const postProcessing = new PostProcessingPipeline(renderer, scene, camera, { quality,
   preset: 'coastal',
   exposure: 1.02,
   enableGTAO: false,
@@ -5670,7 +5770,8 @@ const postProcessing = new PostProcessingPipeline(renderer, scene, camera, {
   bloomThreshold: 1.1,
   lutIntensity: 0.32,
 });
-postProcessing.setPreset('medium');
+tintedGlass(M.glass);
+tintedGlass(M.jetbridgeGlass);
 csm.setupSceneMaterials(scene);
 
 const SUN_DIR_NIGHT = new THREE.Vector3(-45, -110, 35).normalize();
@@ -5713,17 +5814,25 @@ const heldInput = {
   pressed: () => false,
   moveVector: out => input.moveVector(out),
 };
+const worldView = createWorldView({
+  camera, input, postProcessing, csm, clock, lock: requestGamePointerLock,
+  onPhotoMove: updateLightBudget,
+  ready: () => started && !paused && !flightTakeoffActive,
+  lighting: { get: () => isNightMode ? 'night' : 'day', set: t => setNightMode(t === 'night') },
+});
+
 function animate() {
   if (worldDisposed) return;
   requestAnimationFrame(animate);
-  if (document.hidden || paused) return;
-  const dt = Math.min(0.25, clock.getDelta());
+  const elapsedFrame = worldView.frame(paused);
+  if (elapsedFrame === null) return;
+  const dt = Math.min(0.25, elapsedFrame);
   const t = clock.elapsedTime;
   if (flightTakeoffActive) {
     updateFlightTakeoff(dt);
     if (worldDisposed) return;
     tickAirportLights(t, dt);
-    csm.update();
+    worldView.shadows.update();
     renderer.info.reset();
     postProcessing.render(dt);
     input.endFrame();
@@ -5753,7 +5862,7 @@ function animate() {
   rig.update(dt, input, ctrl);
   updateHud();
   updateLightBudget();          // after rig.update: it reads the camera's final position
-  csm.update();
+  worldView.shadows.update();
   renderer.info.reset();
   postProcessing.render(dt);
   input.endFrame();
@@ -5783,6 +5892,7 @@ if (arrivedFromLA || arrivedFromJapan || window.__startRequested) {
 }
 
 document.addEventListener('pointerlockchange', () => {
+  if (worldView.active) return;
   const hasLock = document.pointerLockElement !== null;
   usedLock = usedLock || hasLock;
   if (choosingFurniturePrompt || choosingPlaneDestination) {
@@ -5829,6 +5939,7 @@ registerWorldLifecycle('airport', {
   mixers: worldMixers,
   extraDisposables,
   onDispose() {
+    worldView.dispose();
     worldDisposed = true;
     flightTakeoffActive = false;
     if (planePromptGroup) {

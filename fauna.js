@@ -1166,7 +1166,8 @@ export function placeAnimal(species, {
     flight = { mode: 'perch', timer: 2 + rng() * 6, from: null, to: null, u: 0, dur: 1 };
   }
 
-  const motion = (t, dt) => {
+  let curiosity = 0, gaze = 0;
+  const motion = (t, dt, observer) => {
     const s = t * rate + phase;
     let walking = 0;
 
@@ -1455,14 +1456,25 @@ export function placeAnimal(species, {
     // walks — an animal on the move does not swing its head about. The walk
     // weight eases these too, so a stop does not snap the neck upright.
     const idle = 1 - walkW;
-    const graze = idle * Math.max(0, Math.sin(s * 0.22)) ** 3;
+    // A nearby, visible visitor can interrupt grazing for a few seconds.
+    let target = 0, bearing = 0;
+    if (observer && idle > .1) {
+      const dx = observer.x - group.position.x, dz = observer.z - group.position.z;
+      const angle = Math.atan2(dx, dz) - group.rotation.y;
+      bearing = Math.atan2(Math.sin(angle), Math.cos(angle));
+      if (Math.abs(bearing) < 1.45 && dx * dx + dz * dz < 121)
+        target = idle * THREE.MathUtils.smoothstep(Math.sin(s * .62), -.25, .6);
+    }
+    curiosity += (target - curiosity) * (1 - Math.exp(-dt * 2.4));
+    gaze += (THREE.MathUtils.clamp(bearing, -.58, .58) * target - gaze) * (1 - Math.exp(-dt * 3.4));
+    const graze = idle * (1 - curiosity) * Math.max(0, Math.sin(s * 0.22)) ** 3;
     const turnLook = naturalSteering
       ? THREE.MathUtils.clamp(yawRate / Math.max(species.locomotion.turnRate, 1e-4), -1, 1)
         * 0.14 * walkW
       : 0;
     if (head) {
       head.rest && parts.head.quaternion.copy(head.rest)
-        .multiply(_q.setFromAxisAngle(head.up, Math.sin(s * 0.7) * 0.30 * idle + turnLook))
+        .multiply(_q.setFromAxisAngle(head.up, Math.sin(s * 0.7) * 0.30 * idle * (1 - curiosity) + turnLook + gaze))
         .multiply(_q.setFromAxisAngle(head.side,
           graze * 0.55 + Math.sin(s * 1.9) * 0.05
           + Math.sin(gait) * 0.04 * walkW));

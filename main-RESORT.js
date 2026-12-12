@@ -1,4 +1,5 @@
-import { worldResolution } from './src/rendering/Quality.js';
+import { interiorView, room as viewRoom } from './src/rendering/InteriorView.js';
+import { createWorldView, initWorldQuality } from './src/rendering/WorldView.js';
 import * as THREE from 'three';
 import {
   acquireWorldRenderer,
@@ -42,7 +43,7 @@ import * as galleryInteractionModule from './resortGalleryInteraction.js?v=20261
 // Per-visit state must be collectible when the world is released.
 export async function createWorld() {
 const renderer = acquireWorldRenderer({ antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(worldResolution(1.5));
+const quality = initWorldQuality(renderer);
 renderer.setSize(innerWidth, innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -73,7 +74,7 @@ const isSoftwareGL = (() => {
     return false;
   }
 })();
-const postProcessing = new PostProcessingPipeline(renderer, scene, camera, { preset: 'tropical', enableGTAO: !isSoftwareGL });
+const postProcessing = new PostProcessingPipeline(renderer, scene, camera, { quality, preset: 'tropical', enableGTAO: !isSoftwareGL });
 const csm = new CSMLightingManager(scene, camera, {
   cascades: 4,
   maxFar: 600,
@@ -92,6 +93,9 @@ const ctrl=new Controller(collision.bw,collision.groundFn,collision.castFn,{onRe
 ctrl.rescueTo(spawnPoint);ctrl.speedMult=.55;
 const input=new Input(renderer.domElement);input.yaw=arrival.yaw;
 const rig=new CameraRig(camera,collision.bw);
+interiorView(rig, quality, [
+  ...layout.BUILDINGS.map(b => viewRoom(b.x, b.z, b.w, b.d, b.y, b.y + 4, b.yaw)),
+]);
 const overlay=document.getElementById('overlay');
 function lock(){try{renderer.domElement.requestPointerLock?.()?.catch?.(()=>{});}catch{}}
 function setResortTime(name,immediate=false){
@@ -168,11 +172,13 @@ setResortTime(initialTime,true);
 let environmentTarget=null,disposed=false,frameId=0;
 const pmrem=new THREE.PMREMGenerator(renderer);
 loader.load('./data/env_equirect.png',t=>{if(disposed){t.dispose();return;}t.mapping=THREE.EquirectangularReflectionMapping;t.colorSpace=THREE.SRGBColorSpace;const env=pmrem.fromEquirectangular(t);environmentTarget=env;scene.environment=env.texture;scene.environmentIntensity=.4;t.dispose();pmrem.dispose();});
+if (!isSoftwareGL) await postProcessing.prepareScene();
 function start(){if(!started){started=true;setResortTime(atmosphere.time,true);}paused=false;overlay.style.display='none';lock();}
 window.__startResort=start;document.getElementById('startBtn').addEventListener('click',start);
 renderer.domElement.addEventListener('click',()=>{if(started&&!paused&&!leaving&&!galleryInteraction?.isOpen&&!galleryInteraction?.hasPrompt&&!interactions.hasPrompt)lock();});
 let usedLock=false;
-document.addEventListener('pointerlockchange',()=>{
+document.addEventListener('pointerlockchange', () => {
+  if (worldView.active) return;
   usedLock=usedLock||document.pointerLockElement!==null;
   // Dropping the lock so prompt buttons can be clicked or paintings viewed is intentional.
   if((galleryInteraction?.isOpen||galleryInteraction?.hasPrompt||interactions.hasPrompt||interactions.resting||leaving)&&document.pointerLockElement===null){
@@ -192,9 +198,22 @@ document.addEventListener('keydown',e=>{
 const forward=new THREE.Vector3();
 const swimHand=new THREE.Vector3();
 let wasSwimming=false;
+const worldView = createWorldView({
+  camera, input, postProcessing, csm, clock, lock,
+  onPhotoMove: pos => {
+    atmosphere.update(0, pos);
+    vegetation.update(pos, 0);
+    architecture.update(pos);
+    batch.update(pos);
+  },
+  ready: () => started && !paused && !leaving && !galleryInteraction?.isOpen,
+  lighting: { get: () => atmosphere.time, set: t => setResortTime(t, true), times: ['day','sunset','night'] },
+});
+
 function animate(){if(disposed)return;frameId=requestAnimationFrame(animate);
-  if (document.hidden || paused) return;
-  const dt=Math.min(.033,clock.getDelta()),t=clock.elapsedTime;
+  const elapsedFrame = worldView.frame(paused);
+  if (elapsedFrame === null) return;
+  const dt=Math.min(.033,elapsedFrame),t=clock.elapsedTime;
   const inArtModal=galleryInteraction?.update(camera)??false;
   if(started&&!paused&&!leaving&&!inArtModal){input.updateLook(dt);rig.forward(forward,input);if(!interactions.update())ctrl.update(dt,input,input.yaw,forward);if(ctrl.pos.y < -30)ctrl.rescueTo(spawnPoint);}
   ocean.update(t);terrain.update(t);corals.update(t);pools.update(t);props.update(t,ocean);guests.update(dt,t,camera.position);
@@ -225,7 +244,7 @@ function animate(){if(disposed)return;frameId=requestAnimationFrame(animate);
   swimEffects.update(t,true);
   rig.update(dt,input,ctrl);atmosphere.update(dt,ctrl.pos);vegetation.update(camera.position,dt);architecture.update(camera.position);batch.update(camera.position);
   document.getElementById('mode').textContent=ctrl.mode;document.getElementById('speed').textContent=Math.round(ctrl.vel.length()*3.6);document.getElementById('height').textContent=ctrl.pos.y.toFixed(1);
-  csm.update();
+  worldView.shadows.update();
   postProcessing.render(dt);
   input.endFrame();
 }
@@ -257,6 +276,7 @@ registerWorldLifecycle('resort', {
   mixers: [],
   extraDisposables: [controls, surfShirt.texture],
   onDispose: () => {
+    worldView.dispose();
     dispose();
   },
 });

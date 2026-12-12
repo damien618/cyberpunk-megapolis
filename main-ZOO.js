@@ -1,4 +1,6 @@
-import { worldResolution } from './src/rendering/Quality.js';
+import { boardMaterial } from './src/rendering/BoardMaterial.js';
+import { ripples } from './src/rendering/ScenicMaterials.js';
+import { createWorldView, initWorldQuality } from './src/rendering/WorldView.js';
 import * as THREE from 'three';
 import {
   acquireWorldRenderer,
@@ -64,7 +66,7 @@ const hudHeight = document.getElementById('height');
 const furniturePrompt = document.getElementById('furniturePrompt');
 
 const renderer = acquireWorldRenderer({ antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(worldResolution(1.7));
+const quality = initWorldQuality(renderer);
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -74,7 +76,7 @@ renderer.outputColorSpace = THREE.SRGBColorSpace;
 const SKY = 0xbcd6ea;
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(SKY);
-scene.fog = new THREE.Fog(0xd2e2ee, 190, 900);
+scene.fog = new THREE.Fog(0xd2e2ee, 62, 420);
 
 const camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.25, 2200);
 camera.position.set(0, 8, 40);
@@ -117,7 +119,7 @@ const isSoftwareGL = (() => {
     return false;
   }
 })();
-const postProcessing = new PostProcessingPipeline(renderer, scene, camera, {
+const postProcessing = new PostProcessingPipeline(renderer, scene, camera, { quality,
   preset: 'zoo',
   enableGTAO: !isSoftwareGL,
   exposure: 1.18,
@@ -682,8 +684,10 @@ const M = {
   ceramicBlue: new THREE.MeshPhysicalMaterial({ color: 0x5f8f99, roughness: 0.34, clearcoat: 0.35 }),
   ceramicRed: new THREE.MeshPhysicalMaterial({ color: 0xb85d48, roughness: 0.36, clearcoat: 0.3 }),
   glassClear: new THREE.MeshPhysicalMaterial({
-    color: 0xeaf6f3, roughness: 0.08, transmission: 0.35,
-    transparent: true, opacity: 0.58, depthWrite: false, clearcoat: 1,
+    // Thin display glass: preserve fine details without the low-resolution
+    // transmission buffer or a second full render of the zoo.
+    color: 0xd5ecef, roughness: 0.09, metalness: 0.08,
+    transparent: true, opacity: 0.15, depthWrite: false, clearcoat: 1,
   }),
   bottleGreen: new THREE.MeshPhysicalMaterial({
     color: 0x3f725b, roughness: 0.18, transparent: true, opacity: 0.8, clearcoat: 0.8,
@@ -888,16 +892,22 @@ const G = {
 };
 
 const kits = new Map();
+let buildingHub = false;
 let PROP = false;
 function emit(geo, mat, item) {
-  const key = `${geo.uuid}|${mat.uuid}`;
+  const key = `${geo.uuid}|${mat.uuid}|${buildingHub}`;
   let k = kits.get(key);
-  if (!k) kits.set(key, (k = { geo, mat, items: [], propFlags: [] }));
+  if (!k) kits.set(key, (k = { geo, mat, items: [], propFlags: [], hub: buildingHub }));
   k.items.push(item);
   k.propFlags.push(PROP);
 }
 function flushKits() {
-  for (const k of kits.values()) addInstancedPrimitive(k.geo, k.mat, k.items, k.propFlags);
+  for (const k of kits.values()) {
+    const mat = k.hub && k.geo === G.box && k.mat.map === woodA && k.mat.normalMap === woodN
+      ? boardMaterial(k.mat) : k.mat;
+    const mesh = addInstancedPrimitive(k.geo, mat, k.items, k.propFlags);
+    mesh.userData.hub = k.hub;
+  }
   kits.clear();
 }
 function prop(fn) {
@@ -1544,24 +1554,27 @@ function chalet(w, d, { h = 3.5, roof = M.shingle, windows = 3, doorW = 1.8,
       box(M.timberWall, (s + e) / 2, y, -hd + inset, e - s, 0.33, 0.3);
     }
     box(M.timberWall, 0, y, hd - inset, w, 0.33, 0.3);
-    box(M.timberWallDark, -hw + inset, y, 0, 0.3, 0.33, d);
-    box(M.timberWallDark, hw - inset, y, 0, 0.3, 0.33, d);
+    // Butt the side logs against the inner faces of each course. Overlapping
+    // corners otherwise leave two identical top and bottom faces in every gap.
+    const sideDepth = d - 2 * inset - 0.3;
+    box(M.timberWallDark, -hw + inset, y, 0, 0.3, 0.33, sideDepth);
+    box(M.timberWallDark, hw - inset, y, 0, 0.3, 0.33, sideDepth);
   }
   const top = 0.44 + h;
   // Ceiling: the roof is a closed prism and its inside faces are backfaces, so
   // without this you stand in the shop and look at the sky.
-  box(M.ceilingIn, 0, top - 0.08, 0, w, 0.16, d);
+  box(M.ceilingIn, 0, top - 0.08, 0, w - 0.2, 0.16, d - 0.2);
   box(M.plank, 0, CHALET_FLOOR_Y - 0.03, 0, w - 0.6, 0.06, d - 0.6);   // floorboards
   // Doorway: jambs, lintel, a threshold and the leaf.
   for (const sx of [-1, 1]) {
-    box(M.timberDark, sx * (jamb + 0.09), 0.44 + DOOR_H / 2, -hd - 0.02, 0.18, DOOR_H, 0.46);
+    box(M.timberDark, sx * (jamb + 0.08), 0.44 + DOOR_H / 2, -hd - 0.02, 0.18, DOOR_H, 0.46);
   }
   box(M.timberDark, 0, 0.44 + DOOR_H + 0.11, -hd - 0.02, doorW + 0.4, 0.22, 0.46);
-  box(M.stone, 0, 0.45, -hd - 0.26, doorW + 0.4, 0.1, 0.6);
+  box(M.stone, 0, 0.45, -hd - 0.26, doorW + 0.44, 0.1, 0.6);
   if (doorOpen) {
     // Standing open against its own jamb, which is what says "come in".
     box(M.timber, -(jamb - 0.05), 0.44 + DOOR_H / 2, -hd - 0.5, 0.1, DOOR_H - 0.1, doorW * 0.9);
-    box(M.brass, -(jamb - 0.05), 0.44 + 1.05, -hd - 0.5 - doorW * 0.4, 0.1, 0.1, 0.1);
+    box(M.brass, -(jamb - 0.05), 0.44 + 1.05, -hd - 0.5 - doorW * 0.4, 0.14, 0.1, 0.1);
   } else {
     // Shut, filling the opening in the wall plane. The leaf is a solid box like
     // any other, so this closes the doorway to the player as well as to the eye
@@ -1569,7 +1582,7 @@ function chalet(w, d, { h = 3.5, roof = M.shingle, windows = 3, doorW = 1.8,
     box(M.timber, 0, 0.44 + DOOR_H / 2, -hd - 0.05, doorW * 0.98, DOOR_H - 0.06, 0.1);
     box(M.brass, jamb - 0.16, 0.44 + 1.05, -hd - 0.13, 0.1, 0.1, 0.1);
   }
-  if (interior) interior({ hw, hd, top });
+  if (interior) interior({ hw, hd, top, jamb });
   for (let i = 0; i < windows; i++) {
     const x = -w * 0.32 + (w * 0.64 * i) / Math.max(1, windows - 1);
     if (Math.abs(x) < doorW * 0.7) continue;
@@ -1580,7 +1593,7 @@ function chalet(w, d, { h = 3.5, roof = M.shingle, windows = 3, doorW = 1.8,
   }
   // Gable roof with a real overhang and exposed purlin ends.
   gableRoof(w, d, top, Math.max(1.7, d * 0.3), roof, 1.2);
-  box(M.timberDark, 0, top - 0.06, 0, w + 2.6, 0.16, d + 2.4);   // fascia
+  box(M.timberDark, 0, top - 0.065, 0, w + 2.6, 0.15, d + 2.4);   // fascia
   for (let i = -2; i <= 2; i++) {                                 // purlin ends
     box(M.timberDark, 0, top + 0.06, i * (d / 4.2), w + 2.9, 0.13, 0.15);
   }
@@ -1657,8 +1670,16 @@ function cafeTable(x, z, y0, ry = 0) {
 // off `hw`/`hd`/`top` so the same code fits the 17 m restaurant and the 6.4 m
 // kiosk — the kiosk has 2.4 m of headroom, which is why the shelf count, the
 // cornice and the interior sign are all clamped rather than fixed.
-function shopInterior({ hw, hd, top }, kind) {
-  const F = 0.5;                    // floorboard top
+const shopRooms = [];
+function shopInterior({ hw, hd, top, jamb }, kind) {
+  const c = Math.cos(FR), s = Math.sin(FR);
+  const door = new THREE.Box3();
+  for (const u of [-jamb, jamb]) for (const v of [-hd - .25, -hd + .25]) {
+    door.expandByPoint(new THREE.Vector3(FX + u * c + v * s, .44, FZ - u * s + v * c));
+  }
+  door.max.y = 2.95;
+  shopRooms.push({ x: FX, z: FZ, c, s, hw, hd, top, jamb, door });
+  const F = CHALET_FLOOR_Y;
   const back = hd - 0.35;           // the shelving wall
   const T = i => F + 0.635 + i * 0.62;             // top of shelf i
   const ceiling = (top ?? F + 3.0) - 0.16;
@@ -1695,20 +1716,22 @@ function shopInterior({ hw, hd, top }, kind) {
 
     // ---- back-bar -----------------------------------------------------
     box(M.timberDark, 0, F + 0.1, back - 0.02, barW, 0.2, 0.6);       // plinth
-    box(shopLining, 0, (linY0 + linY1) / 2, back + 0.16, barW, linY1 - linY0, 0.05);
+    box(shopLining, 0, (linY0 + linY1) / 2, back + 0.14, barW, linY1 - linY0, 0.05);
     for (let i = 0; i < bays; i++) {                                  // bay ends
       box(shopShelf, -barW / 2 + i * bayW, (linY0 + linY1) / 2, back - 0.05,
-        0.07, linY1 - linY0, 0.62);
+        0.07, linY1 - linY0 + 0.02, 0.64);
     }
     for (let i = 0; i < shelves; i++) {
       box(shopShelf, 0, T(i) - 0.035, back - 0.05, barW - 0.06, 0.07, 0.62);
-      box(M.timberPale, 0, T(i) - 0.045, back - 0.345, barW - 0.06, 0.05, 0.03);
+      // Project the edging beyond the board and uprights. A flush overlay
+      // competes with the shelf face in the depth buffer as the camera moves.
+      box(M.timberPale, 0, T(i) - 0.035, back - 0.375, barW - 0.08, 0.05, 0.03);
       // Strip light under each board. Not a light — an emissive sliver, which
       // is how a display case reads lit from the aisle without one point light
       // per shelf. It is also what puts a highlight on the merchandise.
       box(M.shelfGlow, 0, T(i) - 0.105, back - 0.30, barW - 0.55, 0.035, 0.05);
     }
-    box(M.timberDark, 0, capY - 0.07, back - 0.02, barW + 0.14, 0.14, 0.74);  // cornice
+    box(M.timberDark, 0, capY - 0.07, back - 0.13, barW + 0.14, 0.14, 0.52);  // cornice
     // The sign hangs on the cornice, not in mid-air over it. In the kiosk there
     // is no wall left above the shelving, and it used to be drawn straight
     // through the ice creams on the top shelf.
@@ -1721,15 +1744,15 @@ function shopInterior({ hw, hd, top }, kind) {
     // ---- counter ------------------------------------------------------
     box(M.timber, CX, F + 0.47, CZ, CW, 0.86, 0.72);                  // carcass
     box(kind === 'shop' ? M.paintSage : M.paintCream,
-      CX, F + 0.52, CZ - 0.375, CW, 0.78, 0.04);                      // painted front
+      CX, F + 0.52, CZ - 0.38, CW - 0.04, 0.78, 0.04);                      // painted front
     for (let i = 0; i <= 3; i++) {                                    // stiles
       box(M.timberDark, CX - CW / 2 + i * (CW / 3), F + 0.52, CZ - 0.39,
-        0.08, 0.78, 0.05);
+        0.08, 0.80, 0.05);
     }
-    box(M.timberDark, CX, F + 0.52, CZ - 0.40, CW, 0.07, 0.05);       // mid-rail
-    box(M.timberDark, CX, F + 0.14, CZ - 0.36, CW, 0.16, 0.06);       // kick rail
+    box(M.timberDark, CX, F + 0.52, CZ - 0.40, CW - 0.02, 0.07, 0.05);       // mid-rail
+    box(M.timberDark, CX, F + 0.14, CZ - 0.405, CW + 0.06, 0.16, 0.06);       // kick rail
     box(M.timberPale, CX, CTOP - 0.04, CZ - 0.03, CW + 0.18, 0.08, 0.86);  // top
-    box(M.shelfGlow, CX, F + 0.90, CZ - 0.43, CW - 0.4, 0.03, 0.04);  // under-lip
+    box(M.shelfGlow, CX, F + 0.875, CZ - 0.435, CW - 0.4, 0.03, 0.035);  // under-lip
     // A counter end you can walk round, rather than a wall meeting a wall.
     box(M.timber, CX + CW / 2 + 0.09, F + 0.47, CZ - 0.15, 0.18, 0.86, 0.42);
 
@@ -1739,7 +1762,7 @@ function shopInterior({ hw, hd, top }, kind) {
     // was 28 units a metre off the lining and washed it to white paper, and the
     // room one sat ABOVE the lamp shade, which is what put the burnt patch on
     // the ceiling in every shop.
-    roomLight(0, Math.min(capY - 0.3, ceiling - 0.45), back - 0.9, 9, hw * 2.2);
+    roomLight(0, Math.min(capY - 0.3, ceiling - 0.45), back - 0.9, wide ? 7 : 4, hw * 2.2);
     // Clamped to the room: the kiosk's walls are 2.6 m and a pendant hung at
     // the chalets' height puts its cord through its own ceiling. The rim also
     // has to stay over head height (floor + 1.7), or the lamp is a prop you
@@ -1749,9 +1772,10 @@ function shopInterior({ hw, hd, top }, kind) {
     const lamps = hw > 4.5 ? 3 : 1;
     for (let i = 0; i < lamps; i++) {
       const lx = lamps === 1 ? 0 : (i - 1) * hw * 0.6;
-      if (cord > 0.05) {
-        box(M.steelDark, lx, ceiling - cord / 2, -hd * 0.15, 0.045, cord, 0.045);
-        box(M.brass, lx, ceiling - 0.16, -hd * 0.15, 0.12, 0.06, 0.12);  // rose
+      const mount = Math.min(0.19, cord);
+      box(M.brass, lx, ceiling - mount + 0.03, -hd * 0.15, 0.12, 0.06, 0.12);
+      if (cord > mount) {
+        box(M.steelDark, lx, ceiling - (cord + mount) / 2, -hd * 0.15, 0.045, cord - mount, 0.045);
       }
       shape(G.cone, M.lampShade, lx, shadeY, -hd * 0.15, 0.62, 0.34, 0.62);
       shape(G.torus, M.brass, lx, shadeY + 0.03, -hd * 0.15, 0.66, 0.66, 0.05,
@@ -1766,7 +1790,7 @@ function shopInterior({ hw, hd, top }, kind) {
         roomLight(sx * hw * 0.55, shadeY - 0.12, -hd * 0.08, 6 + hw * 0.55, hw * 2.8);
       }
     } else {
-      roomLight(0, shadeY - 0.12, -hd * 0.06, 8 + hw * 0.9, hw * 3.6);
+      roomLight(0, shadeY - 0.32, -hd * 0.06, 4.2, hw * 3.6);
     }
 
     // ---- walls --------------------------------------------------------
@@ -1817,7 +1841,7 @@ function shopInterior({ hw, hd, top }, kind) {
           box(M.timber, -barW / 2 + b * bayW + bayW / 2, T(0) + 0.08, back - 0.08,
             bayW - 0.5, 0.16, 0.5);
           box(M.timberDark, -barW / 2 + b * bayW + bayW / 2, T(0) + 0.09,
-            back - 0.33, bayW - 0.5, 0.14, 0.04);
+            back - 0.33, bayW - 0.52, 0.12, 0.04);
         } else {
           bayRun(b, 0.62, (x, i) => {
             plushBear(x, back - 0.08, T(0), 0.44, BEAR_FURS[(b + i) % 4],
@@ -1887,8 +1911,8 @@ function shopInterior({ hw, hd, top }, kind) {
       if (wide) for (const side of [-1, 1]) {
         const px = side * hw * 0.53, pz = -hd * 0.28;
         box(shopShelf, px, F + 0.88, pz, 2.15, 0.10, 0.85);
-        box(M.timberDark, px, F + 0.83, pz - 0.42, 2.15, 0.1, 0.05);
-        for (const dx of [-0.93, 0.93]) box(M.steelDark, px + dx, F + 0.43, pz, 0.07, 0.86, 0.7);
+        box(M.timberDark, px, F + 0.83, pz - 0.42, 2.17, 0.1, 0.05);
+        for (const dx of [-0.93, 0.93]) box(M.steelDark, px + dx, F + 0.44, pz, 0.07, 0.84, 0.7);
         box(M.timber, px, F + 0.2, pz, 1.9, 0.06, 0.62);            // under-shelf
         for (let i = 0; i < 5; i++) {
           souvenirPlate(px - 0.85 + i * 0.42, F + 0.94, pz + 0.18, M.ceramic, 1);
@@ -1951,22 +1975,33 @@ function shopInterior({ hw, hd, top }, kind) {
       // Sized off the room: the kiosk is 6.4 m end to end, and a full-size
       // machine in it is a wardrobe on the counter.
       const mw = Math.min(0.86, hw * 0.24), mh = Math.min(0.58, hw * 0.17);
-      const mx = CX + CW * 0.3;
+      const mx = CX + CW * (wide ? 0.3 : 0.24);
       box(M.applianceSteel, mx, CTOP + mh / 2 + 0.01, CZ + 0.06, mw, mh, 0.5);
       box(M.steelDark, mx, CTOP + mh + 0.06, CZ + 0.06, mw + 0.06, 0.1, 0.54);
       box(M.chalkboard, mx, CTOP + mh * 0.72, CZ - 0.19, mw * 0.72, mh * 0.3, 0.06);
+      // Twin group heads, handles and drip tray below the control panel.
+      box(M.steelDark, mx, CTOP + .04, CZ - .255, mw * .9, .06, .17);
+      for (let i = -5; i <= 5; i++)
+        box(M.applianceSteel, mx + i * mw * .073, CTOP + .075, CZ - .255, .018, .01, .14);
       for (const sx of [-0.18, 0.18]) {
+        shape(G.cylBase, M.steelDark, mx + sx, CTOP + mh * .43, CZ - .245, .145, .09, .145);
+        box(M.steelDark, mx + sx, CTOP + mh * .49, CZ - .365, .045, .045, .22);
+        for (let j = -1; j <= 1; j++)
+          shape(G.cyl, j === 0 ? M.brass : M.ceramic, mx + sx * .83 + j * .062,
+            CTOP + mh * .72, CZ - .225, .036, .02, .036, { rx: Math.PI / 2 });
         shape(G.cylBase, M.brass, mx + sx, CTOP + 0.02, CZ - 0.22, 0.06, 0.22, 0.06);
       }
-      shape(G.cylBase, M.applianceSteel, mx + mw * 0.78, CTOP, CZ + 0.04,
+      if (wide) shape(G.cylBase, M.applianceSteel, mx + mw * 0.78, CTOP, CZ + 0.04,
         0.2, 0.42, 0.2);                                    // grinder
-      for (let i = 0; i < 6; i++) {                          // takeaway cup stack
+      for (let i = 0; i < 4; i++) {                          // takeaway cup stack
         ceramicCup(CX - CW * 0.36, CTOP + 0.02 + i * 0.1, CZ + 0.04, M.ceramic, 0.7);
       }
-      // Cake stand under a dome, on the customer's side of the counter.
-      shape(G.cylBase, M.timberPale, CX - CW * 0.12, CTOP, CZ - 0.12, 0.56, 0.06, 0.56);
-      shape(G.cylBase, M.waffle, CX - CW * 0.12, CTOP + 0.06, CZ - 0.12, 0.42, 0.14, 0.42);
-      shape(G.sphere, M.vivGlass, CX - CW * 0.12, CTOP + 0.09, CZ - 0.12, 0.6, 0.62, 0.6);
+      if (wide) {
+        // Cake stand under a dome, on the customer's side of the counter.
+        shape(G.cylBase, M.timberPale, CX - CW * 0.12, CTOP, CZ - 0.12, 0.56, 0.06, 0.56);
+        shape(G.cylBase, M.waffle, CX - CW * 0.12, CTOP + 0.06, CZ - 0.12, 0.42, 0.14, 0.42);
+        shape(G.sphere, M.vivGlass, CX - CW * 0.12, CTOP + 0.09, CZ - 0.12, 0.6, 0.62, 0.6);
+      }
       if (ceiling - capY > 0.5) {
         // Over the shelving, above the till end of the counter. Framed in pale
         // timber: an unframed dark rectangle on a dark wall is not a board, it
@@ -1986,10 +2021,10 @@ function shopInterior({ hw, hd, top }, kind) {
         // the shelving: it is the thing a visitor walks to first.
         const gx = hw * 0.42, gw = Math.min(2.2, hw * 0.52);
         box(M.applianceSteel, gx, F + 0.46, CZ, gw, 0.84, 0.74);
-        box(M.steelDark, gx, F + 0.06, CZ, gw, 0.12, 0.66);
+        box(M.steelDark, gx, F + 0.06, CZ, gw - 0.06, 0.12, 0.66);
         box(M.timberPale, gx, F + 0.93, CZ, gw + 0.1, 0.07, 0.8);
         box(M.glassClear, gx, F + 1.18, CZ - 0.24, gw, 0.44, 0.05);
-        box(M.glassClear, gx, F + 1.36, CZ + 0.02, gw, 0.06, 0.5);
+        box(M.glassClear, gx, F + 1.36, CZ + 0.02, gw + 0.02, 0.06, 0.5);
         box(M.shelfGlow, gx, F + 1.36, CZ + 0.26, gw - 0.14, 0.04, 0.05);
         for (let i = 0; i < 5; i++) {
           const tx = gx - gw * 0.4 + i * (gw * 0.2);
@@ -2001,15 +2036,15 @@ function shopInterior({ hw, hd, top }, kind) {
         // The kiosk is 6.4 m end to end. A floor-standing case beside a 3 m
         // counter leaves a slot to sidle down, so its gelato goes ON the
         // counter, under a hood, where a hatch-served kiosk keeps it anyway.
-        const gx = CX + CW * 0.06, gw = CW * 0.5;
+        const gx = CX - CW * 0.12, gw = CW * 0.38;
         box(M.applianceSteel, gx, CTOP + 0.1, CZ - 0.02, gw, 0.2, 0.56);
         for (let i = 0; i < 4; i++) {
           const tx = gx - gw * 0.36 + i * (gw * 0.24);
           box(M.steelDark, tx, CTOP + 0.18, CZ - 0.02, gw * 0.2, 0.08, 0.46);
           box(tubs[i % 4], tx, CTOP + 0.23, CZ - 0.02, gw * 0.18, 0.05, 0.42);
         }
-        box(M.glassClear, gx, CTOP + 0.34, CZ - 0.3, gw, 0.3, 0.04);
-        box(M.glassClear, gx, CTOP + 0.48, CZ - 0.04, gw, 0.05, 0.56);
+        box(M.glassClear, gx, CTOP + 0.34, CZ - 0.3, gw - 0.02, 0.3, 0.04);
+        box(M.glassClear, gx, CTOP + 0.48, CZ - 0.04, gw, 0.05, 0.58);
         box(M.shelfGlow, gx, CTOP + 0.46, CZ + 0.22, gw - 0.12, 0.035, 0.05);
       }
       // Tables. The restaurant is a 17 m hall and it had nowhere to sit.
@@ -2279,9 +2314,9 @@ function hubPlaza() {
     chalet(6.4, 4.6, { h: 2.6, roof: M.shingleRed, windows: 0, doorW: 1.6,
       interior: b => shopInterior(b, 'cafe') });
     // Serving hatch beside the door, which is what a kiosk is for.
-    box(M.timberPale, 2.0, 1.75, -2.35, 2.2, 1.1, 0.12);
+    box(M.timberPale, 2.0, 1.75, -2.46, 2.2, 1.1, 0.12);
     box(M.stone, 2.0, 1.16, -2.55, 2.6, 0.14, 0.55);
-    box(M.timberDark, 2.0, 2.5, -2.5, 2.6, 0.5, 0.7);
+    box(M.timberDark, 2.0, 2.5, -2.6, 2.6, 0.5, 0.7);
   });
   for (const [bx, bz, br] of [[-3, -41, 0], [5, -41, 0], [-22, -46, 1.3], [21, -60, -1.9]]) {
     bench(bx, bz, br, PLAZA_Y);
@@ -2861,7 +2896,9 @@ loopEach((a, b, i) => {
   }
 });
 
+buildingHub = true;
 hubPlaza();
+buildingHub = false;
 shopProducts.finish();
 lionExhibit();
 zebraPaddock();
@@ -3165,6 +3202,15 @@ function castFn(origin, dir, far) {
 const GROUND_REACH = 160;
 function groundFn(x, z, yFrom, feetY, prevY = feetY) {
   const cap = Math.max(feetY + 0.75, prevY + 0.3);
+  // No roofs or outdoor meshes can be underfoot on a shop floor.
+  if (feetY < 1.3 && cap >= CHALET_FLOOR_Y && yFrom >= CHALET_FLOOR_Y) {
+    for (const r of shopRooms) {
+      const dx = x - r.x, dz = z - r.z;
+      const u = r.c * dx - r.s * dz, v = r.s * dx + r.c * dz;
+      if (Math.abs(u) < r.hw - .31 && Math.abs(v) < r.hd - .31)
+        return CHALET_FLOOR_Y + .02 + (Math.abs(u) <= r.hw * .575 && Math.abs(v + r.hd * .28) <= r.hd * .45 ? .04 : 0);
+    }
+  }
   let best = null;
   // Terrain as a candidate rather than a ray hit: 72 000 triangles with no
   // acceleration structure would cost more than the whole rest of the map.
@@ -3184,7 +3230,7 @@ function groundFn(x, z, yFrom, feetY, prevY = feetY) {
   return best === null ? null : best + 0.02;
 }
 
-const bw = buildCityBoxes(world);
+const bw = buildCityBoxes(world, 12);
 let player = null;
 const ctrl = new Controller(bw, groundFn, castFn, {
   onReset: () => ctrl.rescueTo(spawnPoint),
@@ -3207,6 +3253,57 @@ const spawnPoint = arrivedFromLA ? zooArrivalPoint.clone() : new THREE.Vector3(2
 ctrl.rescueTo(spawnPoint);
 
 const rig = new CameraRig(camera, bw);
+function shopAt(pos, margin = 0) {
+  for (const room of shopRooms) {
+    const dx = pos.x - room.x, dz = pos.z - room.z;
+    if (pos.y < .38 || pos.y > room.top - .16) continue;
+    if (Math.abs(room.c * dx - room.s * dz) <= room.hw - margin &&
+        Math.abs(room.s * dx + room.c * dz) <= room.hd - margin) return room;
+  }
+  return null;
+}
+
+// Continuous room-space limits replace the discontinuous orbit search against
+// individual cups, lamps and the oversized world boxes of rotated log walls.
+function shopBoom(origin, direction, distance) {
+  const { c, s, x, z, hw, hd, top, jamb } = currentShop;
+  const dx = origin.x - x, dz = origin.z - z;
+  const u = c * dx - s * dz, v = s * dx + c * dz;
+  const du = s * direction.z - c * direction.x;
+  const dv = -s * direction.x - c * direction.z;
+  let reach = distance;
+  if (Math.abs(du) > .001) reach = Math.min(reach, (Math.sign(du) * (hw - .44) - u) / du);
+  if (dv > .001) reach = Math.min(reach, (hd - .96 - v) / dv);
+  if (dv < -.001) {
+    // Let the boom pass through the opening, tapering before it hits a jamb.
+    const wall = Math.max(0, (-hd + .44 - v) / dv);
+    const cross = Math.abs(u + du * ((-hd - .24 - v) / dv));
+    const aperture = 1 - THREE.MathUtils.smoothstep(cross, 0, jamb - .18);
+    reach = Math.min(reach, wall + Math.max(0, distance - wall) * aperture);
+  }
+  if (direction.y < -.001) reach = Math.min(reach, (top - .56 - origin.y) / -direction.y);
+  if (direction.y > .001) reach = Math.min(reach, (origin.y - .93) / direction.y);
+  return THREE.MathUtils.clamp(reach / distance, 0, 1);
+}
+let currentShop = null;
+const outdoors = [fauna, crowd, foliageFX, bearPool,
+  ...world.children.filter(o => !o.userData.hub && !o.isLight && o.visible)];
+function updateShopView() {
+  const room = shopAt(camera.position, .24);
+  // Keep the entire exterior visible whenever the doorway can enter the frame.
+  if (room) {
+    camera.updateMatrixWorld();
+    shopFrustum.setFromProjectionMatrix(shopProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+  }
+  const closedView = room && !shopFrustum.intersectsBox(room.door);
+  quality.setDetailView(rig.indoorBlend > .1 || !!room);
+  if (!!closedView !== parkHidden) {
+    parkHidden = !!closedView;
+    for (const object of outdoors) object.visible = !parkHidden;
+  }
+}
+const shopFrustum = new THREE.Frustum(), shopProjection = new THREE.Matrix4();
+let parkHidden = false;
 const input = new Input(renderer.domElement);
 function requestGamePointerLock() {
   try {
@@ -3215,7 +3312,7 @@ function requestGamePointerLock() {
     // Embedded previews may refuse pointer lock; keyboard play still works.
   }
 }
-input.yaw = Math.PI;   // looking up the plaza at the ticket windows
+input.yaw = 0;   // looking up the plaza at the ticket windows
 
 player = new Player(scene);
 await player.load('girl', girlMatFor);
@@ -3256,6 +3353,8 @@ await populate(rngCrowd);
 
 // Register after the scenery batches, terrain and actors exist. Materials
 // outside CSM add light from all four cascades instead of using one sun.
+const pondClock = { value: 0 };
+ripples(M.water, pondClock);
 csm.setupSceneMaterials(scene);
 
 // ---------------------------------------------------------------------------
@@ -3421,14 +3520,24 @@ function updateAvatar(dt) {
 // the paddock look alive is written in code and has to have the last word.
 function tickFauna(dt, t) {
   for (const a of animals) {
-    a.mixer?.update(dt);
-    a.motion?.(t, dt);
+    const d2 = a.group.position.distanceToSquared(camera.position);
+    a.pending = (a.pending || 0) + dt;
+    if (a.pending < (d2 > 75 ** 2 ? .1 : d2 > 32 ** 2 ? .05 : 0)) continue;
+    a.mixer?.update(a.pending);
+    a.motion?.(t, a.pending, ctrl.pos);
+    a.pending = 0;
   }
 }
 
 function tickStatics(dt) {
   for (const v of statics) {
-    v.mixer.update(dt);
+    const distance2 = v.group.position.distanceToSquared(camera.position);
+    v.group.visible = distance2 < (v.group.visible ? 68 : 61) ** 2;
+    if (!v.group.visible) continue;
+    v.pending = (v.pending || 0) + dt;
+    if (distance2 > 28 ** 2 && v.pending < .08) continue;
+    v.mixer.update(v.pending);
+    v.pending = 0;
     v.pose?.();          // after the mixer: the pose overrides what it wrote
   }
 }
@@ -3447,7 +3556,13 @@ function tickCrowd(dt) {
     // going against it that needs turning round. Backwards is what the whole
     // crowd was doing with these two the other way about.
     w.group.rotation.y = at.yaw + (w.dir < 0 ? Math.PI : 0);
-    w.mixer.update(dt);
+    const distance2 = w.group.position.distanceToSquared(camera.position);
+    w.group.visible = distance2 < (w.group.visible ? 73 : 66) ** 2;
+    if (!w.group.visible) continue;
+    w.pending = (w.pending || 0) + dt;
+    if (distance2 > 28 ** 2 && w.pending < .06) continue;
+    w.mixer.update(w.pending);
+    w.pending = 0;
   }
 }
 
@@ -3458,10 +3573,17 @@ function updateHud() {
   document.documentElement.classList.toggle('is-seated', ctrl.mode === 'sit' || ctrl.mode === 'lie');
 }
 
+const worldView = createWorldView({
+  camera, input, postProcessing, csm, clock, lock: requestGamePointerLock,
+  onPhotoMove: pos => { updateShopView(); shopProducts.update(pos); vegetation.update(camera, clock.elapsedTime, quality.scale); },
+  ready: () => started && !paused,
+});
+
 function animate() {
   requestAnimationFrame(animate);
-  if (document.hidden || paused) return;
-  const dt = Math.min(0.033, clock.getDelta());
+  const elapsedFrame = worldView.frame(paused);
+  if (elapsedFrame === null) return;
+  const dt = Math.min(0.033, elapsedFrame);
   const t = clock.elapsedTime;
 
   if (started && !paused) {
@@ -3477,6 +3599,7 @@ function animate() {
     if (ctrl.pos.y < -60) ctrl.rescueTo(spawnPoint);
   }
 
+  pondClock.value = t;
   waterN.offset.x = t * 0.014;
   waterN.offset.y = -t * 0.009;
   M.water.opacity = 0.8 + Math.sin(t * 1.2) * 0.03;
@@ -3485,10 +3608,25 @@ function animate() {
   tickCrowd(dt);
   tickStatics(dt);
   updateAvatar(dt);
+  const exploring = ctrl.mode === 'ground' || ctrl.mode === 'air';
+  currentShop = exploring ? shopAt(ctrl.pos, .05) : null;
+  // Start shortening the follow distance on approach, before the doorway
+  // takes over from the outdoor obstacle solver.
+  let approach = 0;
+  if (exploring && !currentShop) {
+    for (const room of shopRooms) {
+      approach = Math.max(approach, 1 - THREE.MathUtils.smoothstep(room.door.distanceToPoint(ctrl.pos), 0, 3.5));
+    }
+  }
+  rig.indoorBlend = currentShop ? 1 : approach;
+  rig.indoorBoom = currentShop ? shopBoom : null;
+  rig.keepHeading = !!currentShop;
   rig.update(dt, input, ctrl);
+  updateShopView();
   updateHud();
-  vegetation.update(camera);
-  csm.update();
+  vegetation.update(camera, t, quality.scale);
+  shopProducts.update(camera.position);
+  worldView.shadows.update(!parkHidden);
   postProcessing.render(dt);
   input.endFrame();
 }
@@ -3506,6 +3644,7 @@ startBtn.addEventListener('click', startZoo);
 if (arrivedFromLA) startZoo();
 
 document.addEventListener('pointerlockchange', () => {
+  if (worldView.active) return;
   usedLock = usedLock || document.pointerLockElement !== null;
   // Dropping the lock for the sit button is intentional — keep playing and
   // leave the overlay closed (mirrors main-LA.js choosingLieWakeMode).
@@ -3537,6 +3676,7 @@ registerWorldLifecycle('zoo', {
   mixers: animals.map(a => a.mixer).filter(Boolean),
   extraDisposables: [],
   onDispose: () => {
+    worldView.dispose();
     environmentClosed = true;
     vegetation.dispose();
   },

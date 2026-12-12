@@ -57,8 +57,9 @@ export function createJungleCampfire({ scene, terrainHeight, x, z }) {
 
   // --- Ember bed and the stick teepee --------------------------------------
   const emberTex = (() => {
-    const c = Object.assign(document.createElement('canvas'), { width: 128, height: 128 });
+    const c = Object.assign(document.createElement('canvas'), { width: 512, height: 512 });
     const g = c.getContext('2d');
+    g.scale(4, 4);
     g.fillStyle = '#1a0d06'; g.fillRect(0, 0, 128, 128);
     for (let i = 0; i < 260; i++) {
       const r = 2 + rnd() * 7, px = rnd() * 128, py = rnd() * 128;
@@ -97,8 +98,13 @@ export function createJungleCampfire({ scene, terrainHeight, x, z }) {
   group.add(sticks);
 
   // --- Driftwood to sit on -------------------------------------------------
-  const driftMat = new THREE.MeshStandardMaterial({ color: 0x8c7c68, roughness: 0.92 });
-  const logGeo = new THREE.CylinderGeometry(0.2, 0.22, 2.2, 10).rotateZ(Math.PI / 2);
+  const grain = new THREE.TextureLoader().load('./textures/nature/wood_diff.jpg');
+  grain.colorSpace = THREE.SRGBColorSpace;
+  grain.anisotropy = 4;
+  grain.center.set(.5, .5);
+  grain.rotation = Math.PI / 2;
+  const driftMat = new THREE.MeshStandardMaterial({ map: grain, color: 0xcbbfae, roughness: 0.92 });
+  const logGeo = new THREE.CylinderGeometry(0.2, 0.22, 2.2, 20).rotateZ(Math.PI / 2);
   // Bark-less, sea-worn: a slight taper and a couple of stubs read as wood.
   const stubGeo = new THREE.CylinderGeometry(0.05, 0.07, 0.28, 6);
   const logs = [

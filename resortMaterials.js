@@ -47,7 +47,8 @@ export function createResortMaterials(maxAniso=4) {
   },1024);
   thatchMap.wrapT=THREE.ClampToEdgeWrapping;
   thatchMap.anisotropy=maxAniso;
-  const fabricMap=canvasTexture((g,S)=> {g.fillStyle='#f6f2e5';g.fillRect(0,0,S,S);g.strokeStyle='#e5dfd0';g.lineWidth=1;for(let i=0;i<S;i+=4){g.beginPath();g.moveTo(i,0);g.lineTo(i,S);g.moveTo(0,i);g.lineTo(S,i);g.stroke();}});
+  const fabricMap=canvasTexture((g,S)=> {g.fillStyle='#f6f2e5';g.fillRect(0,0,S,S);g.strokeStyle='#e5dfd0';g.lineWidth=1;for(let i=0;i<S;i+=4){g.beginPath();g.moveTo(i,0);g.lineTo(i,S);g.moveTo(0,i);g.lineTo(S,i);g.stroke();}},1024);
+  fabricMap.anisotropy=maxAniso;
   const materials={wood,pile:new THREE.MeshStandardMaterial({color:0x75664c,roughness:1}),
     thatch:new THREE.MeshStandardMaterial({map:thatchMap,bumpMap:thatchMap,bumpScale:.5,alphaTest:.5,color:0xe2d6bd,roughness:1,side:THREE.DoubleSide}),
     linen:new THREE.MeshStandardMaterial({map:fabricMap,color:0xffffff,roughness:.94,side:THREE.DoubleSide}),

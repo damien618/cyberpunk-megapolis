@@ -14,8 +14,14 @@ export function addCaustics(material,strength={value:.38}) {
     sh.fragmentShader=sh.fragmentShader.replace('#include <common>','#include <common>\nuniform float uCausticTime,uCausticStrength; varying vec3 vCausticPos;').replace('#include <color_fragment>',`#include <color_fragment>
       vec2 c=vCausticPos.xz;
       float net=abs(sin(c.x*2.4+sin(c.y*1.9+uCausticTime*.6))*cos(c.y*2.1+sin(c.x*1.4-uCausticTime*.45)));
-      float ca=pow(1.0-net,20.0);
+      float distanceFade = 1. - smoothstep(18., 65., distance(cameraPosition,vCausticPos));
+      vec2 second = vec2(c.x-c.y, c.y+c.x) * 1.6;
+      float crossNet = abs(sin(second.x + uCausticTime*.69 + sin(second.y)) +
+                           cos(second.y - uCausticTime*.86));
+      float ca = distanceFade * (.74*pow(1.0-net,20.0) + .61*exp(-crossNet*11.));
       float submerged=1.0-smoothstep(-.12,.05,vCausticPos.y);
+      vec3 filterColor = exp(vec3(.18,.05,.024)*min(0.,vCausticPos.y));
+      diffuseColor.rgb *= filterColor;
       diffuseColor.rgb+=vec3(.35,.48,.38)*ca*uCausticStrength*submerged*exp(min(0.0,vCausticPos.y)*.12);`);
   };
   material.customProgramCacheKey=()=> 'resort-caustics-v1';return {update(t){time.value=t;},strength};

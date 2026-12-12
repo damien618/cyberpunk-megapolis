@@ -1,6 +1,6 @@
 ## Exploration libre
 
-[Commandes, captures et mesures de performance](docs/exploration/README.md)
+[Commandes de la mégapole](docs/exploration/README.md) · [Les neuf mondes, leurs réglages et les mesures sur M5](docs/mondes/README.md)
 
 Lancer `python3 serve.py 8001`, ouvrir [le jeu](http://127.0.0.1:8001/index.html) puis choisir **Explorer à pied**. Appuyer sur **O** pour les réglages et le circuit, **V** pour l’allure et **P** pour la photo.
 

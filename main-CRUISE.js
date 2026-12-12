@@ -1,4 +1,5 @@
-import { worldResolution } from './src/rendering/Quality.js';
+import { interiorView, room as viewRoom } from './src/rendering/InteriorView.js';
+import { createWorldView, initWorldQuality } from './src/rendering/WorldView.js';
 import * as THREE from 'three';
 import { AssetManager } from './src/loaders/AssetManager.js';
 import {
@@ -108,7 +109,7 @@ const renderer = acquireWorldRenderer({
   powerPreference: 'high-performance',
   logarithmicDepthBuffer: PERF.has('logdepth'),
 });
-renderer.setPixelRatio(worldResolution(1.7));
+const quality = initWorldQuality(renderer);
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -665,7 +666,9 @@ atriumRugTex.wrapS = atriumRugTex.wrapT = THREE.ClampToEdgeWrapping;
 // scroll between them. Repeated 7×13 over a 26 × 44 m room, which puts a
 // medallion about every 1.8 m: at 5×9 they were 2.5 m across and the floor
 // read as a row of dinner plates rather than as a woven carpet.
-const ballCarpetTex = canvasTex(512, 512, (g, W, H) => {
+const ballCarpetTex = canvasTex(1024, 1024, g => {
+  const W = 512, H = 512;
+  g.scale(2, 2);
   g.fillStyle = '#4a0d18';
   g.fillRect(0, 0, W, H);
   // A woven tooth over the whole ground, so the crimson is a pile and not paint.
@@ -744,7 +747,9 @@ const leadedGlassTex = canvasTex(256, 256, (g, W, H) => {
 }, 3, 3);
 
 // Casino carpet: opulent rich burgundy damask with art-deco gold flourishes (Casino Royale style)
-const casinoCarpetTex = canvasTex(512, 512, (g, W, H) => {
+const casinoCarpetTex = canvasTex(1024, 1024, g => {
+  const W = 512, H = 512;
+  g.scale(2, 2);
   g.fillStyle = '#320612';
   g.fillRect(0, 0, W, H);
   const S = W / 4;
@@ -2043,7 +2048,7 @@ const M = {
     metalness: 0.94,
     envMapIntensity: 1.4,
   }),
-  brass: new THREE.MeshStandardMaterial({ color: 0xd8ae5c, roughness: 0.32, metalness: 0.62 }),
+  brass: new THREE.MeshPhysicalMaterial({ clearcoat: .4, clearcoatRoughness: .22, color: 0xd8ae5c, roughness: 0.32, metalness: 0.62 }),
   artDecoEbony: new THREE.MeshStandardMaterial({
     map: woodA, normalMap: woodN, color: 0x17100e, roughness: 0.30, metalness: 0.08,
   }),
@@ -2340,7 +2345,8 @@ const M = {
   // reflect renders as dark grey — at 0.85 every gilt bead, capital and rib in
   // the ballroom came out the colour of lead. Half-metal plus a warm emissive
   // is what actually reads as water gilding under candlelight.
-  gilt: new THREE.MeshStandardMaterial({
+  gilt: new THREE.MeshPhysicalMaterial({
+    clearcoat: .3, clearcoatRoughness: .19,
     color: 0xcaa338, roughness: 0.34, metalness: 0.45,
     emissive: 0x2b1e06, emissiveIntensity: 1,
   }),
@@ -7282,6 +7288,9 @@ const seaMat = new THREE.MeshStandardMaterial({
 const seaUniforms = { uTime: { value: 0 } };
 seaMat.onBeforeCompile = shader => {
   shader.uniforms.uTime = seaUniforms.uTime;
+  shader.uniforms.uOceanSky = skyUniforms.uHorizon;
+  shader.uniforms.uOceanSun = skyUniforms.uGlowDir;
+  shader.uniforms.uOceanTint = skyUniforms.uGlow;
   shader.vertexShader = shader.vertexShader
     .replace('#include <common>', `#include <common>
       uniform float uTime;
@@ -7296,7 +7305,16 @@ seaMat.onBeforeCompile = shader => {
       transformed.z += sw;
       vSeaWorldXZ = ( modelMatrix * vec4( transformed, 1.0 ) ).xz;`);
   shader.fragmentShader = shader.fragmentShader
+    .replace('#include <opaque_fragment>', `
+      vec3 eyeDir = normalize(vViewPosition);
+      vec3 reflected = reflect(-eyeDir, normal);
+      float rim = pow(1. - clamp(dot(eyeDir, normal), 0., 1.), 4.);
+      float spark = max(0., dot(reflected, mat3(viewMatrix) * normalize(uOceanSun)));
+      outgoingLight = mix(outgoingLight, uOceanSky, .37 * rim);
+      outgoingLight += uOceanTint * (.25 * pow(spark, 64.) + 1.35 * pow(spark, 400.));
+      #include <opaque_fragment>`)
     .replace('#include <common>', `#include <common>
+      uniform vec3 uOceanSky, uOceanSun, uOceanTint;
       varying vec2 vSeaWorldXZ;`)
     .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
       // The arts hold is below mean sea level and its floor sits inside the
@@ -7812,9 +7830,16 @@ const camBw = {
   },
 };
 const rig = new CameraRig(camera, camBw);
+interiorView(rig, quality, [
+  viewRoom(0, (SUP_Z0 + SUP_Z1) / 2, 2 * SUP_X2, SUP_Z1 - SUP_Z0, DECK_Y, CEIL_Y),
+  viewRoom(0, (CABIN_EXTENSION_Z - 5) / 2, 2 * SUP_X2, CABIN_EXTENSION_Z + 5, CABIN_Y, CABIN_CEIL_Y),
+  viewRoom(0, (ARTS_WELL.z0 + ARTS_WELL.z1) / 2, ARTS_WELL.x1 - ARTS_WELL.x0,
+    ARTS_WELL.z1 - ARTS_WELL.z0, ARTS_Y, DECK_Y),
+]);
 const input = new Input(renderer.domElement);
-input.yaw = Math.PI / 2;             // looking inboard, at the atrium door
-                                     // (or, back from the island, out at it)
+// Frame the length of the promenade without putting the lens outside the rail.
+input.yaw = arrivedFromIsland ? Math.PI / 2 : Math.PI - .17;
+input.pitch = -.19;
 function requestGamePointerLock() {
   try {
     const pending = renderer.domElement.requestPointerLock?.();
@@ -7948,6 +7973,8 @@ function setCruiseTime(name) {
   // only from 0.6 to 1.0. Put on M.lamp with everything else, the whole room
   // went out at dawn and the dance floor was lit by the sea through a gap in
   // the drapes.
+  M.gilt.emissiveIntensity = cruiseTime === 'night' ? 1.58 : .82;
+  M.giltPale.emissiveIntensity = cruiseTime === 'night' ? 1.36 : .9;
   for (const l of ballLights) l.intensity = l.userData.base * (cruiseTime === 'night' ? 1 : 0.6);
   // Cabin 214, on the same principle and for the same reason.
   for (const l of cabinLights) l.intensity = l.userData.base * (cruiseTime === 'night' ? 1 : 0.62);
@@ -9397,10 +9424,17 @@ function tickPeople(dt, t = 0) {
     switch (p.kind) {
       case 'patrol': {
         const g = p.group;
-        g.position.z += p.speed * p.dir * dt;
+        p.rest = Math.max(0, (p.rest || 0) - dt);
+        p.pace = THREE.MathUtils.damp(p.pace ?? 1, p.rest > 0 ? 0 : 1, 6, dt);
+        if (!p.rest) g.position.z += p.speed * p.dir * dt * p.pace;
         const lo = Math.min(p.z0, p.z1), hi = Math.max(p.z0, p.z1);
-        if (g.position.z > hi) { g.position.z = hi; p.dir = -1; g.rotation.y = Math.PI; }
-        if (g.position.z < lo) { g.position.z = lo; p.dir = 1; g.rotation.y = 0; }
+        if (g.position.z > hi || g.position.z < lo) {
+          p.dir = g.position.z > hi ? -1 : 1;
+          g.position.z = THREE.MathUtils.clamp(g.position.z, lo, hi);
+          p.rest = 1.25 + .65 * Math.sin(t + p.x);
+        }
+        const target = p.dir < 0 ? Math.PI : 0;
+        g.rotation.y = THREE.MathUtils.damp(g.rotation.y, target, 4, dt);
         break;
       }
     }
@@ -9423,7 +9457,7 @@ function tickPeople(dt, t = 0) {
     if (p.minInterval) interval = Math.max(interval, p.minInterval);
     p.animationElapsed = (p.animationElapsed || 0) + dt;
     if (p.animationElapsed >= interval) {
-      p.mixer.update(p.animationElapsed);
+      p.mixer.update(p.animationElapsed * (p.pace ?? 1));
       if (p.kind === 'play') p.play?.(t);
       p.pose?.();
       p.animationElapsed = 0;
@@ -10082,7 +10116,7 @@ const sourceSweepTimer = setInterval(() => {
   if (!worldDisposed) releaseUploadedImages();
 }, 15000);
 
-const postProcessing = new PostProcessingPipeline(renderer, scene, camera, {
+const postProcessing = new PostProcessingPipeline(renderer, scene, camera, { quality,
   preset: 'coastal',
   enableGTAO: false,
   bloomStrength: 0.3,
@@ -10092,11 +10126,19 @@ const postProcessing = new PostProcessingPipeline(renderer, scene, camera, {
 csm.setupSceneMaterials(scene);
 
 let moveDt = 1 / 60;
+const worldView = createWorldView({
+  camera, input, postProcessing, csm, clock, lock: requestGamePointerLock,
+  onPhotoMove: pos => { skyDome.position.copy(pos); updateLocalLights(pos.x, pos.y, pos.z); },
+  ready: () => started && !paused && !leavingShip && !slotGameOpen && !operaRunning,
+  lighting: { get: () => cruiseTime, set: setCruiseTime },
+});
+
 function animate() {
   if (worldDisposed) return;
   requestAnimationFrame(animate);
-  if (document.hidden || paused) return;
-  const rawDt = Math.min(0.05, clock.getDelta());
+  const elapsedFrame = worldView.frame(paused);
+  if (elapsedFrame === null) return;
+  const rawDt = Math.min(0.05, elapsedFrame);
   // Absorb one-frame hitches so the capsule does not lurch, without letting
   // a stall freeze the walk (the 50 ms cap is ~20 fps).
   moveDt += (rawDt - moveDt) * 0.4;
@@ -10211,7 +10253,7 @@ function animate() {
   if (artsOpera.group.visible !== canSeeHold) artsOpera.group.visible = canSeeHold;
   skyDome.position.copy(camera.position);
   stars.position.copy(camera.position);
-  csm.update();
+  worldView.shadows.update();
   updateHud();
   postProcessing.render(dt);
   input.endFrame();
@@ -10377,6 +10419,7 @@ initBallroomAudio();
 if (travelParams.get('arrival') || window.__startRequested) startCruise();
 
 document.addEventListener('pointerlockchange', () => {
+  if (worldView.active) return;
   usedLock = usedLock || document.pointerLockElement !== null;
   // Dropping the lock so a prompt button can be clicked is intentional, and so
   // is dropping it while lying down: a failed lock must not freeze the player
@@ -10421,6 +10464,7 @@ registerWorldLifecycle('cruise', {
   mixers: cruiseMixers,
   extraDisposables: cruiseExtraDisposables,
   onDispose: () => {
+    worldView.dispose();
     worldDisposed = true;
     clearInterval(sourceSweepTimer);
     clearInterval(slotSpinTimer);

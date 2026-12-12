@@ -518,7 +518,13 @@
   .city-settings output { margin-right: auto; color: var(--cyan); }
   .city-settings p { margin: 14px 0 19px; line-height: 1.65; color: #b6bfd2; font-size: 11px; }
   .city-actions button { padding: 12px; flex: 1; background: #253043; font-size: 13px; border-radius: 4px; }
-  #cityResume { background: var(--cyan); color: #041621; font-weight: 650; }
+  #worldPanel:not([hidden]) { display:flex; position:fixed; inset:0; z-index:2000; padding:18px;
+    background:#030711ab; overflow:auto; cursor:auto; }
+  body.world-photo > :not(canvas):not(#worldHints):not(:has(canvas)) { display:none !important; }
+  #worldHints { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); width:max-content;
+    max-width:90%; text-align:center; font-size:12px; color:white; background:#050d1cda;
+    padding:10px 16px; pointer-events:none; z-index:2001; line-height:1.6; }
+  #worldResume, #cityResume { background: var(--cyan); color: #041621; font-weight: 650; }
   .city-actions button:hover { filter: brightness(1.25); }
   #cityGuide, #photoHints { position: fixed; z-index: 12; pointer-events: none; padding: 10px 16px;
     background: #050d1cda; color: #efffff; border-radius: 5px; font-size: 12px; }
@@ -1026,6 +1032,22 @@
     <div id="menuMapsThumb"></div>
   </div>
 </div>
+<div id="worldPanel" role="dialog" aria-modal="true" aria-labelledby="worldTitle" hidden>
+  <div class="city-settings">
+    <div class="city-eyebrow">EXPLORATION LIBRE</div>
+    <h2 id="worldTitle">Pause</h2>
+    <label>Graphismes
+      <select id="worldQuality">
+        <option value="auto">Automatique</option><option value="eco">Économie</option>
+        <option value="balanced">Équilibré</option><option value="ultra">Ultra</option>
+      </select>
+    </label>
+    <label>Lumière <select id="worldLight"></select></label>
+    <p>Le profil automatique adapte la résolution et les effets pour viser 60 images par seconde. Le choix du profil suit tes voyages.</p>
+    <div class="city-actions"><button id="worldResume">Reprendre</button><button id="worldPhoto">Photo · P</button></div>
+  </div>
+</div>
+<div id="worldHints" hidden></div>
 <div id="pause" role="dialog" aria-labelledby="pauseTitle" inert>
   <div class="city-settings">
     <div class="city-eyebrow">MÉGAPOLE &nbsp; / &nbsp; PAUSE</div>
@@ -1242,7 +1264,7 @@
   </div>
 </div>
 <div id="crosshair"></div>
-<div id="hud">Mode: <b id="mode">air</b> · Vitesse: <b id="speed">0</b> km/h · Hauteur: <b id="height">0</b> m</div>
+<div id="hud">Mode: <b id="mode">air</b> · Vitesse: <b id="speed">0</b> km/h · Hauteur: <b id="height">0</b> m · O Réglages · P Photo</div>
 <script>
   const laNightSelected = new URLSearchParams(location.search).get('night') === '1';
   // The beach has THREE time states and owns its own toggle (see setBeachTime
