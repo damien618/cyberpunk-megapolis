@@ -222,10 +222,12 @@ export async function buildNeonMarket({ scene, world, bw, renderer, MAXANISO = 8
 
   // An open fruit island, a bed of fresh fish and stocked grocery shelves.
   // The 2.5 m central approach and the aisles remain clear for the camera.
+  // Leave 1.70 m between the island and the rear FRESH FISH case.
+  const fishIsland = { name: '鮮魚 · POISSON FRAIS', z0: -37.04, z1: -34.6 };
   const rows = [
     { x: -44.98, sections: [
       { name: '青果 · FRUITS ET LÉGUMES', z0: -34.1, z1: -30.6 },
-      { name: '鮮魚 · POISSON FRAIS', z0: -38.25, z1: -34.6 }] },
+      fishIsland] },
     { x: -41.15, sections: [
       { name: '飲料 · BOISSONS', z0: -34.1, z1: -30.6 },
       { name: 'お茶 · CAFÉ · CONSERVES', z0: -38.25, z1: -34.6 }] },
@@ -242,7 +244,7 @@ export async function buildNeonMarket({ scene, world, bw, renderer, MAXANISO = 8
       x, x === -44.98 ? 2.45 : 2.31, z1 + 0.015,
       x === -37.45 ? '#87362b' : '#3f4830');
   }
-  fillMarketStock({ group, box, label, DX, DZ, MAXANISO });
+  fillMarketStock({ group, box, label, DX, DZ, MAXANISO, fishIsland });
 
   // The rear case and refrigerator remain solid without colliding with the
   // aisle. The front island has no tall wall hiding its produce from the door.

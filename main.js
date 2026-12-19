@@ -39,6 +39,7 @@ import { stabilizeMegapolisLighting } from './megapolisLighting.js';
 import { indexMegapolisCollisions } from './megapolisCollisionIndex.js';
 import { createMegapolisPopulation } from './megapolisPopulation.js';
 import { buildForecourt, forecourtPlacements } from './megapolisForecourt.js';
+import { buildLightTree } from './megapolisLightTree.js';
 import { buildStadium } from './megapolisStadium.js';
 import { buildMegapolisFountain, FOUNTAIN_APPROACH } from './megapolisFountain.js';
 import { adjustGroundPlacement, buildStreetShoulders } from './megapolisGround.js';
@@ -2260,6 +2261,7 @@ const arrivedAtAvenue = travelParams.get('arrival') === 'avenue';
 const arrivedAtMetro = travelParams.get('arrival') === 'metro';
 const arrivedAtStadium = travelParams.get('arrival') === 'stadium';
 const arrivedAtFountain = travelParams.get('arrival') === 'fountain';
+const arrivedAtTree = travelParams.get('arrival') === 'tree';
 const apartmentArrivalPoint = new THREE.Vector3(-54.5, 4.25, 11.2);
 const marketArrivalPoint = new THREE.Vector3(-25.7, 0.12, -29.5);
 const avenueArrivalPoint = new THREE.Vector3(-63, 0.12, 3.8);
@@ -2297,6 +2299,7 @@ mergeStaticAssembly(level7.interiorGroup, {
   excludePredicate: m => level7CollisionSet.has(m),
 });
 
+const lightTree = buildLightTree(world,bw);
 const neonMarket = await buildNeonMarket({ scene, world, bw, renderer, MAXANISO });
 world.add(neonMarket.group);
 // Lay a matte sidewalk across the storefront on top of the existing asphalt.
@@ -2372,12 +2375,12 @@ csm.setupSceneMaterials(scene);
 // fixtures active only near the camera.
 const lightZones = [];
 {
-  const separateLights = new Set([...neonMarket.lights,...fountain.lights,...stadium.lights]);
+  const separateLights = new Set([...neonMarket.lights,...fountain.lights,...stadium.lights,lightTree.lamp]);
   const level7Lights = [];
   scene.traverse(o => {
     if ((o.isPointLight || o.isSpotLight) && !separateLights.has(o)) level7Lights.push(o);
   });
-  for (const lights of [level7Lights, neonMarket.lights]) {
+  for (const lights of [level7Lights, neonMarket.lights, [lightTree.lamp]]) {
     if (!lights.length) continue;
     const box = new THREE.Box3();
     for (const l of lights) box.expandByPoint(l.getWorldPosition(new THREE.Vector3()));
@@ -2508,7 +2511,7 @@ renderer.domElement.addEventListener('click', () => {
   requestGamePointerLock();
 });
 
-function enterApartmentFurniture(spot) {
+function enterFurniture(spot) {
   setTravelPrompt(false);
   activeFurnitureInteraction = {
     ...spot,
@@ -2529,15 +2532,11 @@ function enterApartmentFurniture(spot) {
     // Do not carry the standing camera's close wall-dodge or look target into
     // the seated shot. Both made the first seconds look like a tiny avatar
     // crushed between the chair and the monitors.
-    rig.dist = spot.camera.distance;
-    rig.collT = 1;
-    rig.occlusionAngle = 0;
-    rig.prevYaw = null;
-    rig.initialized = false;
+    rig.resetFraming(spot.camera.distance);
   }
 }
 
-function leaveApartmentFurniture() {
+function leaveFurniture() {
   if (!activeFurnitureInteraction) return;
   const { returnYaw, returnPitch } = activeFurnitureInteraction;
   ctrl.pos.copy(activeFurnitureInteraction.returnPosition);
@@ -2588,12 +2587,13 @@ function updateTravelInteraction(dt = 0.016) {
   }
 
   if (activeFurnitureInteraction) {
-    setTravelPrompt(false);
+    const {exitLabel} = activeFurnitureInteraction;
+    setTravelPrompt(!!exitLabel && phase === 'play', exitLabel, false);
     const moved = input.pressed('KeyW') || input.pressed('KeyS') || input.pressed('KeyA') ||
       input.pressed('KeyD') || input.pressed('Space') || input.pressed('Enter') || travelActionRequested;
-    if (moved) {
-      travelActionRequested = false;
-      leaveApartmentFurniture();
+    if (moved || (exitLabel && input.pressed('KeyE'))) {
+      setTravelPrompt(false);
+      leaveFurniture();
       return false;
     }
     return true;
@@ -2642,6 +2642,16 @@ function updateTravelInteraction(dt = 0.016) {
     return false;
   }
 
+  const bench = lightTree.seatAt(ctrl.pos);
+  if (bench) {
+    setTravelPrompt(true, bench.label, false);
+    if (travelActionRequested || input.pressed('KeyE') || input.pressed('Enter')) {
+      enterFurniture(bench);
+      return true;
+    }
+    return false;
+  }
+
   // Check apartment furniture interactions first
   if (!bathroom.contains(ctrl.pos)) {
     for (const spot of level7.apartmentFurniture) {
@@ -2653,7 +2663,7 @@ function updateTravelInteraction(dt = 0.016) {
           setTravelPrompt(true, spot.label);
           if (travelActionRequested || input.pressed('LMB') || input.pressed('Enter')) {
             travelActionRequested = false;
-            enterApartmentFurniture(spot);
+            enterFurniture(spot);
             // Locked from THIS frame, not the next one. Returning false here
             // let the controller integrate one more step over an avatar that
             // had just been parked on the seat — and a seat pulled up to a
@@ -2734,6 +2744,13 @@ function startGame() {
     input.pitch = -.32;
     ctrl.rescueTo(stadium.arrival);
     chosen.yaw = input.yaw + Math.PI;
+    rig.initialized = false;
+  } else if (arrivedAtTree) {
+    const x = lightTree.root.position.x + 1.2;
+    input.yaw = Math.PI;
+    input.pitch = .09;
+    ctrl.rescueTo(new THREE.Vector3(x,groundAt(x,2,2,0,0)??0,2));
+    chosen.yaw = 0;
     rig.initialized = false;
   } else if (arrivedAtFountain) {
     const {x,z}=FOUNTAIN_APPROACH;
@@ -2904,7 +2921,7 @@ metroService = await createMetroService({
   facePlayer: yaw => { chosen.yaw = yaw; },
 });
 const updateLightSlots = stabilizeMegapolisLighting(scene, population?.people.map(person => person.model));
-const updateContacts = cityContacts(scene,level7.interiorGroup,level7.apartmentFurniture,population);
+const updateContacts = cityContacts(scene,level7.interiorGroup,level7.apartmentFurniture,population,lightTree);
 window.__population = population;
 if (memoryHUD && population) memoryHUD.populationLine = () => population.diagnostic();
 
@@ -3044,6 +3061,7 @@ function animate() {
     // Props in sealed rooms cannot contribute to a distant street view.
     level7.interiorGroup.visible = camera.position.distanceToSquared(apartmentArrivalPoint)<90**2;
     neonMarket.group.visible = camera.position.distanceToSquared(marketArrivalPoint)<105**2;
+    lightTree.root.visible = camera.position.distanceToSquared(lightTree.root.position)<105**2;
     neonMarket.update(phase==='pause' ? 0 : dt,camera,ctrl.pos);
     population?.setConditions(atmosphere.night.value, atmosphere.rain);
     if (phase !== 'pause') population?.update(dt, ctrl.pos, camera, inApartment || metroService.inside || phase === 'menu');
@@ -3199,7 +3217,7 @@ async function showMenu() {
     setTimeout(() => { if (!worldDisposed && loaderEl) loaderEl.style.display = 'none'; }, 600);
   }
   menuEl?.classList.add('show');
-  if (arrivedFromVilla || arrivedAtMarket || arrivedAtAvenue || arrivedAtMetro || arrivedAtStadium) {
+  if (arrivedFromVilla || arrivedAtMarket || arrivedAtAvenue || arrivedAtMetro || arrivedAtStadium || arrivedAtTree) {
     selectGender('girl');
     startGame();
   }

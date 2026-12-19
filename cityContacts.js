@@ -2,7 +2,7 @@ import * as THREE from 'three';
 
 // Short-range occlusion underneath objects. One draw for the moving street
 // contacts, independent of the cadence of the cascaded directional shadows.
-export function cityContacts(scene, interior, furniture, population) {
+export function cityContacts(scene, interior, furniture, population, outdoor) {
   const geo=new THREE.PlaneGeometry(1,1).rotateX(-Math.PI/2);
   const material=new THREE.ShaderMaterial({
     transparent:true, depthWrite:false, polygonOffset:true, polygonOffsetFactor:-1, polygonOffsetUnits:-2,
@@ -43,6 +43,12 @@ export function cityContacts(scene, interior, furniture, population) {
   }
   still.computeBoundingSphere();
   still.frustumCulled=true;
+  if (outdoor) {
+    const fixed=batch(outdoor.root,outdoor.contacts.length);
+    for (const contact of outdoor.contacts) put(fixed,...contact);
+    fixed.computeBoundingSphere();
+    fixed.frustumCulled=true;
+  }
   return (eye,ctrl,street,playing)=>{
     moving.count=0;
     if(street && eye.y<35) {

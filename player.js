@@ -2114,7 +2114,7 @@ export class Player {
   // (setPartVisible) leaves the prop lit, and the stand-up re-lights the
   // worn one here: setOutfit only re-applies visibility when the outfit
   // itself changes, so a sit would otherwise leave her pack dark for good.
-  updateBackpackProp(posture, floorY) {
+  updateBackpackProp(posture, floorY, packOnSeat = false) {
     const worn = this.clothing?.backpack?.mesh;
     const wanted = posture === 'sit' && worn && this.outfit?.backpack !== false;
     if (wanted && !this.backpackProp) {
@@ -2132,21 +2132,22 @@ export class Player {
       this.setPartVisible('backpack', false);
       const box = worn.geometry.boundingBox
         ?? (worn.geometry.computeBoundingBox(), worn.geometry.boundingBox);
-      // A hand's span off her hip — broadside to the table a cafe pair faces,
-      // so it never meets the pedestal — and sagged back a touch, the way a
-      // soft pack leans once set down. Y rides the group (parked on the seat),
-      // so the floor is reached by difference; the lean swings the box past
-      // its own minimum, so the lowest TILTED corner stands on the floor, not
-      // the untilted one.
-      const lean = -0.14;
-      this.backpackProp.rotation.set(lean, 0, 0);
-      this.backpackProp.position.set(
-        0.46,
-        (Number.isFinite(floorY) ? floorY : this.group.position.y - 0.45)
-          - this.group.position.y
-          - (box.min.y * Math.cos(lean) - box.min.z * Math.sin(lean)) + 0.004,
-        -0.06);
-      this.backpackProp.visible = true;
+      const prop = this.backpackProp;
+      if (packOnSeat) {
+        // Stand the bag on the slats with its straps against the backrest.
+        // The backpack in the bind pose includes space for a torso.
+        prop.rotation.set(0, Math.PI, 0);
+        prop.scale.z = Math.min(1, .41 / (box.max.z - box.min.z));
+        prop.position.set(.58, .004 - box.min.y, -.10 + prop.scale.z * (box.min.z + box.max.z)/2);
+      } else {
+        // The floor prop leans back. Rest the lowest tilted corner on the floor.
+        const lean = -.14;
+        const floor = Number.isFinite(floorY) ? floorY - this.group.position.y : -.45;
+        prop.rotation.set(lean, 0, 0);
+        prop.scale.z = 1;
+        prop.position.set(.46, floor - (box.min.y * Math.cos(lean) - box.min.z * Math.sin(lean)) + .004, -.06);
+      }
+      prop.visible = true;
     } else if (this._packDown) {
       this._packDown = false;
       this.backpackProp.visible = false;
@@ -3041,10 +3042,8 @@ export class Player {
     }
     if (mode === 'swim') this.swimPose ??= createSwimPose(this);
     this.swimPose?.update(ctx, hsp);
-    // The pack comes off when she sits: hidden off her back and set down on
-    // the floor beside the seat (updateBackpackProp). After the pose, so it
-    // reads the settled seat height.
-    this.updateBackpackProp(posture, ctx.floorY);
+    // Place the pack beside the player after the seated pose has settled.
+    this.updateBackpackProp(posture, ctx.floorY, ctx.seatPose?.packOnSeat);
 
     // web rope
     this.updateWeb(ctx);

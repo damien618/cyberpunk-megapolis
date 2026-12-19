@@ -44,7 +44,7 @@ with sync_playwright() as p:
             'const furnitureGeometry = level7.interiorGroup.clone(true);\n'
             'furnitureGeometry.updateMatrixWorld(true);\nmergeStaticAssembly(level7.interiorGroup, {')
         source = source.replace('} // end createWorld', '') + '''\nwindow.__level7Test = {THREE, scene, world, bw, level7, furnitureGeometry, ctrl, rig, input, camera, renderer,
-          groundAt, castRay, collisionWorld, players, updateTravelInteraction, leaveApartmentFurniture,
+          groundAt, castRay, collisionWorld, players, updateTravelInteraction, leaveFurniture,
           get chosen(){return chosen}, get phase(){return phase},
           get activeFurnitureInteraction(){return activeFurnitureInteraction}};'''
         route.fulfill(content_type='text/javascript', body=source+'\n}')
@@ -699,7 +699,7 @@ with sync_playwright() as p:
             {wrist:wrist.toArray(),keyboard:[kbBounds.min.toArray(),kbBounds.max.toArray()]});
         }
       }
-      c.leaveApartmentFurniture();
+      c.leaveFurniture();
 
       return results;
     }''')

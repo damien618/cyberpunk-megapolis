@@ -2,7 +2,7 @@
 // market's local plan; the parent group supplies the world-space translation.
 import * as THREE from 'three';
 
-export function fillMarketStock({ group, box, label, DX, DZ, MAXANISO }) {
+export function fillMarketStock({ group, box, label, DX, DZ, MAXANISO, fishIsland }) {
   const root = new THREE.Group();
   root.name = 'Produce, fish and packaged goods';
   root.position.set(DX, 0, DZ);
@@ -182,24 +182,28 @@ export function fillMarketStock({ group, box, label, DX, DZ, MAXANISO }) {
       .045 * scale, .07 * scale, .018 * scale);
   }
   const fishX = -44.98;
-  box(fishX - .57, fishX + .57, .05, .72, -38.25, -34.6, dark);
-  box(fishX - .58, fishX + .58, .72, .79, -38.25, -34.6, steel);
-  box(fishX - .55, fishX + .55, .79, .89, -38.22, -34.63, ice);
+  const { z0, z1 } = fishIsland;
+  const length = z1 - z0;
+  box(fishX - .57, fishX + .57, .05, .72, z0, z1, dark);
+  box(fishX - .58, fishX + .58, .72, .79, z0, z1, steel);
+  box(fishX - .55, fishX + .55, .79, .89, z0 + .03, z1 - .03, ice);
   for (const side of [-1, 1])
     box(fishX + side * .55 - .014, fishX + side * .55 + .014,
-      .8, 1.0, -38.22, -34.63, steel);
-  for (let i = 0; i < 110; i++) {
+      .8, 1.0, z0 + .03, z1 - .03, steel);
+  for (let i = 0; i < Math.round(length * 30); i++) {
     const x = fishX - .50 + nrand(i + 65) * 1.0;
-    const z = -38.15 + nrand(i * 3 + 91) * 3.45;
+    const z = z0 + .1 + nrand(i * 3 + 91) * (length - .2);
     add('crushed ice', unitIcosa, ice, x, .90, z, .025, .017, .03,
       nrand(i + 9), nrand(i + 23), 0);
   }
-  for (let i = 0; i < 12; i++)
-    fish(fishX + (i % 2 ? .26 : -.25), .98, -37.95 + Math.floor(i / 2) * .61,
-      .86 + nrand(i * 8) * .13, i % 2 ? Math.PI : 0);
-  for (let i = 0; i < 6; i++)
+  const fishRows = Math.round(length / .61);
+  for (let i = 0; i < fishRows; i++) {
+    const z = z0 + (i + .5) * length / fishRows;
+    fish(fishX - .25, .98, z, .86 + nrand(i * 16) * .13);
+    fish(fishX + .26, .98, z, .86 + nrand(i * 16 + 8) * .13, Math.PI);
     label(`本日鮮魚  ¥${[680, 720, 580][i % 3]}`, .92, .19,
-      fishX, 1.19, -37.95 + i * .61, '#e6f8f9', 55);
+      fishX, 1.19, z, '#e6f8f9', 55);
+  }
 
   // Four shelves of bottled tea, coffee, soda and water. Caps, shoulders and
   // labels are separate parts so the silhouettes read as bottles close up.
